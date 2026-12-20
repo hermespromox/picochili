@@ -1,0 +1,85 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-01-text-turn",
+  "scenario": "text_turn",
+  "title": "Text turn: accept, stream text, persist terminal state",
+  "description": "One CLI text turn with no tool calls. Expected semantics are the event order, durable records and terminal status; model wording is not compared.",
+  "inputs": {
+    "session_id": "session-text-001",
+    "turn_id": "turn-text-001",
+    "origin": "cli",
+    "model_rounds": [
+      [
+        {
+          "kind": "text",
+          "text": "The monitored host lab is healthy; no incident is open."
+        },
+        {
+          "kind": "done",
+          "finish_reason": "stop"
+        }
+      ]
+    ],
+    "policy": {
+      "allowed_tools": [
+        "read_file",
+        "list_dir"
+      ],
+      "denied_tools": []
+    },
+    "tool_results": {}
+  },
+  "expected": {
+    "terminal_status": "completed",
+    "event_order": [
+      {
+        "type": "turn.accepted",
+        "session": "session-text-001",
+        "turn": "turn-text-001",
+        "origin": "cli"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-text-001",
+        "round": 1
+      },
+      {
+        "type": "model.text",
+        "turn": "turn-text-001",
+        "round": 1
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-text-001",
+        "round": 1
+      },
+      {
+        "type": "turn.completed",
+        "turn": "turn-text-001",
+        "status": "completed"
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "input.recorded",
+        "session": "session-text-001",
+        "turn": "turn-text-001"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "turn.terminal",
+        "session": "session-text-001",
+        "turn": "turn-text-001",
+        "status": "completed"
+      }
+    ],
+    "semantics": {
+      "answer_nonempty": true,
+      "tool_dispatches": 0,
+      "model_requests": 1
+    }
+  }
+}

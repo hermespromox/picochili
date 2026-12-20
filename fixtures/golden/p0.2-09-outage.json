@@ -1,0 +1,295 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-09-outage",
+  "scenario": "outage",
+  "title": "Sustained host outage with WAN, model and reboot faults",
+  "description": "Three failed checks open one incident and queue one alert regardless of model availability. WAN loss defers delivery; the outbox survives a restart and delivers exactly one alert. Two successful checks close the incident.",
+  "inputs": {
+    "job_id": "job-lab-probe",
+    "host": "lab",
+    "incident_id": "incident-lab-001",
+    "failures": [
+      {
+        "run_id": "probe-001",
+        "stage": "tcp_connect"
+      },
+      {
+        "run_id": "probe-002",
+        "stage": "tcp_connect"
+      },
+      {
+        "run_id": "probe-003",
+        "stage": "tcp_connect"
+      }
+    ],
+    "failures_to_open": 3,
+    "successes_to_close": 2,
+    "model_probe": {
+      "turn_id": "turn-diag-001",
+      "available": false
+    },
+    "network": {
+      "initial": "down"
+    },
+    "reboot_after_queue": true,
+    "successes": [
+      {
+        "run_id": "probe-004"
+      },
+      {
+        "run_id": "probe-005"
+      }
+    ]
+  },
+  "expected": {
+    "terminal_status": null,
+    "event_order": [
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "probe-001"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "probe-001"
+      },
+      {
+        "type": "probe.failed",
+        "host": "lab",
+        "stage": "tcp_connect"
+      },
+      {
+        "type": "host.state_changed",
+        "host": "lab",
+        "state": "suspect",
+        "consecutive_failures": 1
+      },
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "probe-002"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "probe-002"
+      },
+      {
+        "type": "probe.failed",
+        "host": "lab",
+        "stage": "tcp_connect"
+      },
+      {
+        "type": "host.state_changed",
+        "host": "lab",
+        "state": "suspect",
+        "consecutive_failures": 2
+      },
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "probe-003"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "probe-003"
+      },
+      {
+        "type": "probe.failed",
+        "host": "lab",
+        "stage": "tcp_connect"
+      },
+      {
+        "type": "incident.opened",
+        "host": "lab",
+        "incident": "incident-lab-001",
+        "consecutive_failures": 3
+      },
+      {
+        "type": "alert.queued",
+        "incident": "incident-lab-001",
+        "model_independent": true
+      },
+      {
+        "type": "outbox.persisted",
+        "alert": "alert-001",
+        "incident": "incident-lab-001"
+      },
+      {
+        "type": "outbox.delivery_attempted",
+        "alert": "alert-001",
+        "network": "down"
+      },
+      {
+        "type": "outbox.delivery_failed",
+        "alert": "alert-001",
+        "reason": "network_unavailable"
+      },
+      {
+        "type": "outbox.retry_scheduled",
+        "alert": "alert-001",
+        "attempt": 1
+      },
+      {
+        "type": "model.request.failed",
+        "turn": "turn-diag-001",
+        "reason": "provider_unavailable"
+      },
+      {
+        "type": "degraded.model_unavailable",
+        "probes_continue": true
+      },
+      {
+        "type": "system.restarting"
+      },
+      {
+        "type": "outbox.reloaded",
+        "pending": 1
+      },
+      {
+        "type": "outbox.delivery_attempted",
+        "alert": "alert-001",
+        "network": "up"
+      },
+      {
+        "type": "alert.delivered",
+        "alert": "alert-001",
+        "incident": "incident-lab-001"
+      },
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "probe-004"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "probe-004"
+      },
+      {
+        "type": "probe.ok",
+        "host": "lab",
+        "run": "probe-004"
+      },
+      {
+        "type": "incident.recovering",
+        "host": "lab",
+        "incident": "incident-lab-001",
+        "consecutive_successes": 1
+      },
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "probe-005"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "probe-005"
+      },
+      {
+        "type": "probe.ok",
+        "host": "lab",
+        "run": "probe-005"
+      },
+      {
+        "type": "incident.closed",
+        "host": "lab",
+        "incident": "incident-lab-001",
+        "consecutive_successes": 2
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "probe-001",
+        "result": "failed",
+        "stage": "tcp_connect"
+      },
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "probe-002",
+        "result": "failed",
+        "stage": "tcp_connect"
+      },
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "probe-003",
+        "result": "failed",
+        "stage": "tcp_connect"
+      },
+      {
+        "kind": "store.append",
+        "stream": "incidents",
+        "incident": "incident-lab-001",
+        "record": "incident.opened",
+        "host": "lab"
+      },
+      {
+        "kind": "outbox.persist",
+        "alert": "alert-001",
+        "incident": "incident-lab-001"
+      },
+      {
+        "kind": "outbox.update",
+        "alert": "alert-001",
+        "attempts": 1,
+        "status": "pending"
+      },
+      {
+        "kind": "outbox.update",
+        "alert": "alert-001",
+        "attempts": 2,
+        "status": "delivered"
+      },
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "probe-004",
+        "result": "ok"
+      },
+      {
+        "kind": "store.append",
+        "stream": "incidents",
+        "incident": "incident-lab-001",
+        "record": "incident.recovering",
+        "host": "lab"
+      },
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "probe-005",
+        "result": "ok"
+      },
+      {
+        "kind": "store.append",
+        "stream": "incidents",
+        "incident": "incident-lab-001",
+        "record": "incident.closed",
+        "host": "lab"
+      }
+    ],
+    "semantics": {
+      "incident_opened_after_failures": 3,
+      "incident_closed_after_successes": 2,
+      "alerts_queued": 1,
+      "alerts_delivered": 1,
+      "duplicate_alerts": 0,
+      "incident_survived_reboot": true,
+      "probes_continued_during_model_outage": true,
+      "model_requests": 1,
+      "model_successes": 0,
+      "answer_nonempty": false
+    }
+  }
+}

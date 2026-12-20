@@ -1,0 +1,123 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-05-resume",
+  "scenario": "resume",
+  "title": "Resume surfaces an interrupted prior turn and uncertain tool outcome without replay",
+  "description": "A restarted process reloads a session whose prior turn has a persisted tool intent but no result. Recovery surfaces the interruption and uncertainty, never replays the tool, and a new turn proceeds in the same session.",
+  "inputs": {
+    "session_id": "session-resume-001",
+    "prior": {
+      "turn_id": "turn-prev-001",
+      "records": [
+        {
+          "kind": "input.recorded"
+        },
+        {
+          "kind": "tool.intent",
+          "call_id": "call-prev-1"
+        },
+        {
+          "kind": "turn.interrupted"
+        }
+      ]
+    },
+    "turn": {
+      "id": "turn-next-001",
+      "origin": "cli",
+      "model_rounds": [
+        [
+          {
+            "kind": "text",
+            "text": "Resuming the session. The previous turn was interrupted and its tool outcome is uncertain."
+          },
+          {
+            "kind": "done",
+            "finish_reason": "stop"
+          }
+        ]
+      ],
+      "tool_results": {}
+    },
+    "policy": {
+      "allowed_tools": [
+        "read_file"
+      ],
+      "denied_tools": []
+    }
+  },
+  "expected": {
+    "terminal_status": "completed",
+    "event_order": [
+      {
+        "type": "session.resumed",
+        "session": "session-resume-001"
+      },
+      {
+        "type": "recovery.scan",
+        "session": "session-resume-001",
+        "prior_turn": "turn-prev-001"
+      },
+      {
+        "type": "recovery.turn_interrupted",
+        "session": "session-resume-001",
+        "turn": "turn-prev-001"
+      },
+      {
+        "type": "recovery.external_outcome_uncertain",
+        "session": "session-resume-001",
+        "turn": "turn-prev-001",
+        "call_id": "call-prev-1"
+      },
+      {
+        "type": "turn.accepted",
+        "session": "session-resume-001",
+        "turn": "turn-next-001",
+        "origin": "cli"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-next-001",
+        "round": 1
+      },
+      {
+        "type": "model.text",
+        "turn": "turn-next-001",
+        "round": 1
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-next-001",
+        "round": 1
+      },
+      {
+        "type": "turn.completed",
+        "turn": "turn-next-001",
+        "status": "completed"
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "input.recorded",
+        "session": "session-resume-001",
+        "turn": "turn-next-001"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "turn.terminal",
+        "session": "session-resume-001",
+        "turn": "turn-next-001",
+        "status": "completed"
+      }
+    ],
+    "semantics": {
+      "interrupted_turn_surfaced": true,
+      "uncertain_outcomes_surfaced": true,
+      "prior_tool_replays": 0,
+      "answer_nonempty": true,
+      "model_requests": 1
+    }
+  }
+}

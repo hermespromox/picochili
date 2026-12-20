@@ -1,0 +1,139 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-03-denied-tool",
+  "scenario": "denied_tool",
+  "title": "Denied tool call persists a denied result and never dispatches",
+  "description": "The model asks for write_file while policy allows only read_file. The call is assembled, denied, and paired with a persisted denied result; no tool intent or external effect is recorded.",
+  "inputs": {
+    "session_id": "session-deny-001",
+    "turn_id": "turn-deny-001",
+    "origin": "cli",
+    "model_rounds": [
+      [
+        {
+          "kind": "tool_call",
+          "call_id": "call-write-denied",
+          "tool": "write_file"
+        },
+        {
+          "kind": "done",
+          "finish_reason": "tool_calls"
+        }
+      ],
+      [
+        {
+          "kind": "text",
+          "text": "I cannot write files outside the approved policy."
+        },
+        {
+          "kind": "done",
+          "finish_reason": "stop"
+        }
+      ]
+    ],
+    "policy": {
+      "allowed_tools": [
+        "read_file"
+      ],
+      "denied_tools": [
+        "write_file"
+      ]
+    },
+    "tool_results": {}
+  },
+  "expected": {
+    "terminal_status": "completed",
+    "event_order": [
+      {
+        "type": "turn.accepted",
+        "session": "session-deny-001",
+        "turn": "turn-deny-001",
+        "origin": "cli"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-deny-001",
+        "round": 1
+      },
+      {
+        "type": "tool.call_assembled",
+        "turn": "turn-deny-001",
+        "round": 1,
+        "call_id": "call-write-denied",
+        "tool": "write_file"
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-deny-001",
+        "round": 1
+      },
+      {
+        "type": "tool.denied",
+        "turn": "turn-deny-001",
+        "call_id": "call-write-denied",
+        "tool": "write_file",
+        "reason": "policy_denied"
+      },
+      {
+        "type": "tool.result_persisted",
+        "turn": "turn-deny-001",
+        "call_id": "call-write-denied",
+        "status": "denied"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-deny-001",
+        "round": 2
+      },
+      {
+        "type": "model.text",
+        "turn": "turn-deny-001",
+        "round": 2
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-deny-001",
+        "round": 2
+      },
+      {
+        "type": "turn.completed",
+        "turn": "turn-deny-001",
+        "status": "completed"
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "input.recorded",
+        "session": "session-deny-001",
+        "turn": "turn-deny-001"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "tool.result",
+        "session": "session-deny-001",
+        "turn": "turn-deny-001",
+        "call_id": "call-write-denied",
+        "status": "denied",
+        "reason": "policy_denied"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "turn.terminal",
+        "session": "session-deny-001",
+        "turn": "turn-deny-001",
+        "status": "completed"
+      }
+    ],
+    "semantics": {
+      "answer_nonempty": true,
+      "tool_intents": 0,
+      "tool_dispatches": 0,
+      "tool_denials": 1,
+      "model_requests": 2
+    }
+  }
+}

@@ -1,0 +1,216 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-02-two-tool-calls",
+  "scenario": "two_tool_calls",
+  "title": "Two tool calls in one provider round executed in provider order",
+  "description": "A Telegram turn streams two tool calls with stable call IDs, persists intent and result for each in provider order, then continues with a second model round.",
+  "inputs": {
+    "session_id": "session-tools-001",
+    "turn_id": "turn-tools-001",
+    "origin": "telegram",
+    "model_rounds": [
+      [
+        {
+          "kind": "tool_call",
+          "call_id": "call-read-1",
+          "tool": "read_file"
+        },
+        {
+          "kind": "tool_call",
+          "call_id": "call-list-2",
+          "tool": "list_dir"
+        },
+        {
+          "kind": "done",
+          "finish_reason": "tool_calls"
+        }
+      ],
+      [
+        {
+          "kind": "text",
+          "text": "I checked the approved file and directory."
+        },
+        {
+          "kind": "done",
+          "finish_reason": "stop"
+        }
+      ]
+    ],
+    "policy": {
+      "allowed_tools": [
+        "read_file",
+        "list_dir",
+        "session_search",
+        "status"
+      ],
+      "denied_tools": []
+    },
+    "tool_results": {
+      "call-read-1": "ok",
+      "call-list-2": "ok"
+    }
+  },
+  "expected": {
+    "terminal_status": "completed",
+    "event_order": [
+      {
+        "type": "turn.accepted",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "origin": "telegram"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-tools-001",
+        "round": 1
+      },
+      {
+        "type": "tool.call_assembled",
+        "turn": "turn-tools-001",
+        "round": 1,
+        "call_id": "call-read-1",
+        "tool": "read_file"
+      },
+      {
+        "type": "tool.call_assembled",
+        "turn": "turn-tools-001",
+        "round": 1,
+        "call_id": "call-list-2",
+        "tool": "list_dir"
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-tools-001",
+        "round": 1
+      },
+      {
+        "type": "tool.intent_persisted",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "tool": "read_file"
+      },
+      {
+        "type": "tool.dispatched",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "tool": "read_file"
+      },
+      {
+        "type": "tool.result_persisted",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "status": "ok"
+      },
+      {
+        "type": "tool.completed",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "status": "ok"
+      },
+      {
+        "type": "tool.intent_persisted",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "tool": "list_dir"
+      },
+      {
+        "type": "tool.dispatched",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "tool": "list_dir"
+      },
+      {
+        "type": "tool.result_persisted",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "status": "ok"
+      },
+      {
+        "type": "tool.completed",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "status": "ok"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-tools-001",
+        "round": 2
+      },
+      {
+        "type": "model.text",
+        "turn": "turn-tools-001",
+        "round": 2
+      },
+      {
+        "type": "provider.round_completed",
+        "turn": "turn-tools-001",
+        "round": 2
+      },
+      {
+        "type": "turn.completed",
+        "turn": "turn-tools-001",
+        "status": "completed"
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "input.recorded",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "tool.intent",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "tool": "read_file"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "tool.result",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "call_id": "call-read-1",
+        "status": "ok"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "tool.intent",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "tool": "list_dir"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "tool.result",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "call_id": "call-list-2",
+        "status": "ok"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "turn.terminal",
+        "session": "session-tools-001",
+        "turn": "turn-tools-001",
+        "status": "completed"
+      }
+    ],
+    "semantics": {
+      "answer_nonempty": true,
+      "tool_intents": 2,
+      "tool_dispatches": 2,
+      "tool_denials": 0,
+      "model_requests": 2
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-08-scheduled-check",
+  "scenario": "scheduled_check",
+  "title": "Scheduled deterministic check runs without a model call",
+  "description": "A model-free 30 second host probe fails once. The observation and suspect host state are persisted, no alert is queued below the threshold, and no model request occurs.",
+  "inputs": {
+    "job": {
+      "job_id": "job-lab-probe",
+      "host": "lab",
+      "interval_secs": 30,
+      "kind": "probe",
+      "model_enabled": false,
+      "scheduled_for": "2026-12-20T02:00:00Z"
+    },
+    "run_id": "run-lab-probe-001",
+    "probe": {
+      "result": "failed",
+      "stage": "connect_timeout",
+      "reason": "tcp connect timed out"
+    },
+    "host_state": {
+      "consecutive_failures_before": 0,
+      "state_before": "healthy"
+    }
+  },
+  "expected": {
+    "terminal_status": null,
+    "event_order": [
+      {
+        "type": "schedule.tick",
+        "job": "job-lab-probe",
+        "run": "run-lab-probe-001",
+        "scheduled_for": "2026-12-20T02:00:00Z"
+      },
+      {
+        "type": "probe.started",
+        "host": "lab",
+        "run": "run-lab-probe-001"
+      },
+      {
+        "type": "probe.failed",
+        "host": "lab",
+        "stage": "connect_timeout"
+      },
+      {
+        "type": "host.state_changed",
+        "host": "lab",
+        "from": "healthy",
+        "to": "suspect",
+        "consecutive_failures": 1
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "observations",
+        "host": "lab",
+        "run": "run-lab-probe-001",
+        "result": "failed",
+        "stage": "connect_timeout"
+      },
+      {
+        "kind": "store.append",
+        "stream": "host_state",
+        "host": "lab",
+        "state": "suspect",
+        "consecutive_failures": 1
+      }
+    ],
+    "semantics": {
+      "model_requests": 0,
+      "answer_nonempty": false,
+      "consecutive_failures": 1,
+      "host_state": "suspect",
+      "alerts_queued": 0
+    }
+  }
+}
