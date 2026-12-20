@@ -37,3 +37,9 @@ impl Clock for ManualClock {
         self.now
     }
 }
+
+impl<T: Clock + ?Sized> Clock for std::sync::Arc<T> {
+    fn now_secs(&self) -> u64 {
+        (**self).now_secs()
+    }
+}

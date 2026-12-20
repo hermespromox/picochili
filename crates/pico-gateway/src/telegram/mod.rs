@@ -1,11 +1,15 @@
 //! Telegram update processing: owner authentication, dedupe persistence,
 //! terminal rejection without text retention, and command extraction.
 
+pub mod api;
 pub mod chunk;
 pub mod command;
+pub mod service;
 
+pub use api::{DedupeStore, TelegramApi, TelegramHandler};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{parse_command, Command};
+pub use service::{DeliveryReport, PollReport, TelegramService};
 
 use serde::{Deserialize, Serialize};
 
