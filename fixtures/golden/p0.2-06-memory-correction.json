@@ -1,0 +1,93 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-06-memory-correction",
+  "scenario": "memory_correction",
+  "title": "Memory correction requires confirmation and survives restart",
+  "description": "An unconfirmed model-proposed replacement does not write. After owner confirmation the atomic write bumps the revision and survives a restart; the old text is absent.",
+  "inputs": {
+    "session_id": "session-mem-001",
+    "scope": "MEMORY.md",
+    "initial": {
+      "revision": 1,
+      "content": "Decision: keep swap disabled on lab host."
+    },
+    "proposals": [
+      {
+        "proposal_id": "p-1",
+        "op": "replace",
+        "old": "keep swap disabled",
+        "new": "disable swap and zram",
+        "confirmed": false
+      },
+      {
+        "proposal_id": "p-2",
+        "op": "replace",
+        "old": "keep swap disabled",
+        "new": "disable swap and zram",
+        "confirmed": true
+      }
+    ],
+    "restart": true
+  },
+  "expected": {
+    "terminal_status": null,
+    "event_order": [
+      {
+        "type": "memory.loaded",
+        "scope": "MEMORY.md",
+        "revision": 1,
+        "phase": "initial"
+      },
+      {
+        "type": "memory.edit_proposed",
+        "scope": "MEMORY.md",
+        "proposal": "p-1",
+        "op": "replace"
+      },
+      {
+        "type": "memory.confirmation_required",
+        "scope": "MEMORY.md",
+        "proposal": "p-1"
+      },
+      {
+        "type": "memory.edit_proposed",
+        "scope": "MEMORY.md",
+        "proposal": "p-2",
+        "op": "replace"
+      },
+      {
+        "type": "memory.edit_confirmed",
+        "scope": "MEMORY.md",
+        "proposal": "p-2"
+      },
+      {
+        "type": "memory.updated",
+        "scope": "MEMORY.md",
+        "revision": 2,
+        "op": "replace"
+      },
+      {
+        "type": "memory.reloaded",
+        "scope": "MEMORY.md",
+        "revision": 2
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "memory.write",
+        "scope": "MEMORY.md",
+        "revision": 2,
+        "atomic": true,
+        "contains": "disable swap and zram",
+        "old_text_present": false
+      }
+    ],
+    "semantics": {
+      "memory_revision": 2,
+      "memory_contains_corrected": true,
+      "memory_old_text_absent": true,
+      "memory_unconfirmed_applied": false,
+      "memory_writes": 1
+    }
+  }
+}

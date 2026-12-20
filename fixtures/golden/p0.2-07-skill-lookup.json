@@ -1,0 +1,76 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-07-skill-lookup",
+  "scenario": "skill_lookup",
+  "title": "Skill lookup pages catalog metadata and loads only the requested body",
+  "description": "The catalog page carries names and short descriptions, never bodies. The requested skill body is loaded on demand and rejected if it exceeds the 32 KiB limit.",
+  "inputs": {
+    "session_id": "session-skill-001",
+    "catalog": [
+      {
+        "name": "disk-health",
+        "description": "Check SMART health and free space for a monitored host.",
+        "path": "skills/disk-health/SKILL.md",
+        "body": "# Disk health\nRun the read-only disk probe and report free space and SMART status."
+      },
+      {
+        "name": "incident-triage",
+        "description": "Open and summarize an incident from observations.",
+        "path": "skills/incident-triage/SKILL.md",
+        "body": "# Incident triage\nSummarize observations and failed checks without guessing the cause."
+      }
+    ],
+    "request": {
+      "name": "disk-health",
+      "turn_id": "turn-skill-001",
+      "origin": "cli"
+    },
+    "catalog_page_size": 8
+  },
+  "expected": {
+    "terminal_status": null,
+    "event_order": [
+      {
+        "type": "skill.catalog_page",
+        "page": 1,
+        "page_size": 8,
+        "count": 2,
+        "entries": [
+          {
+            "name": "disk-health",
+            "description": "Check SMART health and free space for a monitored host."
+          },
+          {
+            "name": "incident-triage",
+            "description": "Open and summarize an incident from observations."
+          }
+        ]
+      },
+      {
+        "type": "skill.lookup_requested",
+        "name": "disk-health",
+        "turn": "turn-skill-001"
+      },
+      {
+        "type": "skill.body_loaded",
+        "name": "disk-health",
+        "path": "skills/disk-health/SKILL.md",
+        "bytes": 82
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "skill.read",
+        "name": "disk-health",
+        "path": "skills/disk-health/SKILL.md",
+        "body_bytes": 82
+      }
+    ],
+    "semantics": {
+      "skills_loaded": 1,
+      "catalog_entries_with_bodies": false,
+      "model_requests": 0,
+      "answer_nonempty": false
+    }
+  }
+}

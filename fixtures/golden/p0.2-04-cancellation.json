@@ -1,0 +1,97 @@
+{
+  "schema_version": "1",
+  "id": "p0.2-04-cancellation",
+  "scenario": "cancellation",
+  "title": "Cancellation drops network work and prohibits new tool dispatch",
+  "description": "A tool call is fully assembled in the stream, then cancellation arrives before the round completes. No tool intent, dispatch or result is persisted; the turn ends exactly once as cancelled.",
+  "inputs": {
+    "session_id": "session-cancel-001",
+    "turn_id": "turn-cancel-001",
+    "origin": "telegram",
+    "model_rounds": [
+      [
+        {
+          "kind": "text",
+          "text": "Let me check the host."
+        },
+        {
+          "kind": "tool_call",
+          "call_id": "call-cancel-read",
+          "tool": "read_file"
+        },
+        {
+          "kind": "cancel"
+        }
+      ]
+    ],
+    "policy": {
+      "allowed_tools": [
+        "read_file"
+      ],
+      "denied_tools": []
+    },
+    "tool_results": {}
+  },
+  "expected": {
+    "terminal_status": "cancelled",
+    "event_order": [
+      {
+        "type": "turn.accepted",
+        "session": "session-cancel-001",
+        "turn": "turn-cancel-001",
+        "origin": "telegram"
+      },
+      {
+        "type": "provider.request.started",
+        "turn": "turn-cancel-001",
+        "round": 1
+      },
+      {
+        "type": "model.text",
+        "turn": "turn-cancel-001",
+        "round": 1
+      },
+      {
+        "type": "tool.call_assembled",
+        "turn": "turn-cancel-001",
+        "round": 1,
+        "call_id": "call-cancel-read",
+        "tool": "read_file"
+      },
+      {
+        "type": "network.cancelled",
+        "turn": "turn-cancel-001",
+        "round": 1
+      },
+      {
+        "type": "turn.cancelled",
+        "turn": "turn-cancel-001"
+      }
+    ],
+    "side_effects": [
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "input.recorded",
+        "session": "session-cancel-001",
+        "turn": "turn-cancel-001"
+      },
+      {
+        "kind": "store.append",
+        "stream": "events",
+        "record": "turn.terminal",
+        "session": "session-cancel-001",
+        "turn": "turn-cancel-001",
+        "status": "cancelled"
+      }
+    ],
+    "semantics": {
+      "answer_nonempty": true,
+      "pending_tools_dropped": true,
+      "dispatch_after_cancel": false,
+      "tool_intents": 0,
+      "tool_dispatches": 0,
+      "model_requests": 1
+    }
+  }
+}
