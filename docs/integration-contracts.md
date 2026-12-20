@@ -1,0 +1,155 @@
+# Integration contracts (v1 wiring)
+
+_Frozen 2026-12-20. Wave-1 crates implement these public surfaces. Existing public
+APIs and tests must keep compiling. Do not edit crates you do not own._
+
+## `pico-wire` (owner: net)
+
+```rust
+pub struct HttpLimits {          // defaults = spec §2 limits
+    pub connect_timeout: Duration, // 5 s
+    pub stream_idle: Duration,     // 30 s
+    pub request_max: usize,        // 256 KiB
+    pub response_max: usize,       // 512 KiB
+    pub stream_line_max: usize,    // 32 KiB
+    pub event_max: usize,          // 64 KiB
+}
+
+pub struct HttpClient;            // owns rustls ClientConfig; Send + Sync
+impl HttpClient {
+    pub fn new(limits: HttpLimits, extra_roots_pem: Option<Vec<u8>>) -> Result<Self, HttpError>;
+    /// Buffered request; response body capped at limits.response_max.
+    pub async fn send(&self, method: &str, url: &str,
+                      headers: &[(String, String)], body: Option<Vec<u8>>)
+        -> Result<HttpResponse, HttpError>;
+    /// Streaming request; body must be consumed via chunks.
+    pub async fn send_stream(&self, method: &str, url: &str,
+                             headers: &[(String, String)], body: Option<Vec<u8>>)
+        -> Result<HttpStream, HttpError>;
+}
+pub struct HttpResponse { pub status: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+
+pub mod openai {
+    pub enum ProviderEvent {
+        TextDelta(String),
+        ToolCallDelta { index: usize, id: Option<String>, name: Option<String>, arguments_fragment: String },
+        Usage { input_tokens: u32, output_tokens: u32 },
+        Completion { finish_reason: Option<String> },
+    }
+    pub struct ChatRequest { pub model: String, pub messages: Vec<serde_json::Value>,
+        pub tools: Vec<serde_json::Value>, pub max_tokens: Option<u32> }
+    pub struct OpenAiClient;   // new(http: HttpClient, base_url: String, api_key: String)
+    impl OpenAiClient {
+        /// POST {base_url}/chat/completions with stream=true; calls `on_event` in order.
+        /// Errors: 401/403 -> Auth, 429/5xx -> Transient, malformed stream -> Protocol.
+        pub async fn stream_chat(&self, req: ChatRequest, on_event: &mut dyn FnMut(ProviderEvent))
+            -> Result<(), HttpError>;
+    }
+}
+
+pub mod telegram {
+    pub struct Bot;   // new(http: HttpClient, token: String)
+    impl Bot {
+        /// Long poll getUpdates. Returns raw update objects (caller parses).
+        pub async fn get_updates(&self, offset: Option<i64>, timeout_secs: u64, limit: usize)
+            -> Result<Vec<serde_json::Value>, HttpError>;
+        pub async fn send_message(&self, chat_id: i64, text: &str)
+            -> Result<serde_json::Value, HttpError>;
+    }
+}
+
+pub mod proxmox {
+    pub struct Client; // new(http: HttpClient, base_url: String, token_id: String, token_secret: String)
+    // Auth header: `Authorization: PVEAPIToken=<token_id>=<token_secret>`
+    impl Client {
+        pub async fn node_status(&self, node: &str) -> Result<serde_json::Value, HttpError>;
+        pub async fn node_resources(&self, node: &str) -> Result<serde_json::Value, HttpError>;
+        pub async fn vm_status(&self, node: &str, kind: &str, vmid: u64) -> Result<serde_json::Value, HttpError>;
+    }
+}
+```
+
+`HttpError` must distinguish: Dns, Connect, Tls, Timeout, Auth, Transient, Protocol, TooLarge.
+
+## `pico-agent` (owner: runner) + `pico-tools`
+
+```rust
+// pico-agent
+pub struct ModelEventSink;                       // existing StreamEvent stays
+pub struct ToolSpec { pub name: String, pub description: String, pub parameters: serde_json::Value }
+pub enum ToolOutcome { Ok(String), Err(String), Denied(String) }
+pub trait ToolExecutor {
+    fn specs(&self) -> Vec<ToolSpec>;
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome;
+}
+pub struct TurnConfig { pub max_tool_rounds: usize, pub max_calls: usize, pub max_text_bytes: usize }
+
+pub struct TurnOutcome {
+    pub terminal: String,            // completed | cancelled | failed | budget_exhausted | interrupted
+    pub final_text: String,
+    pub messages: Vec<serde_json::Value>, // full OpenAI-style conversation to persist/replay
+    pub tool_calls: Vec<(String, String)>, // (name, args_json) executed, provider order
+    pub limit_explanation: Option<String>,
+}
+/// Drive the complete turn protocol (spec §3): request -> stream -> assemble tool calls
+/// -> execute in provider order -> append results -> repeat until final answer or limit.
+pub async fn run_turn<F, Fut>(events: &mut dyn FnMut(...), exec: &mut dyn ToolExecutor, ...) -> TurnOutcome;
+```
+The runner owns retry policy (max 2 retries before visible output/tool dispatch, jitter,
+Retry-After bounded by turn deadline; no retry on Auth/Protocol), cancellation and
+repeated-call detection. Keep it testable with in-memory fakes (no network).
+
+`pico-tools`: expose a `Workspace` struct implementing `ToolExecutor` (or equivalent)
+for `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file`
+backed by `pico-store` if practical, with policy intersection, approvals and
+symlink-safe resolution already implemented.
+
+## `pico-store` (owner: storage)
+
+Add on top of the existing segmented store:
+
+```rust
+pub struct MemoryFile { /* MEMORY.md / USER.md */ }
+impl MemoryFile {
+    pub fn open(path: &Path, max_bytes: usize) -> Result<Self, StoreError>; // 8 KiB default
+    pub fn content(&self) -> &str;
+    pub fn add(&mut self, text: &str, expected_revision: u64) -> Result<u64, StoreError>;
+    pub fn replace(&mut self, old: &str, new: &str, expected_revision: u64) -> Result<u64, StoreError>;
+    pub fn remove(&mut self, old: &str, expected_revision: u64) -> Result<u64, StoreError>;
+    // revision == content hash; atomic temp+fsync+rename; oversized rejected, never truncated
+}
+pub struct SkillStore;   // discover SKILL.md under root (catalog: name + short desc, paged);
+                         // load body <= 32 KiB on demand; references resolved below skill dir
+impl SkillStore {
+    pub fn catalog(&self, page: usize, page_size: usize) -> Vec<SkillSummary>;
+    pub fn load(&self, name: &str) -> Result<SkillBody, StoreError>;
+    pub fn propose(&mut self, name: &str, body: &str) -> Result<PendingSkill, StoreError>;
+    pub fn list_pending(&self) -> Vec<PendingSkill>;
+    pub fn approve(&mut self, pending_id: &str) -> Result<u64, StoreError>; // new version
+    pub fn rollback(&mut self, name: &str) -> Result<u64, StoreError>;
+}
+pub struct ImportPlan;   // import-hermes: dry-run plan (manifest, conflicts, unsupported)
+impl ImportPlan {
+    pub fn plan(from: &Path, dest: &Path) -> Result<ImportPlan, StoreError>; // Markdown only
+    pub fn apply(&self) -> Result<ImportReport, StoreError>;                 // verified manifest
+    pub fn rollback(&self) -> Result<(), StoreError>;
+}
+```
+
+## `pico-gateway` (owner: gateway)
+
+Async services that are generic over injected transports (no direct pico-wire dep):
+
+```rust
+#[async_trait-style: use an enum or a trait returning Pin<Box<dyn Future + Send>> to avoid extra deps]
+pub trait TelegramApi { fn get_updates(...) -> BoxFuture<...>; fn send_message(...) -> BoxFuture<...>; }
+pub struct TelegramService;   // long poll loop: dedupe, owner filter, command dispatch, outbox, bounded queue
+pub struct SchedulerService;  // tokio interval loop, interval + UTC jobs, one missed run per job
+pub struct MonitorService;    // 30 s probe loop over trait Probe, incident engine, alert enqueue
+pub trait Probe { fn probe(&self) -> BoxFuture<'_, ProbeOutcome>; }
+pub struct Outbox;            // durable JSONL outbox in pico-store dir or injected sink; attempts, next_retry
+```
+
+Alert payload must be produced without any model. Services take a `Clock`-like
+injection (monotonic/UTC) for tests. All loops bounded, cancellation-aware
+(`tokio::select!` on a stop token).
