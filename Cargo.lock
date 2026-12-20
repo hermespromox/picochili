@@ -887,6 +887,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]
@@ -919,6 +920,7 @@ dependencies = [
 name = "pico-tools"
 version = "0.1.0"
 dependencies = [
+ "pico-agent",
  "serde",
  "serde_json",
  "sha2 0.10.9",

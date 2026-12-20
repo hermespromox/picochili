@@ -68,9 +68,9 @@ pub fn call_digest(name: &str, arguments: &Value) -> String {
 /// Digest of a result, preserving outcome kind so success and denial differ.
 pub fn outcome_digest(outcome: &ToolOutcome) -> String {
     let (kind, body) = match outcome {
-        ToolOutcome::Success { output } => ("success", output),
-        ToolOutcome::Denied { reason } => ("denied", reason),
-        ToolOutcome::Error { message } => ("error", message),
+        ToolOutcome::Ok(output) => ("ok", output),
+        ToolOutcome::Denied(reason) => ("denied", reason),
+        ToolOutcome::Err(message) => ("error", message),
     };
     let mut input = Vec::with_capacity(kind.len() + 1 + body.len());
     input.extend_from_slice(kind.as_bytes());
@@ -159,9 +159,7 @@ mod tests {
     }
 
     fn ok(text: &str) -> ToolOutcome {
-        ToolOutcome::Success {
-            output: text.into(),
-        }
+        ToolOutcome::Ok(text.into())
     }
 
     #[test]
@@ -220,9 +218,7 @@ mod tests {
             RepeatDecision::Continue { consecutive: 1 }
         );
         // Denial and success with same text are distinct outcomes.
-        let denial = ToolOutcome::Denied {
-            reason: "no".into(),
-        };
+        let denial = ToolOutcome::Denied("no".into());
         detector.observe(&c, &denial);
         detector.observe(&c, &denial);
         assert_eq!(

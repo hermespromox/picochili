@@ -23,6 +23,11 @@ pub mod probe;
 pub mod schema;
 pub mod workspace;
 
+pub use workspace::{
+    DirEntryInfo, DirListing, EmptySearch, EntryKind, PathError, ReadOutput, SearchHit,
+    SearchSource, Workspace, WorkspaceLimits, WriteOutput,
+};
+
 /// Crate marker used by `picohermes doctor`.
 pub const CRATE: &str = "pico-tools";
 

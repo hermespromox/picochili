@@ -30,23 +30,28 @@ impl Default for ToolLimits {
 }
 
 /// Outcome of executing one accepted tool call.
+///
+/// Every variant carries its already-rendered result text. Denials still
+/// require and receive exactly one result message, like any other outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutcome {
-    Success {
-        output: String,
-    },
-    /// Policy denied the call. Still requires and receives a result.
-    Denied {
-        reason: String,
-    },
-    Error {
-        message: String,
-    },
+    /// Successful execution with output exposed to the model.
+    Ok(String),
+    /// Execution or validation failure; the result is still forwarded.
+    Err(String),
+    /// Policy or approval denied the call.
+    Denied(String),
 }
 
 impl ToolOutcome {
     pub fn is_denied(&self) -> bool {
-        matches!(self, Self::Denied { .. })
+        matches!(self, Self::Denied(_))
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Ok(text) | Self::Err(text) | Self::Denied(text) => text,
+        }
     }
 }
 
@@ -196,7 +201,7 @@ impl ToolTurn {
     }
 
     /// Record exactly one result for an accepted call. Denials use
-    /// [`ToolOutcome::Denied`] and are recorded like any other result.
+    /// `ToolOutcome::Denied` and are recorded like any other result.
     pub fn record_result(&mut self, call_id: &str, outcome: ToolOutcome) -> Result<(), TurnError> {
         let call = self
             .accepted
@@ -290,20 +295,10 @@ mod tests {
             .unwrap();
         assert_eq!(accepted, RoundAcceptance::Accepted { round: 1, calls: 2 });
         // Results arrive out of order; pairing stays associated with call ID.
-        turn.record_result(
-            "b",
-            ToolOutcome::Denied {
-                reason: "not allowed".into(),
-            },
-        )
-        .unwrap();
-        turn.record_result(
-            "a",
-            ToolOutcome::Success {
-                output: "ok".into(),
-            },
-        )
-        .unwrap();
+        turn.record_result("b", ToolOutcome::Denied("not allowed".into()))
+            .unwrap();
+        turn.record_result("a", ToolOutcome::Ok("ok".into()))
+            .unwrap();
         let report = turn.finish().unwrap();
         assert_eq!(report.results.len(), 2);
         assert_eq!(report.results[0].call_id, "a");
@@ -324,15 +319,15 @@ mod tests {
 
         let mut turn = ToolTurn::new(ToolLimits::default());
         turn.accept_calls(vec![call(0, "a", "read")]).unwrap();
-        turn.record_result("a", ToolOutcome::Success { output: "1".into() })
+        turn.record_result("a", ToolOutcome::Ok("1".into()))
             .unwrap();
         assert_eq!(
-            turn.record_result("a", ToolOutcome::Success { output: "2".into() })
+            turn.record_result("a", ToolOutcome::Ok("2".into()))
                 .unwrap_err(),
             TurnError::DuplicateResult { id: "a".into() }
         );
         assert!(matches!(
-            turn.record_result("zzz", ToolOutcome::Success { output: "x".into() })
+            turn.record_result("zzz", ToolOutcome::Ok("x".into()))
                 .unwrap_err(),
             TurnError::UnknownCallId { .. }
         ));
@@ -344,13 +339,8 @@ mod tests {
         for round in 0..MAX_TOOL_ROUNDS {
             turn.accept_calls(vec![call(0, &format!("id{round}"), "read")])
                 .unwrap();
-            turn.record_result(
-                &format!("id{round}"),
-                ToolOutcome::Success {
-                    output: "ok".into(),
-                },
-            )
-            .unwrap();
+            turn.record_result(&format!("id{round}"), ToolOutcome::Ok("ok".into()))
+                .unwrap();
         }
         let error = turn
             .accept_calls(vec![call(0, "too-many", "read")])
@@ -378,13 +368,8 @@ mod tests {
             .collect();
         turn.accept_calls(calls).unwrap();
         for i in 0..16 {
-            turn.record_result(
-                &format!("id{i}"),
-                ToolOutcome::Success {
-                    output: "ok".into(),
-                },
-            )
-            .unwrap();
+            turn.record_result(&format!("id{i}"), ToolOutcome::Ok("ok".into()))
+                .unwrap();
         }
         let error = turn
             .accept_calls(vec![call(16, "id16", "read")])

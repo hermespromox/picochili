@@ -22,10 +22,24 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 
-use crate::schema::sha256_hex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use pico_agent::{
+    bound_tool_output, ToolExecutor, ToolOutcome, ToolSpec, MAX_TOOL_OUTPUT_EXPOSED_BYTES,
+};
+
+use crate::approval::{Approval, ApprovalStore, Clock};
+use crate::policy::{effective_policy, Policy};
+use crate::schema::{
+    sha256_hex, ToolName, ToolRegistry, ValidatedArgs, DEFAULT_LIST_LIMIT, DEFAULT_READ_MAX_BYTES,
+    DEFAULT_SEARCH_LIMIT, MAX_LIST_LIMIT, MAX_READ_BYTES, MAX_SEARCH_LIMIT,
+};
 
 /// `O_NOFOLLOW` on Linux.
 const O_NOFOLLOW: i32 = 0o400000;
@@ -180,11 +194,98 @@ pub struct WriteOutput {
     pub bytes_written: usize,
 }
 
-/// A directory-confined file accessor.
-#[derive(Debug, Clone)]
+/// A search hit returned by an injected [`SearchSource`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    pub snippet: String,
+}
+
+impl SearchHit {
+    pub fn new(session: impl Into<String>, snippet: impl Into<String>) -> Self {
+        Self {
+            session: session.into(),
+            turn: None,
+            snippet: snippet.into(),
+        }
+    }
+
+    pub fn with_turn(mut self, turn: impl Into<String>) -> Self {
+        self.turn = Some(turn.into());
+        self
+    }
+}
+
+/// Injected session-history search backend for the `session_search` tool.
+///
+/// Implementations must be bounded by `limit` and must not perform network
+/// calls; the executor bounds and marks the serialized result at 16 KiB.
+pub trait SearchSource {
+    fn search(&self, query: &str, limit: usize) -> Vec<SearchHit>;
+}
+
+/// Default search backend: no stored history.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EmptySearch;
+
+impl SearchSource for EmptySearch {
+    fn search(&self, _query: &str, _limit: usize) -> Vec<SearchHit> {
+        Vec::new()
+    }
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+}
+
+/// A directory-confined file accessor and policy-controlled tool executor.
 pub struct Workspace {
     root: PathBuf,
     limits: WorkspaceLimits,
+    registry: ToolRegistry,
+    policy: Policy,
+    approvals: Arc<Mutex<ApprovalStore>>,
+    pending_approvals: Arc<Mutex<Vec<Approval>>>,
+    owner: Arc<String>,
+    clock: Arc<dyn Clock>,
+    search: Arc<dyn SearchSource>,
+    status: Arc<dyn Fn() -> String>,
+}
+
+impl Clone for Workspace {
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            limits: self.limits,
+            registry: self.registry.clone(),
+            policy: self.policy.clone(),
+            approvals: Arc::clone(&self.approvals),
+            pending_approvals: Arc::clone(&self.pending_approvals),
+            owner: Arc::clone(&self.owner),
+            clock: Arc::clone(&self.clock),
+            search: Arc::clone(&self.search),
+            status: Arc::clone(&self.status),
+        }
+    }
+}
+
+impl fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workspace")
+            .field("root", &self.root)
+            .field("limits", &self.limits)
+            .field("policy", &self.policy)
+            .finish()
+    }
 }
 
 impl Workspace {
@@ -204,6 +305,112 @@ impl Workspace {
         Ok(Self {
             root: canonical,
             limits,
+            registry: ToolRegistry::phase3(),
+            policy: Policy::none(),
+            approvals: Arc::new(Mutex::new(ApprovalStore::new())),
+            pending_approvals: Arc::new(Mutex::new(Vec::new())),
+            owner: Arc::new("owner".to_string()),
+            clock: Arc::new(SystemClock),
+            search: Arc::new(EmptySearch),
+            status: Arc::new(|| "picohermes status: ok".to_string()),
+        })
+    }
+
+    /// Inject the effective policy directly. Prefer [`Workspace::with_policies`]
+    /// when operator, origin and task policies are available separately.
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Compute the effective policy as the intersection of operator, origin and
+    /// active-task policies (P3.4). Grants missing from any layer are denied.
+    pub fn with_policies(mut self, operator: &Policy, origin: &Policy, task: &Policy) -> Self {
+        self.policy = effective_policy(operator, origin, task);
+        self
+    }
+
+    pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
+        self.owner = Arc::new(owner.into());
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_search(mut self, search: Arc<dyn SearchSource>) -> Self {
+        self.search = search;
+        self
+    }
+
+    pub fn with_status<F>(mut self, status: F) -> Self
+    where
+        F: Fn() -> String + 'static,
+    {
+        self.status = Arc::new(status);
+        self
+    }
+
+    pub fn with_registry(mut self, registry: ToolRegistry) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    /// Queue a local approval bound to operation, argument digest, owner,
+    /// expiry and nonce. Mutating tools consume one matching approval.
+    pub fn queue_approval(&self, approval: Approval) {
+        if let Ok(mut pending) = self.pending_approvals.lock() {
+            pending.push(approval);
+        }
+    }
+
+    /// Alias for [`Workspace::queue_approval`].
+    pub fn approve(&self, approval: Approval) {
+        self.queue_approval(approval);
+    }
+
+    pub fn pending_approval_count(&self) -> usize {
+        self.pending_approvals
+            .lock()
+            .map(|pending| pending.len())
+            .unwrap_or(0)
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    fn consume_approval(&self, operation: &str, args: &ValidatedArgs) -> Result<(), String> {
+        let mut pending = self
+            .pending_approvals
+            .lock()
+            .map_err(|_| "approval queue is unavailable".to_string())?;
+        let mut store = self
+            .approvals
+            .lock()
+            .map_err(|_| "approval store is unavailable".to_string())?;
+        let mut last_error: Option<String> = None;
+        for index in 0..pending.len() {
+            let approval = pending[index].clone();
+            match store.verify_and_consume(
+                &approval,
+                operation,
+                args,
+                &self.owner,
+                self.clock.as_ref(),
+            ) {
+                Ok(()) => {
+                    pending.remove(index);
+                    return Ok(());
+                }
+                Err(err) => last_error = Some(err.to_string()),
+            }
+        }
+        Err(match last_error {
+            Some(message) => format!("approval denied: {message}"),
+            None => "local approval required for mutating tool".to_string(),
         })
     }
 
@@ -611,6 +818,254 @@ impl Workspace {
         let (mut file, _) = self.open_regular_nofollow(final_path)?;
         let bytes = self.read_all_bounded(&mut file)?;
         Ok(Some(bytes))
+    }
+}
+
+fn tool_parameters(tool: ToolName) -> Value {
+    match tool {
+        ToolName::ReadFile => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Workspace-relative file path"},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_READ_BYTES,
+                    "default": DEFAULT_READ_MAX_BYTES
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        ToolName::ListDir => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "default": ".", "description": "Workspace-relative directory path"},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIST_LIMIT,
+                    "default": DEFAULT_LIST_LIMIT
+                }
+            },
+            "additionalProperties": false
+        }),
+        ToolName::SessionSearch => json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_SEARCH_LIMIT,
+                    "default": DEFAULT_SEARCH_LIMIT
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        ToolName::Status => json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+        ToolName::WriteFile => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Workspace-relative file path"},
+                "content": {"type": "string"},
+                "preimage_sha256": {
+                    "type": ["string", "null"],
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "SHA-256 of the existing file; omit or null to create only"
+                }
+            },
+            "required": ["path", "content"],
+            "additionalProperties": false
+        }),
+        ToolName::PatchFile => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old": {"type": "string", "minLength": 1},
+                "new": {"type": "string"},
+                "preimage_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+            },
+            "required": ["path", "old", "new", "preimage_sha256"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+fn path_error_outcome(err: PathError) -> ToolOutcome {
+    match err {
+        PathError::EmptyPath
+        | PathError::NotRelative
+        | PathError::ParentTraversal
+        | PathError::NulByte
+        | PathError::SecretPattern(_)
+        | PathError::DevicePath
+        | PathError::SymlinkEscape
+        | PathError::SymlinkRefused
+        | PathError::SpecialFile
+        | PathError::RaceDetected => ToolOutcome::Denied(err.to_string()),
+        other => ToolOutcome::Err(other.to_string()),
+    }
+}
+
+fn bound(text: &str) -> String {
+    bound_tool_output(text, MAX_TOOL_OUTPUT_EXPOSED_BYTES)
+}
+
+impl ToolExecutor for Workspace {
+    /// Only tools allowed by the effective policy are advertised.
+    fn specs(&self) -> Vec<ToolSpec> {
+        let mut allowed: Vec<ToolName> = self.policy.filter_tools(&ToolName::ALL);
+        allowed.sort_by_key(|tool| tool.as_str());
+        allowed
+            .into_iter()
+            .filter_map(|tool| {
+                self.registry.get(tool).map(|spec| {
+                    ToolSpec::new(
+                        spec.name.as_str(),
+                        spec.description,
+                        tool_parameters(spec.name),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        let tool = match ToolName::parse(name) {
+            Some(tool) => tool,
+            None => return ToolOutcome::Denied(format!("tool `{name}` is not available")),
+        };
+        if let Err(denial) = self.policy.authorize(tool, tool.capability()) {
+            return ToolOutcome::Denied(denial.to_string());
+        }
+        let validated = match self.registry.validate_named_call(name, arguments_json) {
+            Ok(args) => args,
+            Err(err) => return ToolOutcome::Err(err.to_string()),
+        };
+        match &validated {
+            ValidatedArgs::ReadFile(args) => {
+                match self.read_file(&args.path, args.offset, args.max_bytes as usize) {
+                    Ok(out) => {
+                        let text = match String::from_utf8(out.data) {
+                            Ok(text) => text,
+                            Err(_) => return ToolOutcome::Err(PathError::NotUtf8.to_string()),
+                        };
+                        let output = if out.truncated {
+                            format!(
+                                "{text}\n[truncated: read window {}+{} of {} bytes]",
+                                args.offset,
+                                text.len(),
+                                out.total_len
+                            )
+                        } else {
+                            text
+                        };
+                        ToolOutcome::Ok(bound(&output))
+                    }
+                    Err(err) => path_error_outcome(err),
+                }
+            }
+            ValidatedArgs::ListDir(args) => match self.list_dir(&args.path, args.limit as usize) {
+                Ok(listing) => {
+                    let mut out = String::new();
+                    for entry in &listing.entries {
+                        let kind = match entry.kind {
+                            EntryKind::File => "file",
+                            EntryKind::Dir => "dir",
+                            EntryKind::Symlink => "symlink",
+                            EntryKind::Other => "other",
+                        };
+                        out.push_str(kind);
+                        out.push(' ');
+                        out.push_str(&entry.name);
+                        out.push('\n');
+                    }
+                    if listing.truncated {
+                        out.push_str("[truncated: directory entry limit reached]\n");
+                    }
+                    ToolOutcome::Ok(bound(&out))
+                }
+                Err(err) => path_error_outcome(err),
+            },
+            ValidatedArgs::SessionSearch(args) => {
+                let hits = self.search.search(&args.query, args.limit as usize);
+                let total_hits = hits.len();
+                let mut kept: Vec<SearchHit> = hits
+                    .into_iter()
+                    .take(args.limit as usize)
+                    .map(|mut hit| {
+                        if hit.snippet.len() > 2048 {
+                            hit.snippet = bound_tool_output(&hit.snippet, 2048);
+                        }
+                        hit
+                    })
+                    .collect();
+                let serialize = |kept: &[SearchHit], truncated: bool| {
+                    serde_json::to_string(&json!({
+                        "query": args.query,
+                        "hits": kept,
+                        "truncated": truncated,
+                        "total_hits": total_hits
+                    }))
+                    .unwrap_or_else(|_| "{}".to_string())
+                };
+                let mut truncated = false;
+                while serialize(&kept, truncated).len() > MAX_TOOL_OUTPUT_EXPOSED_BYTES {
+                    truncated = true;
+                    if kept.pop().is_none() {
+                        break;
+                    }
+                }
+                let output = serialize(&kept, truncated);
+                if output.len() > MAX_TOOL_OUTPUT_EXPOSED_BYTES {
+                    ToolOutcome::Ok(bound(&output))
+                } else {
+                    ToolOutcome::Ok(output)
+                }
+            }
+            ValidatedArgs::Status(_) => ToolOutcome::Ok(bound(&(self.status)())),
+            ValidatedArgs::WriteFile(args) => {
+                if let Err(reason) = self.consume_approval(tool.as_str(), &validated) {
+                    return ToolOutcome::Denied(reason);
+                }
+                match self.write_file(
+                    &args.path,
+                    args.content.as_bytes(),
+                    args.preimage_sha256.as_deref(),
+                ) {
+                    Ok(out) => ToolOutcome::Ok(bound(
+                        &json!({
+                            "digest_sha256": out.digest_hex,
+                            "bytes_written": out.bytes_written
+                        })
+                        .to_string(),
+                    )),
+                    Err(err) => path_error_outcome(err),
+                }
+            }
+            ValidatedArgs::PatchFile(args) => {
+                if let Err(reason) = self.consume_approval(tool.as_str(), &validated) {
+                    return ToolOutcome::Denied(reason);
+                }
+                match self.patch_file(&args.path, &args.old, &args.new, &args.preimage_sha256) {
+                    Ok(out) => ToolOutcome::Ok(bound(
+                        &json!({
+                            "digest_sha256": out.digest_hex,
+                            "bytes_written": out.bytes_written
+                        })
+                        .to_string(),
+                    )),
+                    Err(err) => path_error_outcome(err),
+                }
+            }
+        }
     }
 }
 
