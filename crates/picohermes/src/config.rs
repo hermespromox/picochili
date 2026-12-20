@@ -1,0 +1,622 @@
+//! Strict TOML configuration matching the deployment example in the spec.
+//!
+//! All structs use `deny_unknown_fields`, so unknown keys are rejected at any
+//! nesting level. Missing identity configuration (`[telegram]` owner/chat)
+//! fails closed. A missing provider key file is not a load failure: it only
+//! disables model turns, while monitoring configuration continues to load.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub schema_version: u32,
+    pub data_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub provider: ProviderConfig,
+    pub telegram: TelegramConfig,
+    #[serde(default)]
+    pub limits: LimitsConfig,
+    #[serde(default)]
+    pub hosts: Vec<HostConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    pub kind: String,
+    pub base_url: String,
+    pub model: String,
+    pub key_file: PathBuf,
+    pub context_tokens: usize,
+    pub reserve_output_tokens: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramConfig {
+    pub token_file: PathBuf,
+    pub owner_id: i64,
+    pub chat_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsConfig {
+    pub active_turns: usize,
+    pub queue_depth: usize,
+    pub turn_timeout_secs: u64,
+    pub max_calls: usize,
+    pub storage_mib: u64,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            active_turns: 1,
+            queue_depth: 16,
+            turn_timeout_secs: 180,
+            max_calls: 16,
+            storage_mib: 64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostConfig {
+    pub alias: String,
+    pub url: String,
+    pub node: String,
+    pub ca_file: PathBuf,
+    pub token_file: PathBuf,
+    pub interval_secs: u64,
+    pub failures_to_open: u32,
+    pub successes_to_close: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTurnsStatus {
+    Enabled,
+    DisabledMissingKeyFile,
+}
+
+impl ModelTurnsStatus {
+    pub fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::DisabledMissingKeyFile => "disabled (missing provider key file)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Io { path: PathBuf, reason: String },
+    Parse { message: String },
+    Validation { message: String },
+    Placeholder { field: &'static str, detail: String },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, reason } => {
+                write!(f, "cannot read config {}: {reason}", path.display())
+            }
+            Self::Parse { message } => write!(f, "invalid config: {message}"),
+            Self::Validation { message } => write!(f, "invalid config: {message}"),
+            Self::Placeholder { field, detail } => {
+                write!(
+                    f,
+                    "placeholder endpoint rejected in production: {field} {detail}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+fn validation(message: impl Into<String>) -> ConfigError {
+    ConfigError::Validation {
+        message: message.into(),
+    }
+}
+
+/// Returns the HTTPS host portion of a URL, rejecting non-HTTPS or malformed
+/// URLs without needing a URL-parsing dependency.
+pub fn https_host(url: &str) -> Result<String, String> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "must use https://".to_string())?;
+    if rest.is_empty() {
+        return Err("missing host".into());
+    }
+    let authority = rest
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() {
+        return Err("missing host".into());
+    }
+    if authority.contains('@') {
+        return Err("must not contain URL userinfo".into());
+    }
+    if authority.chars().any(|c| c.is_whitespace()) {
+        return Err("contains whitespace".into());
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest
+            .find(']')
+            .ok_or_else(|| "unterminated IPv6 host".to_string())?;
+        let host = &rest[..end];
+        let tail = &rest[end + 1..];
+        if !tail.is_empty() {
+            let port = tail
+                .strip_prefix(':')
+                .ok_or_else(|| "unexpected characters after IPv6 host".to_string())?;
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return Err("invalid port".into());
+            }
+        }
+        host
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => {
+                if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                    return Err("invalid port".into());
+                }
+                host
+            }
+            None => authority,
+        }
+    };
+    if host.is_empty() {
+        return Err("missing host".into());
+    }
+    Ok(host.to_ascii_lowercase())
+}
+
+pub fn is_placeholder_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "invalid"
+        || host == "test"
+        || host.ends_with(".invalid")
+        || host.ends_with(".example")
+        || host.ends_with(".test")
+        || host == "example.com"
+        || host.ends_with(".example.com")
+        || host == "example.org"
+        || host.ends_with(".example.org")
+        || host == "example.net"
+        || host.ends_with(".example.net")
+}
+
+fn is_placeholder_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model == "replace-with-tested-model"
+        || model.starts_with("replace-with-")
+        || model.contains("placeholder")
+        || model.is_empty()
+}
+
+impl Config {
+    /// Parse and semantically validate a TOML configuration string.
+    /// Placeholder endpoint rejection is a separate production check so the
+    /// spec's example configuration remains parseable for tooling/tests.
+    pub fn parse_str(input: &str) -> Result<Self, ConfigError> {
+        let config: Config = toml::from_str(input).map_err(|error| ConfigError::Parse {
+            message: error.to_string(),
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let input = std::fs::read_to_string(path).map_err(|error| ConfigError::Io {
+            path: path.to_path_buf(),
+            reason: error.kind().to_string(),
+        })?;
+        Self::parse_str(&input)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.schema_version != 1 {
+            return Err(validation(format!(
+                "schema_version must be 1, got {}",
+                self.schema_version
+            )));
+        }
+        if self.data_dir.as_os_str().is_empty() {
+            return Err(validation("data_dir must not be empty"));
+        }
+        if self.workspace.as_os_str().is_empty() {
+            return Err(validation("workspace must not be empty"));
+        }
+        if self.provider.kind != "openai-compatible" {
+            return Err(validation(format!(
+                "provider.kind must be `openai-compatible`, got `{}`",
+                self.provider.kind
+            )));
+        }
+        https_host(&self.provider.base_url)
+            .map_err(|reason| validation(format!("provider.base_url {reason}")))?;
+        if self.provider.model.trim().is_empty() {
+            return Err(validation("provider.model must not be empty"));
+        }
+        if self.provider.key_file.as_os_str().is_empty() {
+            return Err(validation("provider.key_file must not be empty"));
+        }
+        if self.provider.context_tokens == 0
+            || self.provider.reserve_output_tokens == 0
+            || self.provider.context_tokens <= self.provider.reserve_output_tokens
+        {
+            return Err(validation(
+                "provider context_tokens must be greater than reserve_output_tokens, both non-zero",
+            ));
+        }
+
+        // Identity configuration fails closed.
+        if self.telegram.token_file.as_os_str().is_empty() {
+            return Err(validation("telegram.token_file must not be empty"));
+        }
+        if self.telegram.owner_id <= 0 || self.telegram.chat_id <= 0 {
+            return Err(validation(
+                "telegram owner_id and chat_id are required positive identity values",
+            ));
+        }
+
+        if self.limits.active_turns == 0 {
+            return Err(validation("limits.active_turns must be at least 1"));
+        }
+        if self.limits.queue_depth == 0 || self.limits.queue_depth > 16 {
+            return Err(validation("limits.queue_depth must be between 1 and 16"));
+        }
+        if self.limits.turn_timeout_secs == 0 {
+            return Err(validation("limits.turn_timeout_secs must be at least 1"));
+        }
+        if self.limits.max_calls == 0 || self.limits.max_calls > 16 {
+            return Err(validation("limits.max_calls must be between 1 and 16"));
+        }
+        if self.limits.storage_mib == 0 {
+            return Err(validation("limits.storage_mib must be at least 1"));
+        }
+
+        let mut aliases = std::collections::BTreeSet::new();
+        for (index, host) in self.hosts.iter().enumerate() {
+            if host.alias.trim().is_empty() {
+                return Err(validation(format!(
+                    "hosts[{index}].alias must not be empty"
+                )));
+            }
+            if !aliases.insert(host.alias.as_str()) {
+                return Err(validation(format!("duplicate host alias `{}`", host.alias)));
+            }
+            https_host(&host.url)
+                .map_err(|reason| validation(format!("hosts[{index}].url {reason}")))?;
+            if host.node.trim().is_empty() {
+                return Err(validation(format!("hosts[{index}].node must not be empty")));
+            }
+            if host.ca_file.as_os_str().is_empty() {
+                return Err(validation(format!(
+                    "hosts[{index}].ca_file must not be empty"
+                )));
+            }
+            if host.token_file.as_os_str().is_empty() {
+                return Err(validation(format!(
+                    "hosts[{index}].token_file must not be empty"
+                )));
+            }
+            if host.interval_secs == 0 {
+                return Err(validation(format!(
+                    "hosts[{index}].interval_secs must be at least 1"
+                )));
+            }
+            if host.failures_to_open == 0 || host.successes_to_close == 0 {
+                return Err(validation(format!(
+                    "hosts[{index}] failures_to_open and successes_to_close must be at least 1"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reject example/placeholder endpoints and model names for a production
+    /// load. The spec example uses `.invalid` hosts and a placeholder model.
+    pub fn validate_production(&self) -> Result<(), ConfigError> {
+        let base_host =
+            https_host(&self.provider.base_url).map_err(|reason| ConfigError::Validation {
+                message: format!("provider.base_url {reason}"),
+            })?;
+        if is_placeholder_host(&base_host) {
+            return Err(ConfigError::Placeholder {
+                field: "provider.base_url",
+                detail: format!("uses placeholder host `{base_host}`"),
+            });
+        }
+        if is_placeholder_model(&self.provider.model) {
+            return Err(ConfigError::Placeholder {
+                field: "provider.model",
+                detail: format!("is a placeholder value `{}`", self.provider.model),
+            });
+        }
+        for host in &self.hosts {
+            let parsed = https_host(&host.url).map_err(|reason| ConfigError::Validation {
+                message: format!("hosts `{}` url {reason}", host.alias),
+            })?;
+            if is_placeholder_host(&parsed) {
+                return Err(ConfigError::Placeholder {
+                    field: "hosts.url",
+                    detail: format!(
+                        "host `{}` uses placeholder endpoint host `{parsed}`",
+                        host.alias
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Check whether the provider key file is usable without reading or
+    /// exposing its contents. A missing key file disables model turns while
+    /// the monitoring configuration still loads normally.
+    pub fn model_turns_status(&self) -> ModelTurnsStatus {
+        let metadata = std::fs::metadata(&self.provider.key_file);
+        let usable = metadata.map(|m| m.is_file()).unwrap_or(false)
+            && std::fs::File::open(&self.provider.key_file).is_ok();
+        if usable {
+            ModelTurnsStatus::Enabled
+        } else {
+            ModelTurnsStatus::DisabledMissingKeyFile
+        }
+    }
+
+    pub fn model_turns_enabled(&self) -> bool {
+        self.model_turns_status().is_enabled()
+    }
+
+    pub fn host_alias(&self, alias: &str) -> Option<&HostConfig> {
+        self.hosts.iter().find(|host| host.alias == alias)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub const VALID_EXAMPLE: &str = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.example.invalid/v1"
+model = "replace-with-tested-model"
+key_file = "/etc/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+
+[telegram]
+token_file = "/etc/picohermes/secrets/telegram"
+owner_id = 123456789
+chat_id = 123456789
+
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+
+[[hosts]]
+alias = "lab"
+url = "https://pve.example.invalid:8006"
+node = "pve"
+ca_file = "/etc/picohermes/pve-ca.pem"
+token_file = "/etc/picohermes/secrets/pve"
+interval_secs = 30
+failures_to_open = 3
+successes_to_close = 2
+"#;
+
+    #[test]
+    fn valid_example_parses() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert_eq!(config.schema_version, 1);
+        assert_eq!(config.data_dir, PathBuf::from("/var/lib/picohermes"));
+        assert_eq!(config.workspace, PathBuf::from("/srv/picohermes/work"));
+        assert_eq!(config.provider.kind, "openai-compatible");
+        assert_eq!(config.provider.base_url, "https://llm.example.invalid/v1");
+        assert_eq!(config.provider.model, "replace-with-tested-model");
+        assert_eq!(config.provider.context_tokens, 8192);
+        assert_eq!(config.provider.reserve_output_tokens, 1024);
+        assert_eq!(config.telegram.owner_id, 123456789);
+        assert_eq!(config.telegram.chat_id, 123456789);
+        assert_eq!(config.limits.queue_depth, 16);
+        assert_eq!(config.limits.max_calls, 16);
+        assert_eq!(config.hosts.len(), 1);
+        assert_eq!(config.hosts[0].alias, "lab");
+        assert_eq!(config.hosts[0].node, "pve");
+        assert_eq!(config.hosts[0].interval_secs, 30);
+        assert_eq!(config.hosts[0].failures_to_open, 3);
+        assert_eq!(config.hosts[0].successes_to_close, 2);
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_at_every_level() {
+        let top = format!("{VALID_EXAMPLE}\nextra_key = 1\n");
+        let err = Config::parse_str(&top).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let provider = VALID_EXAMPLE.replace(
+            "reserve_output_tokens = 1024",
+            "reserve_output_tokens = 1024\nmystery = true",
+        );
+        let err = Config::parse_str(&provider).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let telegram = VALID_EXAMPLE.replace(
+            "owner_id = 123456789",
+            "owner_id = 123456789\nadmin_ids = [1]",
+        );
+        let err = Config::parse_str(&telegram).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let limits = VALID_EXAMPLE.replace("storage_mib = 64", "storage_mib = 64\nburst = 2");
+        let err = Config::parse_str(&limits).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let host = VALID_EXAMPLE.replace("node = \"pve\"", "node = \"pve\"\nextra = \"x\"");
+        let err = Config::parse_str(&host).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn missing_identity_fails_closed() {
+        // Missing entire [telegram] table.
+        let without_telegram = VALID_EXAMPLE
+            .split("[telegram]")
+            .next()
+            .unwrap()
+            .to_string()
+            + "[limits]\nactive_turns = 1\nqueue_depth = 16\nturn_timeout_secs = 180\nmax_calls = 16\nstorage_mib = 64\n";
+        let err = Config::parse_str(&without_telegram).unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `telegram`"),
+            "{err}"
+        );
+
+        // Missing owner_id / chat_id fields.
+        let missing_owner = VALID_EXAMPLE.replace("owner_id = 123456789\n", "");
+        let err = Config::parse_str(&missing_owner).unwrap_err();
+        assert!(err.to_string().contains("owner_id"), "{err}");
+
+        let missing_chat = VALID_EXAMPLE.replace("chat_id = 123456789\n", "");
+        let err = Config::parse_str(&missing_chat).unwrap_err();
+        assert!(err.to_string().contains("chat_id"), "{err}");
+
+        // Zero owner identity is invalid and fails closed.
+        let zero_owner = VALID_EXAMPLE.replace("owner_id = 123456789", "owner_id = 0");
+        let err = Config::parse_str(&zero_owner).unwrap_err();
+        assert!(err.to_string().contains("identity"), "{err}");
+
+        let empty_token = VALID_EXAMPLE.replace(
+            "token_file = \"/etc/picohermes/secrets/telegram\"",
+            "token_file = \"\"",
+        );
+        let err = Config::parse_str(&empty_token).unwrap_err();
+        assert!(err.to_string().contains("telegram.token_file"), "{err}");
+    }
+
+    #[test]
+    fn placeholder_endpoints_rejected_in_production() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        let err = config.validate_production().unwrap_err();
+        assert!(err.to_string().contains("placeholder"), "{err}");
+
+        // Replace every placeholder with production values.
+        let production = VALID_EXAMPLE
+            .replace(
+                "https://llm.example.invalid/v1",
+                "https://llm.internalhost.net/v1",
+            )
+            .replace("replace-with-tested-model", "qwen3-8b-instruct")
+            .replace(
+                "https://pve.example.invalid:8006",
+                "https://pve.internalhost.net:8006",
+            );
+        let config = Config::parse_str(&production).unwrap();
+        config.validate_production().unwrap();
+
+        // A placeholder model alone is also rejected.
+        let placeholder_model =
+            production.replace("qwen3-8b-instruct", "replace-with-tested-model");
+        let config = Config::parse_str(&placeholder_model).unwrap();
+        assert!(matches!(
+            config.validate_production(),
+            Err(ConfigError::Placeholder {
+                field: "provider.model",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn missing_provider_key_file_disables_model_but_monitoring_loads() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        // The example key_file path does not exist in the test environment.
+        assert_eq!(
+            config.model_turns_status(),
+            ModelTurnsStatus::DisabledMissingKeyFile
+        );
+        assert!(!config.model_turns_enabled());
+        // Monitoring configuration is still present and loaded.
+        assert_eq!(config.hosts.len(), 1);
+        assert_eq!(config.hosts[0].alias, "lab");
+        assert!(config.host_alias("lab").is_some());
+    }
+
+    #[test]
+    fn semantic_validation_rejects_bad_values() {
+        let bad_schema = VALID_EXAMPLE.replace("schema_version = 1", "schema_version = 2");
+        assert!(Config::parse_str(&bad_schema)
+            .unwrap_err()
+            .to_string()
+            .contains("schema_version"));
+
+        let bad_budget = VALID_EXAMPLE.replace("context_tokens = 8192", "context_tokens = 1024");
+        assert!(Config::parse_str(&bad_budget)
+            .unwrap_err()
+            .to_string()
+            .contains("context_tokens"));
+
+        let http_url = VALID_EXAMPLE.replace(
+            "https://llm.example.invalid/v1",
+            "http://llm.example.invalid/v1",
+        );
+        assert!(Config::parse_str(&http_url)
+            .unwrap_err()
+            .to_string()
+            .contains("https"));
+
+        let bad_kind =
+            VALID_EXAMPLE.replace("kind = \"openai-compatible\"", "kind = \"something-else\"");
+        assert!(Config::parse_str(&bad_kind)
+            .unwrap_err()
+            .to_string()
+            .contains("provider.kind"));
+
+        let duplicate_hosts = format!(
+            "{VALID_EXAMPLE}\n[[hosts]]\nalias = \"lab\"\nurl = \"https://pve2.internalhost.net:8006\"\nnode = \"pve2\"\nca_file = \"/etc/pve-ca.pem\"\ntoken_file = \"/etc/pve\"\ninterval_secs = 30\nfailures_to_open = 3\nsuccesses_to_close = 2\n"
+        );
+        assert!(Config::parse_str(&duplicate_hosts)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate host alias"));
+
+        let too_many_calls = VALID_EXAMPLE.replace("max_calls = 16", "max_calls = 17");
+        assert!(Config::parse_str(&too_many_calls)
+            .unwrap_err()
+            .to_string()
+            .contains("max_calls"));
+    }
+
+    #[test]
+    fn load_reports_io_error_without_leaking_contents() {
+        let missing = Path::new("/nonexistent/picohermes/config.toml");
+        let err = Config::load(missing).unwrap_err();
+        assert!(matches!(err, ConfigError::Io { .. }));
+        assert!(err.to_string().contains("config.toml"));
+    }
+}
