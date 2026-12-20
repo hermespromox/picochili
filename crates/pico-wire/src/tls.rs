@@ -197,6 +197,11 @@ impl TlsClient {
         self.root_count
     }
 
+    /// Shared rustls client configuration (used by [`crate::client::HttpClient`]).
+    pub(crate) fn tls_config(&self) -> Arc<ClientConfig> {
+        self.config.clone()
+    }
+
     /// Perform one bounded HTTPS GET.
     ///
     /// `total_timeout` bounds the whole operation. Connect + TLS handshake
@@ -253,15 +258,15 @@ async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, TlsError> {
     }
 }
 
-#[derive(Debug)]
-struct ParsedUrl {
-    host: String,
-    port: u16,
-    host_header: String,
-    path: String,
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedUrl {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) host_header: String,
+    pub(crate) path: String,
 }
 
-fn parse_https_url(url: &str) -> Result<ParsedUrl, TlsError> {
+pub(crate) fn parse_https_url(url: &str) -> Result<ParsedUrl, TlsError> {
     if url.len() > MAX_URL_BYTES {
         return Err(TlsError::Url("URL exceeds 8 KiB"));
     }

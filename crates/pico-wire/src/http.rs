@@ -152,6 +152,12 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
         }
     }
 
+    /// Consume the reader after `read_head`, returning the stream and any
+    /// already-buffered body bytes. Used by the streaming client.
+    pub(crate) fn into_parts(self) -> (R, Vec<u8>) {
+        (self.inner, self.buf)
+    }
+
     /// Read and validate the status line and headers.
     pub async fn read_head(&mut self) -> Result<ResponseHead, HttpError> {
         loop {
