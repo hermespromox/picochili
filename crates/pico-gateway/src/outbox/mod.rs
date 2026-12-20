@@ -4,7 +4,9 @@
 //! acceptance can duplicate a message. Every message carries a visible
 //! incident ID.
 
+pub mod durable;
 pub mod retry;
+pub use durable::{DurableRecord, Outbox as DurableOutbox};
 pub use retry::{classify_http_status, DeadReason, DeliveryFailure, DeliveryStatus, RetryDecision};
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +45,7 @@ pub struct OutboxRecord {
 pub enum OutboxError {
     NotFound,
     NotPending,
+    Io,
 }
 
 #[derive(Debug, Clone)]

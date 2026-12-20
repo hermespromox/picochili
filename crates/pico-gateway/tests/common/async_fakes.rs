@@ -1,0 +1,254 @@
+#![allow(dead_code)]
+
+use pico_gateway::{
+    AlertPayload, AlertSink, BoxFuture, CheckStatus, Clock, Command, DedupeStore, Dimension, Probe,
+    ProbeOutcome, RejectionKind, TelegramApi, TelegramHandler,
+};
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+pub const OWNER: i64 = 42;
+pub const CHAT: i64 = 77;
+
+pub struct TestClock(AtomicU64);
+impl TestClock {
+    pub fn new(v: u64) -> Self {
+        Self(AtomicU64::new(v))
+    }
+    pub fn set(&self, v: u64) {
+        self.0.store(v, Ordering::SeqCst);
+    }
+    pub fn advance(&self, secs: u64) {
+        self.0.fetch_add(secs, Ordering::SeqCst);
+    }
+}
+impl Clock for TestClock {
+    fn now_secs(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Default)]
+pub struct FakeApi {
+    updates: Mutex<VecDeque<Result<Vec<Value>, String>>>,
+    calls: Mutex<Vec<(Option<i64>, u64, usize)>>,
+    pub sent: Mutex<Vec<(i64, String)>>,
+    send_results: Mutex<VecDeque<Result<Value, String>>>,
+}
+
+impl FakeApi {
+    pub fn push_updates(&self, result: Result<Vec<Value>, String>) {
+        self.updates.lock().unwrap().push_back(result);
+    }
+    pub fn push_send(&self, result: Result<Value, String>) {
+        self.send_results.lock().unwrap().push_back(result);
+    }
+    pub fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl TelegramApi for FakeApi {
+    fn get_updates(
+        &self,
+        offset: Option<i64>,
+        timeout_secs: u64,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((offset, timeout_secs, limit));
+            self.updates
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(Vec::new()))
+        })
+    }
+    fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>> {
+        let text = text.to_string();
+        Box::pin(async move {
+            self.sent.lock().unwrap().push((chat_id, text));
+            self.send_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(json!({"ok": true})))
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct FakeDedupe {
+    pub seen: HashSet<i64>,
+    pub rejections: Vec<(i64, RejectionKind)>,
+    pub offset: Option<i64>,
+    pub events: Vec<String>,
+}
+
+impl DedupeStore for FakeDedupe {
+    fn has_seen(&self, update_id: i64) -> BoxFuture<'_, Result<bool, String>> {
+        Box::pin(async move { Ok(self.seen.contains(&update_id)) })
+    }
+    fn record_seen(&mut self, update_id: i64) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.seen.insert(update_id);
+            self.events.push(format!("record_seen:{update_id}"));
+            Ok(())
+        })
+    }
+    fn record_rejection(
+        &mut self,
+        update_id: i64,
+        kind: RejectionKind,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.rejections.push((update_id, kind));
+            self.events.push(format!("reject:{update_id}:{kind:?}"));
+            Ok(())
+        })
+    }
+    fn offset(&self) -> BoxFuture<'_, Result<Option<i64>, String>> {
+        Box::pin(async move { Ok(self.offset) })
+    }
+    fn set_offset(&mut self, next_offset: i64) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.offset = Some(next_offset);
+            self.events.push(format!("set_offset:{next_offset}"));
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct FakeHandler {
+    pub texts: Vec<String>,
+    pub commands: Vec<Command>,
+    pub text_replies: VecDeque<Vec<String>>,
+    pub command_replies: VecDeque<Option<String>>,
+}
+
+impl TelegramHandler for FakeHandler {
+    fn on_text(&mut self, text: &str) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        let text = text.to_string();
+        Box::pin(async move {
+            self.texts.push(text);
+            Ok(self
+                .text_replies
+                .pop_front()
+                .unwrap_or_else(|| vec!["ack".to_string()]))
+        })
+    }
+    fn on_command(&mut self, command: Command) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            self.commands.push(command);
+            Ok(self
+                .command_replies
+                .pop_front()
+                .unwrap_or(Some("cmd-ok".to_string())))
+        })
+    }
+}
+
+pub fn update(id: i64, user: i64, chat: i64, kind: &str, text: &str) -> Value {
+    json!({
+        "update_id": id,
+        "message": {
+            "message_id": id,
+            "from": {"id": user},
+            "chat": {"id": chat, "type": kind},
+            "date": 5,
+            "text": text
+        }
+    })
+}
+
+pub enum Step {
+    Outcome(ProbeOutcome),
+    Hang,
+}
+
+pub struct FakeProbe {
+    steps: Mutex<VecDeque<Step>>,
+}
+
+impl FakeProbe {
+    pub fn new(steps: Vec<Step>) -> Self {
+        Self {
+            steps: Mutex::new(steps.into()),
+        }
+    }
+    pub fn repeating(step: Step, times: usize) -> Self {
+        let mut q = VecDeque::new();
+        for _ in 0..times {
+            q.push_back(match &step {
+                Step::Outcome(o) => Step::Outcome(o.clone()),
+                Step::Hang => Step::Hang,
+            });
+        }
+        Self {
+            steps: Mutex::new(q),
+        }
+    }
+}
+
+impl Probe for FakeProbe {
+    fn probe(&self) -> BoxFuture<'_, Result<ProbeOutcome, String>> {
+        let step = self.steps.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match step {
+                Some(Step::Outcome(o)) => Ok(o),
+                Some(Step::Hang) | None => {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct FakeSink {
+    pub alerts: Vec<AlertPayload>,
+    pub fail: bool,
+}
+
+impl AlertSink for FakeSink {
+    fn enqueue_alert(&mut self, alert: AlertPayload) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            if self.fail {
+                Err("telegram down".to_string())
+            } else {
+                self.alerts.push(alert);
+                Ok(())
+            }
+        })
+    }
+}
+
+pub fn outcome(dims: &[(Dimension, CheckStatus)]) -> ProbeOutcome {
+    let mut o = ProbeOutcome::all_ok();
+    for (d, s) in dims {
+        match d {
+            Dimension::Dns => o.dns = *s,
+            Dimension::Tcp => o.tcp = *s,
+            Dimension::Tls => o.tls = *s,
+            Dimension::Auth => o.auth = *s,
+            Dimension::Api => o.api = *s,
+            Dimension::Workload => o.workload = *s,
+        }
+    }
+    o
+}
+
+pub fn api_fail() -> Step {
+    Step::Outcome(outcome(&[(Dimension::Api, CheckStatus::Fail)]))
+}
+
+pub fn all_ok() -> Step {
+    Step::Outcome(ProbeOutcome::all_ok())
+}
