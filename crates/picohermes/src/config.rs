@@ -139,10 +139,7 @@ pub fn https_host(url: &str) -> Result<String, String> {
     if rest.is_empty() {
         return Err("missing host".into());
     }
-    let authority = rest
-        .split(|c| c == '/' || c == '?' || c == '#')
-        .next()
-        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         return Err("missing host".into());
     }

@@ -55,7 +55,10 @@ impl IncidentTracker {
     }
 
     fn alias(&self, host: &str) -> String {
-        self.aliases.get(host).cloned().unwrap_or_else(|| host.to_string())
+        self.aliases
+            .get(host)
+            .cloned()
+            .unwrap_or_else(|| host.to_string())
     }
 
     fn failed_checks_for_host(&self, host: &str) -> Vec<String> {

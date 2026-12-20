@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn oversized_head_rejected() {
         let mut raw = b"HTTP/1.1 200 OK\r\nX-Big: ".to_vec();
-        raw.extend(std::iter::repeat(b'a').take(MAX_HEAD_BYTES));
+        raw.extend(std::iter::repeat_n(b'a', MAX_HEAD_BYTES));
         raw.extend_from_slice(b"\r\n\r\n");
         let err = futures_block_on(async {
             let mut reader = HttpReader::new(&raw[..]);
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn oversized_header_line_rejected() {
         let mut raw = b"HTTP/1.1 200 OK\r\nX-Big: ".to_vec();
-        raw.extend(std::iter::repeat(b'a').take(MAX_HEADER_LINE_BYTES));
+        raw.extend(std::iter::repeat_n(b'a', MAX_HEADER_LINE_BYTES));
         raw.extend_from_slice(b"\r\n\r\n");
         let err = futures_block_on(async {
             let mut reader = HttpReader::new(&raw[..]);
@@ -785,7 +785,7 @@ mod tests {
         // Cumulative chunk sizes are bounded too.
         let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         raw.extend_from_slice(b"40000\r\n");
-        raw.extend(std::iter::repeat(b'a').take(0x40000));
+        raw.extend(std::iter::repeat_n(b'a', 0x40000));
         raw.extend_from_slice(b"\r\n");
         raw.extend_from_slice(b"40001\r\n");
         let err = futures_block_on(decode(&raw)).unwrap_err();
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(body, b"hello");
 
         let mut raw = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-        raw.extend(std::iter::repeat(b'a').take(MAX_RESPONSE_BYTES + 1));
+        raw.extend(std::iter::repeat_n(b'a', MAX_RESPONSE_BYTES + 1));
         let err = futures_block_on(decode(&raw)).unwrap_err();
         assert_eq!(err, HttpError::ResponseTooLarge);
     }

@@ -215,12 +215,7 @@ impl Record {
         let session = session.into();
         let timestamp = timestamp.into();
         let checksum = sha256_hex(&canonical_body(
-            sequence,
-            &session,
-            turn,
-            kind,
-            &timestamp,
-            &payload,
+            sequence, &session, turn, kind, &timestamp, &payload,
         ));
         Record {
             sequence,

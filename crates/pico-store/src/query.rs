@@ -2,9 +2,7 @@
 //! search with snippets and cancellation.
 
 use crate::error::StoreError;
-use crate::record::{
-    is_chunk_commit, sha256_hex, terminal_of, Record, RecordKind,
-};
+use crate::record::{is_chunk_commit, sha256_hex, terminal_of, Record, RecordKind};
 use crate::store::{list_segments, Store};
 use crate::time::utc_now_rfc3339;
 use serde_json::Value;
@@ -252,7 +250,7 @@ fn find_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
     for i in 0..=h.len() - n.len() {
         let mut ok = true;
         for (j, &nb) in n.iter().enumerate() {
-            if h[i + j].to_ascii_lowercase() != nb.to_ascii_lowercase() {
+            if !h[i + j].eq_ignore_ascii_case(&nb) {
                 ok = false;
                 break;
             }
@@ -266,7 +264,7 @@ fn find_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
 
 /// Build a bounded snippet around the first match.
 fn make_snippet(haystack: &str, needle_lower: &str, context_chars: usize) -> String {
-    let hay = haystack.replace('\n', " ").replace('\r', " ");
+    let hay = haystack.replace(['\n', '\r'], " ");
     let Some(pos) = find_ci(&hay, needle_lower) else {
         // Fall back to a prefix of the haystack (e.g. session/kind matched elsewhere).
         let mut end = hay.len().min(context_chars * 2);
@@ -282,22 +280,18 @@ fn make_snippet(haystack: &str, needle_lower: &str, context_chars: usize) -> Str
     let match_end = (pos + needle_lower.len()).min(hay.len());
     // Walk back up to context_chars characters.
     let mut start = pos;
-    let mut count = 0;
-    for (idx, _) in hay[..pos].char_indices().rev() {
+    for (count, (idx, _)) in hay[..pos].char_indices().rev().enumerate() {
         if count >= context_chars {
             break;
         }
         start = idx;
-        count += 1;
     }
     let mut end = match_end;
-    let mut count = 0;
-    for (idx, ch) in hay[match_end..].char_indices() {
+    for (count, (idx, ch)) in hay[match_end..].char_indices().enumerate() {
         if count >= context_chars {
             break;
         }
         end = match_end + idx + ch.len_utf8();
-        count += 1;
     }
     let mut out = String::new();
     if start > 0 {
@@ -312,7 +306,11 @@ fn make_snippet(haystack: &str, needle_lower: &str, context_chars: usize) -> Str
 
 impl Store {
     /// Stream logical events in append order. Returns the number of events.
-    pub fn for_each_logical_event<F>(&self, cancel: &CancelFlag, mut f: F) -> Result<u64, StoreError>
+    pub fn for_each_logical_event<F>(
+        &self,
+        cancel: &CancelFlag,
+        mut f: F,
+    ) -> Result<u64, StoreError>
     where
         F: FnMut(&LogicalEvent) -> Result<(), StoreError>,
     {
@@ -382,7 +380,11 @@ impl Store {
 
     /// Paged keyword search over logical events. Checks cancellation for every
     /// scanned line and stops after one page plus lookahead.
-    pub fn search(&self, query: &SearchQuery, cancel: &CancelFlag) -> Result<SearchPage, StoreError> {
+    pub fn search(
+        &self,
+        query: &SearchQuery,
+        cancel: &CancelFlag,
+    ) -> Result<SearchPage, StoreError> {
         if query.text.is_empty() {
             return Err(StoreError::invalid("search text must not be empty"));
         }

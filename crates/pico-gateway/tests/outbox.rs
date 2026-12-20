@@ -54,12 +54,18 @@ fn rate_limit_honors_retry_after() {
 fn server_errors_use_capped_exponential_backoff() {
     let mut o = Outbox::new().with_policy(5, 12, 6);
     let id = o.enqueue("inc:2", "text", 0, 10_000).to_string();
-    let d1 = o.record_failure(&id, DeliveryFailure::status(500), 0).unwrap();
+    let d1 = o
+        .record_failure(&id, DeliveryFailure::status(500), 0)
+        .unwrap();
     assert_eq!(d1, RetryDecision::Rescheduled { next_retry_at: 5 });
-    let d2 = o.record_failure(&id, DeliveryFailure::status(502), 5).unwrap();
+    let d2 = o
+        .record_failure(&id, DeliveryFailure::status(502), 5)
+        .unwrap();
     assert_eq!(d2, RetryDecision::Rescheduled { next_retry_at: 15 });
     // 5 * 2^2 = 20, capped to 12.
-    let d3 = o.record_failure(&id, DeliveryFailure::status(503), 15).unwrap();
+    let d3 = o
+        .record_failure(&id, DeliveryFailure::status(503), 15)
+        .unwrap();
     assert_eq!(d3, RetryDecision::Rescheduled { next_retry_at: 27 });
     assert_eq!(o.record(&id).unwrap().attempts, 3);
 }
@@ -73,7 +79,12 @@ fn retry_after_beyond_deadline_is_dead() {
         retry_after_secs: Some(200),
     };
     let d = o.record_failure(&id, failure, 10).unwrap();
-    assert_eq!(d, RetryDecision::Dead { reason: DeadReason::Deadline });
+    assert_eq!(
+        d,
+        RetryDecision::Dead {
+            reason: DeadReason::Deadline
+        }
+    );
     assert_eq!(o.record(&id).unwrap().state, OutboxState::Dead);
     assert!(o.due(500).is_empty());
 }
@@ -82,8 +93,15 @@ fn retry_after_beyond_deadline_is_dead() {
 fn deadline_checked_before_scheduling() {
     let mut o = Outbox::new();
     let id = o.enqueue("inc:4", "text", 0, 50).to_string();
-    let d = o.record_failure(&id, DeliveryFailure::transport(), 50).unwrap();
-    assert_eq!(d, RetryDecision::Dead { reason: DeadReason::Deadline });
+    let d = o
+        .record_failure(&id, DeliveryFailure::transport(), 50)
+        .unwrap();
+    assert_eq!(
+        d,
+        RetryDecision::Dead {
+            reason: DeadReason::Deadline
+        }
+    );
     assert_eq!(o.record(&id).unwrap().attempts, 1);
 }
 
@@ -91,8 +109,15 @@ fn deadline_checked_before_scheduling() {
 fn permanent_4xx_never_retries() {
     let mut o = Outbox::new();
     let id = o.enqueue("inc:5", "text", 0, 1000).to_string();
-    let d = o.record_failure(&id, DeliveryFailure::status(403), 10).unwrap();
-    assert_eq!(d, RetryDecision::Dead { reason: DeadReason::Permanent });
+    let d = o
+        .record_failure(&id, DeliveryFailure::status(403), 10)
+        .unwrap();
+    assert_eq!(
+        d,
+        RetryDecision::Dead {
+            reason: DeadReason::Permanent
+        }
+    );
     let rec = o.record(&id).unwrap();
     assert_eq!(rec.state, OutboxState::Dead);
     assert_eq!(rec.last_status, Some(403));
@@ -103,12 +128,23 @@ fn permanent_4xx_never_retries() {
 fn max_attempts_stops_retries() {
     let mut o = Outbox::new().with_policy(1, 1, 3);
     let id = o.enqueue("inc:6", "text", 0, 10_000).to_string();
-    let d1 = o.record_failure(&id, DeliveryFailure::transport(), 0).unwrap();
+    let d1 = o
+        .record_failure(&id, DeliveryFailure::transport(), 0)
+        .unwrap();
     assert_eq!(d1, RetryDecision::Rescheduled { next_retry_at: 1 });
-    let d2 = o.record_failure(&id, DeliveryFailure::transport(), 1).unwrap();
+    let d2 = o
+        .record_failure(&id, DeliveryFailure::transport(), 1)
+        .unwrap();
     assert_eq!(d2, RetryDecision::Rescheduled { next_retry_at: 2 });
-    let d3 = o.record_failure(&id, DeliveryFailure::transport(), 2).unwrap();
-    assert_eq!(d3, RetryDecision::Dead { reason: DeadReason::MaxAttempts });
+    let d3 = o
+        .record_failure(&id, DeliveryFailure::transport(), 2)
+        .unwrap();
+    assert_eq!(
+        d3,
+        RetryDecision::Dead {
+            reason: DeadReason::MaxAttempts
+        }
+    );
     assert_eq!(o.record(&id).unwrap().state, OutboxState::Dead);
     assert_eq!(o.record(&id).unwrap().attempts, 3);
 }
@@ -142,7 +178,8 @@ fn stale_transitions_coalesce_into_one_timeline_message() {
 fn outbox_record_round_trips_through_serde() {
     let mut o = Outbox::new();
     let id = o.enqueue_transition("inc:7", "OPENED", 10, 10, 500);
-    o.record_failure(&id, DeliveryFailure::status(500), 10).unwrap();
+    o.record_failure(&id, DeliveryFailure::status(500), 10)
+        .unwrap();
     let rec: OutboxRecord = o.record(&id).unwrap().clone();
     let json = serde_json::to_string(&rec).unwrap();
     let back: OutboxRecord = serde_json::from_str(&json).unwrap();

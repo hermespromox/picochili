@@ -10,11 +10,21 @@ pub enum StoreError {
     Io(io::Error),
     Json(serde_json::Error),
     /// Another live writer holds the exclusive lock.
-    Locked { path: PathBuf },
+    Locked {
+        path: PathBuf,
+    },
     /// Appending would exceed the configured storage quota.
-    QuotaExceeded { used: u64, quota: u64, needed: u64 },
+    QuotaExceeded {
+        used: u64,
+        quota: u64,
+        needed: u64,
+    },
     /// The underlying filesystem reported out-of-space or a write failure.
-    StorageFull { used: u64, quota: u64, detail: String },
+    StorageFull {
+        used: u64,
+        quota: u64,
+        detail: String,
+    },
     /// A search or scan was cancelled by the caller.
     Cancelled,
     /// Invalid caller input (bad session id, snapshot name, ...).
@@ -38,15 +48,22 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Io(e) => write!(f, "io error: {e}"),
             StoreError::Json(e) => write!(f, "json error: {e}"),
-            StoreError::Locked { path } => write!(f, "store is locked by another writer: {}", path.display()),
-            StoreError::QuotaExceeded { used, quota, needed } => write!(
+            StoreError::Locked { path } => {
+                write!(f, "store is locked by another writer: {}", path.display())
+            }
+            StoreError::QuotaExceeded {
+                used,
+                quota,
+                needed,
+            } => write!(
                 f,
                 "storage quota exceeded: used={used} quota={quota} needed={needed}"
             ),
-            StoreError::StorageFull { used, quota, detail } => write!(
-                f,
-                "storage full: used={used} quota={quota}: {detail}"
-            ),
+            StoreError::StorageFull {
+                used,
+                quota,
+                detail,
+            } => write!(f, "storage full: used={used} quota={quota}: {detail}"),
             StoreError::Cancelled => write!(f, "operation cancelled"),
             StoreError::InvalidInput(m) => write!(f, "invalid input: {m}"),
             StoreError::Corruption(m) => write!(f, "corruption: {m}"),

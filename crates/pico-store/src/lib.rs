@@ -16,9 +16,7 @@ pub mod time;
 
 pub use error::StoreError;
 pub use index::IndexEntry;
-pub use query::{
-    CancelFlag, CompleteTurn, LogicalEvent, SearchMatch, SearchPage, SearchQuery,
-};
+pub use query::{CancelFlag, CompleteTurn, LogicalEvent, SearchMatch, SearchPage, SearchQuery};
 pub use record::{Record, RecordKind, TerminalState, FORMAT_VERSION, MAGIC, MAX_RECORD_BYTES};
 pub use store::{
     list_segments, rebuild_indexes_at, segment_name, Appended, QuarantineEntry, RecoveryReport,

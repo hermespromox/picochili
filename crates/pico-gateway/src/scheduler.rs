@@ -59,10 +59,7 @@ pub enum Schedule {
 
 impl Schedule {
     pub fn interval(every_secs: u64, anchor: u64) -> Self {
-        Schedule::Interval {
-            every_secs,
-            anchor,
-        }
+        Schedule::Interval { every_secs, anchor }
     }
 
     pub fn utc_daily(hour: u8, minute: u8) -> Self {
@@ -72,10 +69,7 @@ impl Schedule {
     /// Latest scheduled slot at or before `now`, or `None` if not yet due.
     pub fn latest_slot_at_or_before(&self, now: u64) -> Option<u64> {
         match *self {
-            Schedule::Interval {
-                every_secs,
-                anchor,
-            } => {
+            Schedule::Interval { every_secs, anchor } => {
                 if every_secs == 0 || now < anchor {
                     None
                 } else {
@@ -128,11 +122,7 @@ impl Job {
     }
 
     /// Owner-enabled model job; disabled until `.enabled()` is applied.
-    pub fn model(
-        id: impl Into<String>,
-        schedule: Schedule,
-        estimated_tokens: Tokens,
-    ) -> Self {
+    pub fn model(id: impl Into<String>, schedule: Schedule, estimated_tokens: Tokens) -> Self {
         Self {
             id: id.into(),
             kind: JobKind::Model,
@@ -228,9 +218,7 @@ impl Scheduler {
             }
             let allowed = match job.kind {
                 JobKind::Probe => true,
-                JobKind::Model => {
-                    job.owner_enabled && self.spend.try_reserve(job.estimated_tokens)
-                }
+                JobKind::Model => job.owner_enabled && self.spend.try_reserve(job.estimated_tokens),
             };
             // Consume the slot even when skipped, so a reboot never replays
             // more than the latest missed slot and disabled jobs stay stale.

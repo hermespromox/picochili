@@ -16,10 +16,7 @@ fn parses_all_supported_commands() {
             session: Some("sess-42".to_string())
         })
     );
-    assert_eq!(
-        parse_command("/status@my_pico_bot"),
-        Some(Command::Status)
-    );
+    assert_eq!(parse_command("/status@my_pico_bot"), Some(Command::Status));
     assert_eq!(
         parse_command("  /resume@my_pico_bot abc 123 "),
         Some(Command::Resume {

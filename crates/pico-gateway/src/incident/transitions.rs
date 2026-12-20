@@ -130,14 +130,7 @@ impl IncidentTracker {
         let alert = match resolved {
             Some((id, opened, detected)) => {
                 let m = self.machines.get(&key).expect("machine just inserted");
-                Some(self.build_alert(
-                    m,
-                    &id,
-                    AlertKind::Resolved,
-                    opened,
-                    detected,
-                    Some(now),
-                ))
+                Some(self.build_alert(m, &id, AlertKind::Resolved, opened, detected, Some(now)))
             }
             None => None,
         };

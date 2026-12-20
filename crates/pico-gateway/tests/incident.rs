@@ -78,12 +78,18 @@ fn recovery_counter_resets_on_failure() {
     let mut t = IncidentTracker::new();
     let opened = open_warning(&mut t, 1000);
     let id = opened.incident_id.unwrap();
-    assert_eq!(t.success("pve", "api", 1010).state, IncidentState::Recovering);
+    assert_eq!(
+        t.success("pve", "api", 1010).state,
+        IncidentState::Recovering
+    );
     let back = t.failure("pve", "api", Severity::Warning, 1020);
     assert_eq!(back.state, IncidentState::Open);
     assert_eq!(back.incident_id.as_deref(), Some(id.as_str()));
     assert_eq!(t.machine("pve", "api").unwrap().consecutive_successes, 0);
-    assert_eq!(t.success("pve", "api", 1030).state, IncidentState::Recovering);
+    assert_eq!(
+        t.success("pve", "api", 1030).state,
+        IncidentState::Recovering
+    );
     assert_eq!(t.success("pve", "api", 1040).state, IncidentState::Healthy);
 }
 
@@ -105,18 +111,16 @@ fn duplicate_notifications_suppressed_for_thirty_minutes() {
     let early = t.failure("pve", "api", Severity::Warning, 1010);
     assert!(early.suppressed);
     assert!(early.alert.is_none());
-    let before = t.failure(
-        "pve",
-        "api",
-        Severity::Warning,
-        1002 + SUPPRESSION_SECS - 1,
-    );
+    let before = t.failure("pve", "api", Severity::Warning, 1002 + SUPPRESSION_SECS - 1);
     assert!(before.suppressed);
     assert!(before.alert.is_none());
     let due = t.failure("pve", "api", Severity::Warning, 1002 + SUPPRESSION_SECS);
     assert!(!due.suppressed);
     assert_eq!(due.alert.unwrap().kind, AlertKind::Reminder);
-    assert_eq!(t.machine("pve", "api").unwrap().incident_id.as_deref(), Some("inc:pve:api:1002"));
+    assert_eq!(
+        t.machine("pve", "api").unwrap().incident_id.as_deref(),
+        Some("inc:pve:api:1002")
+    );
 }
 
 #[test]

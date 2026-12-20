@@ -82,7 +82,10 @@ fn oversized_text_is_rejected_without_retaining_text() {
 #[test]
 fn oversized_update_bytes_is_rejected() {
     let mut proc = TelegramProcessor::new(OWNER, OWNER_CHAT).with_max_update_bytes(80);
-    let (store, handler, out) = run(&mut proc, vec![private(14, "a short but too big json body")]);
+    let (store, handler, out) = run(
+        &mut proc,
+        vec![private(14, "a short but too big json body")],
+    );
     assert!(handler.calls.is_empty());
     assert_eq!(store.rejections, vec![(14, RejectionKind::Oversized)]);
     assert_eq!(
@@ -150,7 +153,10 @@ fn duplicate_update_is_not_executed_twice() {
             command: Some(Command::Help),
         }
     );
-    assert_eq!(second.statuses[0], UpdateStatus::Duplicate { update_id: 20 });
+    assert_eq!(
+        second.statuses[0],
+        UpdateStatus::Duplicate { update_id: 20 }
+    );
     assert_eq!(second.next_offset, Some(21));
     assert_eq!(store.offset, Some(21));
 }
@@ -158,7 +164,11 @@ fn duplicate_update_is_not_executed_twice() {
 #[test]
 fn batch_advances_offset_to_last_update_plus_one() {
     let mut proc = TelegramProcessor::new(OWNER, OWNER_CHAT);
-    let updates = vec![private(30, "/status"), private(31, "hello"), private(32, "/cancel")];
+    let updates = vec![
+        private(30, "/status"),
+        private(31, "hello"),
+        private(32, "/cancel"),
+    ];
     let (store, handler, out) = run(&mut proc, updates);
     assert_eq!(handler.calls.len(), 3);
     assert_eq!(handler.calls[1].1, None);

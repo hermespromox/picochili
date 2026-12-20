@@ -77,6 +77,8 @@ pub fn run(
 ) -> (MemStore, Handler, BatchOutcome) {
     let mut store = MemStore::default();
     let mut handler = Handler::default();
-    let out = proc.process_batch(updates, &mut store, &mut handler).unwrap();
+    let out = proc
+        .process_batch(updates, &mut store, &mut handler)
+        .unwrap();
     (store, handler, out)
 }

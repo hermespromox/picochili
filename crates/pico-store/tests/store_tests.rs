@@ -121,7 +121,15 @@ fn record_format_header_fields_and_checksum() {
 
     let rec_line = lines.next().unwrap();
     let raw: Value = serde_json::from_str(rec_line).unwrap();
-    for key in ["sequence", "session", "turn", "kind", "timestamp", "payload", "checksum"] {
+    for key in [
+        "sequence",
+        "session",
+        "turn",
+        "kind",
+        "timestamp",
+        "payload",
+        "checksum",
+    ] {
         assert!(raw.get(key).is_some(), "missing field {key}");
     }
     assert_eq!(raw["sequence"], 1);
@@ -129,7 +137,10 @@ fn record_format_header_fields_and_checksum() {
     assert_eq!(raw["turn"], 7);
     assert_eq!(raw["kind"], "note");
     let ts = raw["timestamp"].as_str().unwrap();
-    assert!(pico_store::time::parse_utc_rfc3339(ts).is_some(), "timestamp {ts}");
+    assert!(
+        pico_store::time::parse_utc_rfc3339(ts).is_some(),
+        "timestamp {ts}"
+    );
     assert_eq!(raw["checksum"].as_str().unwrap().len(), 64);
 
     let rec = Record::from_line(rec_line).expect("valid record line");
@@ -153,7 +164,9 @@ fn malformed_line_rejected_by_parser() {
     let _store = open(&dir);
     // Empty header/version check.
     assert!(!pico_store::record::valid_header("garbage"));
-    assert!(pico_store::record::valid_header("{\"magic\":\"pico-store\",\"version\":1}"));
+    assert!(pico_store::record::valid_header(
+        "{\"magic\":\"pico-store\",\"version\":1}"
+    ));
 }
 
 #[test]
@@ -167,7 +180,10 @@ fn chunking_large_payload_reassembles() {
             .unwrap();
         assert!(appended.chunks > 1, "expected multiple chunks");
         assert_eq!(appended.commit_sequence, Some(appended.last_sequence));
-        assert_eq!(appended.last_sequence, appended.first_sequence + appended.chunks as u64);
+        assert_eq!(
+            appended.last_sequence,
+            appended.first_sequence + appended.chunks as u64
+        );
     }
     // Every physical line must respect the 64 KiB cap.
     for (_, bytes) in read_segments_bytes(dir.path()) {
@@ -193,7 +209,12 @@ fn chunking_unicode_payload_preserves_characters() {
     {
         let mut store = open(&dir);
         let appended = store
-            .append("s1", 2, RecordKind::ToolResult, json!({"blob": big.clone()}))
+            .append(
+                "s1",
+                2,
+                RecordKind::ToolResult,
+                json!({"blob": big.clone()}),
+            )
             .unwrap();
         assert!(appended.chunks > 1);
     }
@@ -256,7 +277,12 @@ fn torn_tail_truncation_at_every_record_boundary() {
         let mut store = open(&dir);
         for i in 0..5u64 {
             store
-                .append("s1", i + 1, RecordKind::Note, json!({"i": i, "pad": "x".repeat(50)}))
+                .append(
+                    "s1",
+                    i + 1,
+                    RecordKind::Note,
+                    json!({"i": i, "pad": "x".repeat(50)}),
+                )
                 .unwrap();
         }
     }
@@ -269,9 +295,13 @@ fn torn_tail_truncation_at_every_record_boundary() {
     // exact boundary in fresh directories.
     for k in 1..=5usize {
         let boundary = offsets[k].1 as u64; // end of k-th record line
-        // Exact boundary: no torn tail, exactly k records.
+                                            // Exact boundary: no torn tail, exactly k records.
         let d_exact = TempDir::new().unwrap();
-        fs::write(d_exact.path().join(seg_path.file_name().unwrap()), &seg_bytes[..boundary as usize]).unwrap();
+        fs::write(
+            d_exact.path().join(seg_path.file_name().unwrap()),
+            &seg_bytes[..boundary as usize],
+        )
+        .unwrap();
         let store = open(&d_exact);
         assert!(store.recovery_report().torn_tails.is_empty(), "k={k} exact");
         let evs = events(&store);
@@ -305,8 +335,15 @@ fn torn_tail_truncation_at_every_record_boundary() {
             let report = store.recovery_report();
             assert_eq!(report.torn_tails.len(), 1, "k={k} torn tail detected");
             assert_eq!(report.torn_tails[0].offset, boundary);
-            assert_eq!(report.torn_tails[0].truncated_bytes, partial_end as u64 - boundary);
-            assert!(report.torn_tails[0].quarantined_to.as_ref().unwrap().exists());
+            assert_eq!(
+                report.torn_tails[0].truncated_bytes,
+                partial_end as u64 - boundary
+            );
+            assert!(report.torn_tails[0]
+                .quarantined_to
+                .as_ref()
+                .unwrap()
+                .exists());
             let evs = events(&store);
             assert_eq!(evs.len(), k, "k={k} torn recovery keeps {k} records");
             // File was physically truncated to the boundary.
@@ -332,14 +369,21 @@ fn torn_tail_with_unterminated_line_is_truncated() {
     let (seg_path, seg_bytes) = read_segments_bytes(dir.path()).into_iter().next().unwrap();
     // Chop off the last 3 bytes (including newline).
     let cut = seg_bytes.len() - 3;
-    fs::write(dir.path().join(seg_path.file_name().unwrap()), &seg_bytes[..cut]).unwrap();
+    fs::write(
+        dir.path().join(seg_path.file_name().unwrap()),
+        &seg_bytes[..cut],
+    )
+    .unwrap();
     let store = open(&dir);
     assert_eq!(store.recovery_report().torn_tails.len(), 1);
     assert_eq!(store.recovery_report().records_valid, 1);
     assert_eq!(events(&store).len(), 1);
     // Original file preserved? Torn tail truncation modifies the last segment,
     // but the torn bytes are preserved in quarantine.
-    let q = store.recovery_report().torn_tails[0].quarantined_to.clone().unwrap();
+    let q = store.recovery_report().torn_tails[0]
+        .quarantined_to
+        .clone()
+        .unwrap();
     let torn_offset = store.recovery_report().torn_tails[0].offset as usize;
     assert_eq!(fs::read(q).unwrap(), &seg_bytes[torn_offset..cut]);
 }
@@ -384,7 +428,10 @@ fn interior_corruption_quarantined_without_deleting_original() {
     // Valid records survive; corrupt line is skipped.
     let evs = events(&store);
     assert_eq!(evs.len(), 3);
-    let ns: Vec<u64> = evs.iter().map(|e| e.payload["n"].as_u64().unwrap()).collect();
+    let ns: Vec<u64> = evs
+        .iter()
+        .map(|e| e.payload["n"].as_u64().unwrap())
+        .collect();
     assert_eq!(ns, vec![0, 2, 3]);
     assert_eq!(report.records_valid, 3);
 }
@@ -409,7 +456,9 @@ fn corrupt_header_quarantined_and_new_segment_created() {
     assert!(report.quarantined[0].quarantine_path.exists());
     // A fresh segment was created for new writes.
     assert_ne!(store.current_segment(), seg_path.as_path());
-    assert!(fs::read(store.current_segment()).unwrap().starts_with(b"{\"magic\":\"pico-store\""));
+    assert!(fs::read(store.current_segment())
+        .unwrap()
+        .starts_with(b"{\"magic\":\"pico-store\""));
     let _ = orig;
     let mut store = store;
     store
@@ -428,7 +477,9 @@ fn corrupt_index_is_rebuilt_on_open_and_explicitly() {
                 .append("s1", 1, RecordKind::Note, json!({"i": i}))
                 .unwrap();
         }
-        store.commit_turn("s1", 1, TerminalState::Completed).unwrap();
+        store
+            .commit_turn("s1", 1, TerminalState::Completed)
+            .unwrap();
     }
     let seg_path = list_segments(dir.path()).unwrap()[0].1.clone();
     let idx_path = index_path_for(&seg_path);
@@ -486,7 +537,12 @@ fn quota_exceeded_preserves_committed_state() {
         let mut store = open_with(&dir, cfg.clone());
         let mut hit = false;
         for i in 0..100u64 {
-            match store.append("s1", 1, RecordKind::Note, json!({"i": i, "p": "x".repeat(120)})) {
+            match store.append(
+                "s1",
+                1,
+                RecordKind::Note,
+                json!({"i": i, "p": "x".repeat(120)}),
+            ) {
                 Ok(_) => committed += 1,
                 Err(pico_store::StoreError::QuotaExceeded { .. }) => {
                     hit = true;
@@ -530,7 +586,12 @@ fn quota_rejects_oversized_chunked_append_without_partial_write() {
     {
         let mut store = open_with(&dir, cfg.clone());
         let err = store
-            .append("s1", 1, RecordKind::Assistant, json!({"blob": "a".repeat(100_000)}))
+            .append(
+                "s1",
+                1,
+                RecordKind::Assistant,
+                json!({"blob": "a".repeat(100_000)}),
+            )
             .unwrap_err();
         assert!(matches!(err, pico_store::StoreError::QuotaExceeded { .. }));
         assert_eq!(store.next_sequence(), 1);
@@ -585,14 +646,23 @@ fn restrictive_permissions_for_dirs_files_and_snapshots() {
             & 0o777;
         assert_eq!(q_mode, 0o700);
         let seg = store.current_segment().to_path_buf();
-        assert_eq!(fs::metadata(&seg).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&seg).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let idx = index_path_for(&seg);
-        assert_eq!(fs::metadata(&idx).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&idx).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
     // Reopening also keeps permissions restrictive.
     let store = open(&dir);
     let seg = store.current_segment().to_path_buf();
-    assert_eq!(fs::metadata(&seg).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&seg).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -605,7 +675,10 @@ fn snapshot_atomic_replacement() {
         .write_snapshot("summary.json", br#"{"v":2,"more":true}"#)
         .unwrap();
     assert_eq!(p1, p2);
-    assert_eq!(store.read_snapshot("summary.json").unwrap(), br#"{"v":2,"more":true}"#);
+    assert_eq!(
+        store.read_snapshot("summary.json").unwrap(),
+        br#"{"v":2,"more":true}"#
+    );
     // No temp siblings left behind.
     let leftovers: Vec<String> = fs::read_dir(dir.path())
         .unwrap()
@@ -631,12 +704,21 @@ fn segmentation_rollover_and_reopen() {
         let mut store = open_with(&dir, cfg.clone());
         for i in 0..12u64 {
             store
-                .append("s1", i / 3 + 1, RecordKind::Note, json!({"i": i, "pad": "p".repeat(120)}))
+                .append(
+                    "s1",
+                    i / 3 + 1,
+                    RecordKind::Note,
+                    json!({"i": i, "pad": "p".repeat(120)}),
+                )
                 .unwrap();
         }
     }
     let segs = list_segments(dir.path()).unwrap();
-    assert!(segs.len() >= 2, "expected segment rollover, got {}", segs.len());
+    assert!(
+        segs.len() >= 2,
+        "expected segment rollover, got {}",
+        segs.len()
+    );
     // Segment numbers are ascending and contiguous.
     for (i, (n, _)) in segs.iter().enumerate() {
         assert_eq!(*n, i as u64 + 1);
@@ -660,17 +742,39 @@ fn search_pagination_and_session_filter() {
     {
         let mut store = open(&dir);
         store
-            .append("s1", 1, RecordKind::User, json!({"text": "The quick brown fox jumps"}))
+            .append(
+                "s1",
+                1,
+                RecordKind::User,
+                json!({"text": "The quick brown fox jumps"}),
+            )
             .unwrap();
         store
-            .append("s1", 1, RecordKind::Assistant, json!({"text": "nothing relevant"}))
+            .append(
+                "s1",
+                1,
+                RecordKind::Assistant,
+                json!({"text": "nothing relevant"}),
+            )
             .unwrap();
-        store.commit_turn("s1", 1, TerminalState::Completed).unwrap();
         store
-            .append("s1", 2, RecordKind::Note, json!({"text": "another FOX sighting"}))
+            .commit_turn("s1", 1, TerminalState::Completed)
             .unwrap();
         store
-            .append("s2", 3, RecordKind::Note, json!({"text": "Fox capital letters"}))
+            .append(
+                "s1",
+                2,
+                RecordKind::Note,
+                json!({"text": "another FOX sighting"}),
+            )
+            .unwrap();
+        store
+            .append(
+                "s2",
+                3,
+                RecordKind::Note,
+                json!({"text": "Fox capital letters"}),
+            )
             .unwrap();
         store.commit_turn("s2", 3, TerminalState::Failed).unwrap();
     }
@@ -691,7 +795,11 @@ fn search_pagination_and_session_filter() {
         assert!(page.matches.len() <= 2);
         for m in &page.matches {
             let lower = m.snippet.to_ascii_lowercase();
-            assert!(lower.contains("fox"), "snippet missing keyword: {}", m.snippet);
+            assert!(
+                lower.contains("fox"),
+                "snippet missing keyword: {}",
+                m.snippet
+            );
             all.push(m.clone());
         }
         match page.next_cursor {
@@ -713,7 +821,13 @@ fn search_pagination_and_session_filter() {
     let mut expected = Vec::new();
     store
         .for_each_logical_event(&cancel, |ev| {
-            let hay = format!("{} {} {} {}", ev.session, ev.kind.as_str(), ev.turn, ev.payload);
+            let hay = format!(
+                "{} {} {} {}",
+                ev.session,
+                ev.kind.as_str(),
+                ev.turn,
+                ev.payload
+            );
             if hay.to_ascii_lowercase().contains("fox") {
                 expected.push(ev.sequence);
             }
@@ -755,13 +869,25 @@ fn search_snippet_has_bounded_context() {
     }
     let store = open(&dir);
     let cancel = CancelFlag::new();
-    let page = store.search(&SearchQuery::new("needle", 5), &cancel).unwrap();
+    let page = store
+        .search(&SearchQuery::new("needle", 5), &cancel)
+        .unwrap();
     assert_eq!(page.matches.len(), 1);
     let snip = &page.matches[0].snippet;
     assert!(snip.to_ascii_lowercase().contains("needle"));
-    assert!(snip.starts_with('…'), "snippet should be trimmed on the left: {snip}");
-    assert!(snip.ends_with('…'), "snippet should be trimmed on the right: {snip}");
-    assert!(snip.chars().count() < 200, "snippet too long: {}", snip.len());
+    assert!(
+        snip.starts_with('…'),
+        "snippet should be trimmed on the left: {snip}"
+    );
+    assert!(
+        snip.ends_with('…'),
+        "snippet should be trimmed on the right: {snip}"
+    );
+    assert!(
+        snip.chars().count() < 200,
+        "snippet too long: {}",
+        snip.len()
+    );
     // Invalid query rejected.
     assert!(store.search(&SearchQuery::new("", 5), &cancel).is_err());
     assert!(store.search(&SearchQuery::new("x", 0), &cancel).is_err());
@@ -774,7 +900,12 @@ fn search_and_scan_cancellation() {
         let mut store = open(&dir);
         for i in 0..20u64 {
             store
-                .append("s1", 1, RecordKind::Note, json!({"i": i, "text": "keyword"}))
+                .append(
+                    "s1",
+                    1,
+                    RecordKind::Note,
+                    json!({"i": i, "text": "keyword"}),
+                )
                 .unwrap();
         }
     }
@@ -799,7 +930,9 @@ fn search_and_scan_cancellation() {
 
     // A fresh flag completes normally.
     let cancel = CancelFlag::new();
-    let page = store.search(&SearchQuery::new("keyword", 50), &cancel).unwrap();
+    let page = store
+        .search(&SearchQuery::new("keyword", 50), &cancel)
+        .unwrap();
     assert_eq!(page.matches.len(), 20);
 }
 
@@ -815,7 +948,9 @@ fn recent_complete_turns_only_terminal_and_reverse_ordered() {
         store
             .append("s1", 1, RecordKind::Assistant, json!({"text": "t1 answer"}))
             .unwrap();
-        store.commit_turn("s1", 1, TerminalState::Completed).unwrap();
+        store
+            .commit_turn("s1", 1, TerminalState::Completed)
+            .unwrap();
         // Turn 2: incomplete (no terminal commit).
         store
             .append("s1", 2, RecordKind::User, json!({"text": "t2 hanging"}))
@@ -855,7 +990,10 @@ fn recent_complete_turns_only_terminal_and_reverse_ordered() {
     // Chunked event collapsed into one logical event, terminal excluded.
     assert_eq!(recent[1].events.len(), 2);
     assert_eq!(recent[1].events[1].kind, RecordKind::Assistant);
-    assert!(recent[1].events[1].payload["text"].as_str().unwrap().starts_with("big big"));
+    assert!(recent[1].events[1].payload["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("big big"));
 
     let all = store.recent_complete_turns(10).unwrap();
     let turns: Vec<(String, u64)> = all.iter().map(|t| (t.session.clone(), t.turn)).collect();
@@ -918,11 +1056,20 @@ fn index_entries_match_records_and_streaming_rebuild() {
     let dir = TempDir::new().unwrap();
     {
         let mut store = open(&dir);
-        store.append("s1", 1, RecordKind::User, json!({"a": 1})).unwrap();
         store
-            .append("s1", 1, RecordKind::Assistant, json!({"b": "x".repeat(100)}))
+            .append("s1", 1, RecordKind::User, json!({"a": 1}))
             .unwrap();
-        store.commit_turn("s1", 1, TerminalState::Completed).unwrap();
+        store
+            .append(
+                "s1",
+                1,
+                RecordKind::Assistant,
+                json!({"b": "x".repeat(100)}),
+            )
+            .unwrap();
+        store
+            .commit_turn("s1", 1, TerminalState::Completed)
+            .unwrap();
     }
     let seg_path = list_segments(dir.path()).unwrap()[0].1.clone();
     let entries = index_entries_for(&seg_path);
@@ -963,7 +1110,10 @@ fn disk_full_error_mapping_preserves_state_simulation() {
         fs::remove_file(&idx).unwrap();
         fs::create_dir(&idx).unwrap();
         let res = store.append("s1", 1, RecordKind::Assistant, json!({"nope": true}));
-        assert!(res.is_err(), "append should fail when index cannot be updated");
+        assert!(
+            res.is_err(),
+            "append should fail when index cannot be updated"
+        );
         // Committed record still intact and sequence did not advance.
         assert_eq!(store.next_sequence(), 2);
         // Restore index (as recovery would rebuild it).

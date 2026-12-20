@@ -117,7 +117,7 @@ fn redact_assignments(line: &str) -> String {
                 {
                     continue;
                 }
-                if best.map_or(true, |(best_start, _, _)| start < best_start) {
+                if best.is_none_or(|(best_start, _, _)| start < best_start) {
                     best = Some((start, end, delimiter));
                 }
                 break;

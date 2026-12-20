@@ -49,7 +49,7 @@ pub fn estimate_tokens_json<T: Serialize>(value: &T) -> usize {
 }
 
 fn bytes_to_tokens(bytes: usize) -> usize {
-    (bytes + CONSERVATIVE_BYTES_PER_TOKEN - 1) / CONSERVATIVE_BYTES_PER_TOKEN
+    bytes.div_ceil(CONSERVATIVE_BYTES_PER_TOKEN)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(first_index + ctx.turns.len(), 10);
         assert_eq!(ctx.omitted_turn_ids.len(), first_index);
         assert!(ctx.token_estimate <= 2500 - 500);
-        assert_eq!(ctx.total_token_estimate() <= 2500, true);
+        assert!(ctx.total_token_estimate() <= 2500);
 
         // Every selected turn remains whole.
         for selected in &ctx.turns {
@@ -836,6 +836,6 @@ mod tests {
         let sample = "a".repeat(3000);
         assert!(estimate_tokens_str(&sample) >= 1000);
         assert_eq!(estimate_tokens_str(""), 4);
-        assert!(estimate_tokens_str(&"é".repeat(1000)) >= ("é".repeat(1000).len() + 2) / 3);
+        assert!(estimate_tokens_str(&"é".repeat(1000)) >= "é".repeat(1000).len().div_ceil(3));
     }
 }

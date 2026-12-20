@@ -158,13 +158,19 @@ impl TelegramProcessor {
                     store.persist_dedupe_key(&key)?;
                     store.advance_offset(id + 1)?;
                     next_offset = Some(id + 1);
-                    statuses.push(UpdateStatus::Rejected { update_id: id, kind });
+                    statuses.push(UpdateStatus::Rejected {
+                        update_id: id,
+                        kind,
+                    });
                 }
                 Classification::Ignored(reason) => {
                     store.persist_dedupe_key(&key)?;
                     store.advance_offset(id + 1)?;
                     next_offset = Some(id + 1);
-                    statuses.push(UpdateStatus::Ignored { update_id: id, reason });
+                    statuses.push(UpdateStatus::Ignored {
+                        update_id: id,
+                        reason,
+                    });
                 }
                 Classification::Accepted { text, command } => {
                     store.persist_accepted(id, &text)?;
@@ -221,7 +227,10 @@ impl TelegramProcessor {
 }
 
 enum Classification {
-    Accepted { text: String, command: Option<Command> },
+    Accepted {
+        text: String,
+        command: Option<Command>,
+    },
     Rejected(RejectionKind),
     Ignored(IgnoreReason),
 }

@@ -5,9 +5,7 @@
 //! incident ID.
 
 pub mod retry;
-pub use retry::{
-    classify_http_status, DeadReason, DeliveryFailure, DeliveryStatus, RetryDecision,
-};
+pub use retry::{classify_http_status, DeadReason, DeliveryFailure, DeliveryStatus, RetryDecision};
 
 use serde::{Deserialize, Serialize};
 
@@ -249,6 +247,8 @@ impl Outbox {
             });
         }
         rec.next_retry_at = next;
-        Ok(RetryDecision::Rescheduled { next_retry_at: next })
+        Ok(RetryDecision::Rescheduled {
+            next_retry_at: next,
+        })
     }
 }

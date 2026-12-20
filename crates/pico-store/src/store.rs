@@ -1,9 +1,7 @@
 //! Durable segmented JSONL store: open/recovery, append path, quotas, snapshots.
 
 use crate::error::StoreError;
-use crate::fsutil::{
-    atomic_write, create_file_600, dir_sync, ensure_dir_700, open_append_600,
-};
+use crate::fsutil::{atomic_write, create_file_600, dir_sync, ensure_dir_700, open_append_600};
 use crate::index::{
     append_index_entries, encode_index, index_path_for, load_index, write_index, IndexEntry,
     INDEX_ENTRY_LEN, INDEX_HEADER_LEN,
@@ -293,10 +291,7 @@ fn scan_segment(
 }
 
 /// Run recovery over all segments and validate/rebuild index sidecars.
-fn recover_all(
-    root: &Path,
-    report: &mut RecoveryReport,
-) -> Result<Vec<SegmentScan>, StoreError> {
+fn recover_all(root: &Path, report: &mut RecoveryReport) -> Result<Vec<SegmentScan>, StoreError> {
     let segments = list_segments(root)?;
     let last_num = segments.last().map(|(n, _)| *n);
     let mut scans = Vec::new();
@@ -354,7 +349,10 @@ fn acquire_lock(root: &Path) -> Result<File, StoreError> {
 
 /// Create a fresh segment plus empty index sidecar, returning the append handle
 /// and byte sizes.
-fn create_segment_files(root: &Path, number: u64) -> Result<(File, PathBuf, PathBuf, u64, u64), StoreError> {
+fn create_segment_files(
+    root: &Path,
+    number: u64,
+) -> Result<(File, PathBuf, PathBuf, u64, u64), StoreError> {
     let path = root.join(segment_name(number));
     let idx_path = index_path_for(&path);
     let header = header_line();
@@ -403,7 +401,9 @@ impl Store {
             return Err(StoreError::invalid("quota must be greater than zero"));
         }
         if config.max_segment_bytes == 0 {
-            return Err(StoreError::invalid("max_segment_bytes must be greater than zero"));
+            return Err(StoreError::invalid(
+                "max_segment_bytes must be greater than zero",
+            ));
         }
         let root = root.as_ref().to_path_buf();
         ensure_dir_700(&root)?;
@@ -628,7 +628,9 @@ impl Store {
             );
             let line = commit.to_line();
             if line.len() > max_record {
-                return Err(StoreError::invalid("commit record exceeds max_record_bytes"));
+                return Err(StoreError::invalid(
+                    "commit record exceeds max_record_bytes",
+                ));
             }
             commit_sequence = Some(seq);
             records.push((commit, line));
@@ -757,7 +759,9 @@ fn validate_snapshot_name(name: &str) -> Result<(), StoreError> {
         || name.contains('\\')
         || name.starts_with('.')
     {
-        return Err(StoreError::invalid(format!("invalid snapshot name: {name:?}")));
+        return Err(StoreError::invalid(format!(
+            "invalid snapshot name: {name:?}"
+        )));
     }
     Ok(())
 }

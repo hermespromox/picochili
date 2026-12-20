@@ -20,7 +20,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
         return None;
     }
     let name = first[1..]
-        .splitn(2, '@')
+        .split('@')
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();

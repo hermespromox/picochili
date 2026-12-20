@@ -273,9 +273,7 @@ fn parse_https_url(url: &str) -> Result<ParsedUrl, TlsError> {
     let rest = url
         .strip_prefix("https://")
         .ok_or(TlsError::Url("scheme must be https://"))?;
-    let authority_end = rest
-        .find(|c| c == '/' || c == '?' || c == '#')
-        .unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
     if authority.is_empty() {

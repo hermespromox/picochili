@@ -477,7 +477,7 @@ mod tests {
         let payload_len = MAX_LINE_BYTES - prefix.len();
         let mut line = Vec::with_capacity(MAX_LINE_BYTES);
         line.extend_from_slice(prefix);
-        line.extend(std::iter::repeat(b'a').take(payload_len));
+        line.extend(std::iter::repeat_n(b'a', payload_len));
         assert_eq!(line.len(), MAX_LINE_BYTES);
         let mut input = line.clone();
         input.extend_from_slice(b"\n\n");

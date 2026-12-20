@@ -99,7 +99,10 @@ fn probes_run_even_when_model_spend_cap_is_exhausted() {
 
     let b = s.tick_at(60);
     assert_eq!(b.probes.len(), 1, "probes stay model-free");
-    assert!(b.model.is_empty(), "model request cap blocks scheduled spend");
+    assert!(
+        b.model.is_empty(),
+        "model request cap blocks scheduled spend"
+    );
     assert_eq!(s.spend().used_requests.0, 1);
 }
 

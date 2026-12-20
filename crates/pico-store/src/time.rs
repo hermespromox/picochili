@@ -32,17 +32,20 @@ pub fn format_unix_utc(secs: u64) -> String {
     if month <= 2 {
         year += 1;
     }
-    format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
-    )
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// Parse the canonical UTC RFC 3339 form emitted by [`format_unix_utc`] back to
 /// seconds since the Unix epoch. Returns `None` when the string is malformed.
 pub fn parse_utc_rfc3339(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
-        || b[13] != b':' || b[16] != b':' || b[19] != b'Z'
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
     {
         return None;
     }
@@ -52,7 +55,12 @@ pub fn parse_utc_rfc3339(s: &str) -> Option<u64> {
     let hour: u64 = s[11..13].parse().ok()?;
     let minute: u64 = s[14..16].parse().ok()?;
     let second: u64 = s[17..19].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
         return None;
     }
     // days_from_civil
