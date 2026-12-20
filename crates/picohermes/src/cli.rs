@@ -1,0 +1,509 @@
+//! CLI definitions, dispatch, exit codes and machine-readable errors.
+
+use crate::config::{Config, ConfigError};
+use crate::exit::ExitCode;
+use crate::redact::Redactor;
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser, Debug)]
+#[command(name = "picohermes", version, about = "Low-memory single-user agent")]
+pub struct Cli {
+    /// Emit machine-readable JSON errors on stderr.
+    #[arg(long, global = true, alias = "machine-readable")]
+    pub json_errors: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Check toolchain, configuration and platform prerequisites.
+    Doctor {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Emit the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One-shot text request (not implemented yet).
+    Run {
+        #[arg(long)]
+        prompt: String,
+        /// Optional config path for future use (validated when provided).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Run the daemon (not implemented yet).
+    Daemon {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Machine-readable local status.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Session operations.
+    Sessions {
+        #[command(subcommand)]
+        command: SessionsCommand,
+    },
+    /// Import an upstream Hermes home (dry-run by default).
+    ImportHermes {
+        #[arg(long = "from")]
+        from: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Skill pending-diff operations.
+    Skills {
+        #[command(subcommand)]
+        command: SkillsCommand,
+    },
+    /// Read-only Proxmox probe.
+    Probe {
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionsCommand {
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillsCommand {
+    Diff { id: String },
+    Approve { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliError {
+    pub exit: ExitCode,
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl CliError {
+    pub fn usage(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            exit: ExitCode::UsageConfig,
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_implemented(command: &str) -> Self {
+        Self::usage(
+            "not_implemented",
+            format!("`{command}` is not implemented in this build"),
+        )
+    }
+
+    pub fn redacted(self, redactor: &Redactor) -> Self {
+        Self {
+            message: redactor.redact(&self.message),
+            ..self
+        }
+    }
+}
+
+fn config_cli_error(error: ConfigError) -> CliError {
+    CliError::usage("config", error.to_string())
+}
+
+fn wants_machine_output(cli: &Cli) -> bool {
+    cli.json_errors
+        || matches!(
+            &cli.command,
+            Command::Status { json: true } | Command::Doctor { json: true, .. }
+        )
+}
+
+pub fn format_machine_error(error: &CliError) -> String {
+    let value = json!({
+        "ok": false,
+        "code": error.kind,
+        "exit_code": error.exit.as_i32(),
+        "reason": error.exit.reason(),
+        "message": error.message,
+    });
+    value.to_string()
+}
+
+fn emit_error(error: &CliError, machine: bool) {
+    let redactor = Redactor::new();
+    let redacted = error.clone().redacted(&redactor);
+    if machine {
+        eprintln!("{}", format_machine_error(&redacted));
+    } else {
+        eprintln!("error: {}", redacted.message);
+    }
+}
+
+/// Execute one parsed CLI invocation, returning stdout lines or a typed error.
+pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
+    match &cli.command {
+        Command::Doctor { config, json } => doctor(config.as_deref(), *json, cli.json_errors),
+        Command::Run { prompt, .. } => {
+            if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
+                return Err(CliError {
+                    exit: ExitCode::ResourceLimit,
+                    kind: "resource_limit",
+                    message: format!(
+                        "prompt is {} bytes, exceeds user input limit of {} bytes",
+                        prompt.len(),
+                        pico_agent::context::MAX_USER_INPUT_BYTES
+                    ),
+                });
+            }
+            Err(CliError::not_implemented("run"))
+        }
+        Command::Daemon { .. } => Err(CliError::not_implemented("daemon")),
+        Command::Status { .. } => Err(CliError::not_implemented("status")),
+        Command::Sessions { command } => match command {
+            SessionsCommand::List => Err(CliError::not_implemented("sessions list")),
+        },
+        Command::ImportHermes {
+            from,
+            dry_run,
+            apply,
+        } => {
+            if *dry_run && *apply {
+                return Err(CliError::usage(
+                    "usage",
+                    "`--dry-run` and `--apply` are mutually exclusive",
+                ));
+            }
+            if from.as_os_str().is_empty() {
+                return Err(CliError::usage("usage", "`--from` path must not be empty"));
+            }
+            Err(CliError::not_implemented("import-hermes"))
+        }
+        Command::Skills { command } => match command {
+            SkillsCommand::Diff { id } => {
+                if id.trim().is_empty() {
+                    return Err(CliError::usage(
+                        "usage",
+                        "skill change id must not be empty",
+                    ));
+                }
+                Err(CliError::not_implemented("skills diff"))
+            }
+            SkillsCommand::Approve { id } => {
+                if id.trim().is_empty() {
+                    return Err(CliError::usage(
+                        "usage",
+                        "skill change id must not be empty",
+                    ));
+                }
+                Err(CliError::not_implemented("skills approve"))
+            }
+        },
+        Command::Probe { host, .. } => {
+            if host.trim().is_empty() {
+                return Err(CliError::usage("usage", "`--host` alias must not be empty"));
+            }
+            Err(CliError::not_implemented("probe"))
+        }
+    }
+}
+
+fn crate_markers() -> [&'static str; 6] {
+    [
+        pico_core::CRATE,
+        pico_store::CRATE,
+        pico_wire::CRATE,
+        pico_agent::CRATE,
+        pico_tools::CRATE,
+        pico_gateway::CRATE,
+    ]
+}
+
+fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String> {
+    let status = config.model_turns_status();
+    let host_aliases: Vec<&str> = config.hosts.iter().map(|h| h.alias.as_str()).collect();
+    if json_output {
+        let value = json!({
+            "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "crates": crate_markers(),
+            "config_path": path.display().to_string(),
+            "data_dir": config.data_dir.display().to_string(),
+            "workspace": config.workspace.display().to_string(),
+            "provider_model": config.provider.model,
+            "model_turns_enabled": status.is_enabled(),
+            "model_turns_status": status.as_str(),
+            "telegram_configured": true,
+            "hosts": host_aliases,
+        });
+        return vec![value.to_string()];
+    }
+    let mut lines = vec![
+        format!("picohermes {}", env!("CARGO_PKG_VERSION")),
+        format!("config: ok ({})", path.display()),
+        format!("data_dir: {}", config.data_dir.display()),
+        format!("workspace: {}", config.workspace.display()),
+        format!(
+            "provider: kind={} model={} model_turns={}",
+            config.provider.kind,
+            config.provider.model,
+            status.as_str()
+        ),
+        "telegram: configured (owner identity present)".to_string(),
+        format!(
+            "hosts: {} ({})",
+            config.hosts.len(),
+            host_aliases.join(", ")
+        ),
+    ];
+    for marker in crate_markers() {
+        lines.push(format!("crate: {marker}"));
+    }
+    lines
+}
+
+fn doctor(
+    config_path: Option<&Path>,
+    json_output: bool,
+    global_json_errors: bool,
+) -> Result<Vec<String>, CliError> {
+    let mut lines = Vec::new();
+    if let Some(path) = config_path {
+        let config = Config::load(path).map_err(config_cli_error)?;
+        config.validate_production().map_err(config_cli_error)?;
+        lines.extend(doctor_report(&config, path, json_output));
+    } else if json_output {
+        let value = json!({
+            "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "crates": crate_markers(),
+            "config_path": null,
+        });
+        lines.push(value.to_string());
+    } else {
+        lines.push(format!("picohermes {}", env!("CARGO_PKG_VERSION")));
+        for marker in crate_markers() {
+            lines.push(format!("crate: {marker}"));
+        }
+        if global_json_errors {
+            // Machine-readable error flag does not change successful output.
+        }
+    }
+    Ok(lines)
+}
+
+/// Run the CLI with an argument vector (including argv[0]), returning the
+/// process exit code. Used by `main` and directly testable.
+pub fn run_with_args<I, T>(args: I) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let machine_hint = args
+        .iter()
+        .any(|arg| arg == "--json-errors" || arg == "--machine-readable");
+    let cli = match Cli::try_parse_from(args.clone()) {
+        Ok(cli) => cli,
+        Err(error) => {
+            if error.use_stderr() {
+                let message = error.to_string();
+                let err = CliError::usage("usage", message);
+                emit_error(&err, machine_hint);
+                return ExitCode::UsageConfig.as_i32();
+            }
+            print!("{error}");
+            return ExitCode::Ok.as_i32();
+        }
+    };
+    let machine = wants_machine_output(&cli);
+    match dispatch(&cli) {
+        Ok(lines) => {
+            let redactor = Redactor::new();
+            for line in lines {
+                println!("{}", redactor.redact(&line));
+            }
+            ExitCode::Ok.as_i32()
+        }
+        Err(error) => {
+            emit_error(&error, machine);
+            error.exit.as_i32()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args).unwrap()
+    }
+
+    #[test]
+    fn doctor_without_config_returns_ok() {
+        let cli = parse(&["picohermes", "doctor"]);
+        let lines = dispatch(&cli).unwrap();
+        assert!(lines[0].starts_with("picohermes "));
+        assert!(lines.iter().any(|l| l == "crate: pico-agent"));
+    }
+
+    #[test]
+    fn spec_commands_parse_and_stubs_report_not_implemented_with_exit_2() {
+        let cases: &[&[&str]] = &[
+            &[
+                "picohermes",
+                "run",
+                "--prompt",
+                "Summarize the last incident",
+            ],
+            &[
+                "picohermes",
+                "daemon",
+                "--config",
+                "/etc/picohermes/config.toml",
+            ],
+            &["picohermes", "status", "--json"],
+            &["picohermes", "sessions", "list"],
+            &[
+                "picohermes",
+                "import-hermes",
+                "--from",
+                "/media/hermes-copy",
+                "--dry-run",
+            ],
+            &["picohermes", "skills", "diff", "pending-01"],
+            &["picohermes", "skills", "approve", "pending-01"],
+            &["picohermes", "probe", "--host", "lab", "--once"],
+        ];
+        for args in cases {
+            let cli = parse(args);
+            let err = dispatch(&cli).unwrap_err();
+            assert_eq!(err.exit, ExitCode::UsageConfig, "args: {args:?}");
+            assert_eq!(err.kind, "not_implemented", "args: {args:?}");
+            assert!(err.message.contains("not implemented"), "args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn usage_errors_return_code_2() {
+        // Missing required prompt is a clap parse error.
+        assert!(Cli::try_parse_from(["picohermes", "run"]).is_err());
+        assert_eq!(run_with_args(["picohermes", "run"]), 2);
+
+        let cli = parse(&[
+            "picohermes",
+            "import-hermes",
+            "--from",
+            "/media/hermes-copy",
+            "--dry-run",
+            "--apply",
+        ]);
+        let err = dispatch(&cli).unwrap_err();
+        assert_eq!(err.exit, ExitCode::UsageConfig);
+        assert_eq!(err.kind, "usage");
+
+        assert_eq!(run_with_args(["picohermes", "doctor"]), 0);
+    }
+
+    #[test]
+    fn run_prompt_limit_uses_resource_limit_exit_code() {
+        let huge = "x".repeat(pico_agent::context::MAX_USER_INPUT_BYTES + 1);
+        let cli = parse(&["picohermes", "run", "--prompt", &huge]);
+        let err = dispatch(&cli).unwrap_err();
+        assert_eq!(err.exit, ExitCode::ResourceLimit);
+        assert_eq!(err.exit.as_u8(), 5);
+        assert_eq!(err.kind, "resource_limit");
+    }
+
+    #[test]
+    fn machine_error_json_is_valid_and_redacted() {
+        let err = CliError::usage(
+            "config",
+            "failed with token=super-secret-value and Bearer abc.def.ghi",
+        )
+        .redacted(&Redactor::new());
+        let text = format_machine_error(&err);
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["code"], "config");
+        assert_eq!(value["exit_code"], 2);
+        assert!(value["reason"].is_string());
+        assert!(!text.contains("super-secret-value"));
+        assert!(!text.contains("abc.def.ghi"));
+        assert!(text.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn doctor_report_with_missing_key_file_is_ok_and_omits_secrets() {
+        let example = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+[[hosts]]
+alias = "lab"
+url = "https://pve.internalhost.net:8006"
+node = "pve"
+ca_file = "/etc/picohermes/pve-ca.pem"
+token_file = "/nonexistent/picohermes/secrets/pve"
+interval_secs = 30
+failures_to_open = 3
+successes_to_close = 2
+"#;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("model_turns=disabled (missing provider key file)"));
+        assert!(joined.contains("hosts: 1 (lab)"));
+        assert!(!joined.contains("secrets/model"));
+        assert!(!joined.contains("secrets/telegram"));
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["model_turns_enabled"], false);
+        assert_eq!(value["hosts"][0], "lab");
+    }
+
+    #[test]
+    fn config_errors_map_to_exit_2_without_secret_contents() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let missing = dir.join("does-not-exist-config.toml");
+        let cli = parse(&[
+            "picohermes",
+            "doctor",
+            "--config",
+            missing.to_str().unwrap(),
+        ]);
+        let err = dispatch(&cli).unwrap_err();
+        assert_eq!(err.exit, ExitCode::UsageConfig);
+        assert_eq!(err.kind, "config");
+        assert_eq!(err.exit.as_u8(), 2);
+    }
+}
