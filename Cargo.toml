@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pico-core",
+    "crates/pico-store",
+    "crates/pico-wire",
+    "crates/pico-agent",
+    "crates/pico-tools",
+    "crates/pico-gateway",
+    "crates/picohermes",
+    "xtask",
+]
+exclude = ["fixtures"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["Hermes"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+tokio = { version = "1", default-features = false }
+rustls = { version = "0.23", default-features = false }
+rustls-pki-types = "1"
+webpki-roots = "0.26"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release-fast]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 4

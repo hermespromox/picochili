@@ -1,0 +1,23 @@
+[package]
+name = "picohermes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "picohermes"
+path = "src/main.rs"
+
+[dependencies]
+pico-core = { path = "../pico-core" }
+pico-store = { path = "../pico-store" }
+pico-wire = { path = "../pico-wire" }
+pico-agent = { path = "../pico-agent" }
+pico-tools = { path = "../pico-tools" }
+pico-gateway = { path = "../pico-gateway" }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
