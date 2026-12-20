@@ -8,16 +8,33 @@
 
 pub mod error;
 pub mod fsutil;
+pub mod import;
+mod import_apply;
+mod import_scan;
 pub mod index;
+pub mod memory;
 pub mod query;
 pub mod record;
+mod skill_fs;
+mod skill_meta;
+pub mod skills;
+mod skills_pending;
 pub mod store;
 pub mod time;
 
 pub use error::StoreError;
+pub use import::{
+    ImportConflict, ImportKind, ImportPlan, ImportReport, ManifestEntry, UnsupportedItem,
+    UnsupportedKind,
+};
 pub use index::IndexEntry;
+pub use memory::{MemoryFile, DEFAULT_MEMORY_MAX_BYTES};
 pub use query::{CancelFlag, CompleteTurn, LogicalEvent, SearchMatch, SearchPage, SearchQuery};
 pub use record::{Record, RecordKind, TerminalState, FORMAT_VERSION, MAGIC, MAX_RECORD_BYTES};
+pub use skills::{
+    PendingSkill, SkillBody, SkillConflict, SkillDependency, SkillStore, SkillSummary,
+    DEFAULT_SKILL_BODY_MAX_BYTES,
+};
 pub use store::{
     list_segments, rebuild_indexes_at, segment_name, Appended, QuarantineEntry, RecoveryReport,
     Store, StoreConfig, TornTail, DEFAULT_MAX_SEGMENT_BYTES, DEFAULT_QUOTA_BYTES,
