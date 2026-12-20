@@ -6,6 +6,7 @@ pub mod memory;
 pub mod repeat;
 pub mod stream;
 pub mod tool_calls;
+pub mod turn;
 
 pub use context::{
     ActiveSkill, ApprovedMemory, AssembledContext, ContextError, ContextLimits, ContextPlanner,
@@ -26,6 +27,12 @@ pub use stream::{
 pub use tool_calls::{
     LimitExplanation, LimitKind, PairedToolResult, RoundAcceptance, ToolLimits, ToolOutcome,
     ToolTurn, TurnError, TurnReport, MAX_TOOL_ROUNDS, MAX_TOTAL_TOOL_CALLS,
+};
+pub use turn::{
+    bound_tool_output, openai_tool_schemas, run_turn, terminal, CancelToken, ModelClient,
+    ModelError, ModelEventSink, ModelFuture, ToolExecutor, ToolSpec, TurnConfig, TurnInput,
+    TurnOutcome, TurnOutcomeSummary, DEFAULT_TURN_DEADLINE, MAX_MODEL_RETRIES,
+    MAX_TOOL_ARGUMENT_BYTES, MAX_TOOL_OUTPUT_EXPOSED_BYTES, MAX_USER_INPUT_BYTES, RETRY_BASE_DELAY,
 };
 
 /// Crate marker used by `picohermes doctor` until real functionality lands.
