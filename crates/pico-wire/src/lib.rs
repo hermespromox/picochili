@@ -1,11 +1,14 @@
 //! Bounded TLS/HTTP/1.1 and SSE codecs, provider adapters.
 #![forbid(unsafe_code)]
 
+pub mod anthropic;
 mod body;
 pub mod client;
 mod error;
+pub mod gemini;
 pub mod http;
 pub mod openai;
+pub mod presets;
 pub mod proxmox;
 mod request;
 pub mod sse;
