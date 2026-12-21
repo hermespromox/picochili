@@ -1,42 +1,88 @@
 # PicoHermes
 
-Single-user Rust agent for a Linux device with **100,000,000 bytes of physical RAM**
-(reference VM guest: 95 MiB, cgroup memory.max = 32 MiB). Monitors a separate Proxmox
-host, answers the owner over Telegram, remembers decisions, reuses approved procedures.
-Keeps monitoring when the model, WAN or the monitored host is unavailable.
+Single-user Rust agent that mirrors Hermes in a tiny memory footprint. Target device:
+Linux with **100,000,000 bytes of physical RAM** (reference guest 95 MiB, agent
+cgroup `memory.max = 32 MiB`, swap disabled). One process, current-thread Tokio
+runtime, bounded storage worker, single state writer. All shipped logic is Rust.
 
 - Specification: [`docs/spec/PicoHermes-Spec.md`](docs/spec/PicoHermes-Spec.md) (rev 0.1)
-- Architecture: one process, current-thread Tokio runtime, bounded storage worker,
-  single state writer. All shipped logic in Rust (strict build: no embedded C/Python/Node).
-- Status: **Phase 0/1 skeleton — no benchmark has been run yet.** See `docs/STATUS.md`.
+- Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
+- Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
+  [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
+- Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md),
+  [`docs/reports/memory-ct124.md`](docs/reports/memory-ct124.md)
 
-## Workspace layout
+## What works
 
-| Crate | Responsibility |
+| Area | Behavior |
 |---|---|
-| `pico-core` | typed events, budgets, cancellation, clock, state transitions |
-| `pico-store` | versioned segmented JSONL, indexes, recovery, quotas |
-| `pico-wire` | bounded TLS/HTTP, SSE codecs, provider adapters |
-| `pico-agent` | context planning, model loop, tool/result pairing |
-| `pico-tools` | tool schemas, permissions, workspace file access, Proxmox probes |
-| `pico-gateway` | Telegram polling/outbox, scheduler, incident state machine |
-| `picohermes` | CLI, config, lifecycle, diagnostics |
-| `xtask` | host-only harness: cgroup measurement, fixture replay, negative control |
+| One-shot | `picohermes run --prompt "..."` → OpenAI-compatible streaming chat, tool loop, persisted session, bounded exit codes |
+| Daemon | `picohermes daemon --config ...` → Telegram long poll (owner + chat filter), per-host Proxmox monitor + incidents + alerts, UTC/interval scheduler, durable outbox, `status.json`, graceful SIGTERM |
+| Sessions | segmented versioned JSONL store, checksums, chunking, recovery/quarantine, offset index rebuild, reverse recent turns, paged keyword search, summaries |
+| Context | stable identity, tool schemas, MEMORY.md/USER.md (8 KiB), skill catalog (8 KiB paged), active skill body (32 KiB), summary, recent complete turns, reserved output tokens; visible truncation notices |
+| Memory | Hermes-compatible `MEMORY.md` / `USER.md`, add/replace/remove with revision checks, atomic writes |
+| Skills | `SKILL.md` discovery, catalog paging, pending diffs, versioned approve, rollback, imported skills inactive until reviewed |
+| Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
+| Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
+| Proxmox | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
+| Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
+| Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
+
+## CLI
+
+```sh
+picohermes doctor [--config PATH]
+picohermes run --prompt "Summarize the last incident" [--session ID] [--config PATH]
+picohermes daemon --config /etc/picohermes/config.toml
+picohermes status --json
+picohermes sessions list | sessions show <id>
+picohermes skills list | skills propose <name> <file> | skills diff <id> | skills approve <id> | skills rollback <name>
+picohermes memory show | memory add|replace|remove <text>
+picohermes import-hermes --from DIR [--apply | --rollback]
+picohermes probe --host ALIAS --once [--json]
+```
+
+Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavailable,
+5 resource limit, 6 storage/recovery fault. `--json-errors` emits machine-readable
+errors on stderr; secrets are redacted from errors and logs.
 
 ## Build and test
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked --bin picohermes
 ```
 
-Exit codes: 0 success, 2 usage/config, 3 policy denial, 4 upstream unavailable,
-5 resource limit, 6 storage/recovery fault.
+Host harness (`xtask`, not shipped): `xtask inventory`, `xtask cgroup`,
+`xtask negative-control`, `xtask replay <fixture>`, `xtask mem`.
+
+## Workspace layout
+
+| Crate | Responsibility |
+|---|---|
+| `pico-core` | typed events, budgets, cancellation, clock, pure state transitions |
+| `pico-store` | versioned segmented JSONL, indexes, recovery, quotas, memory, skills, import, summaries |
+| `pico-wire` | bounded TLS/HTTP/1.1, SSE codecs, OpenAI-compatible client, Telegram Bot API, Proxmox client |
+| `pico-agent` | context planning, turn runner, tool-call assembly, retry/cancel/repeat limits, memory proposals |
+| `pico-tools` | tool schemas, policy intersection, approvals, workspace file access, Proxmox probe classification |
+| `pico-gateway` | Telegram service, durable outbox, scheduler, incident state machine, monitor service |
+| `picohermes` | CLI, config, run pipeline, daemon, diagnostics |
+| `xtask` | host-only harness: cgroup measurement, negative control, fixture replay, memory report |
 
 ## Hard limits (defaults)
 
 active turns 1, queue 16, tool rounds 8 / calls 16, input 16 KiB, tool args 16 KiB,
 tool output exposed 16 KiB, request 256 KiB, response 512 KiB, stream line 32 KiB,
-turn timeout 180 s, storage 64 MiB.
+event 64 KiB, turn timeout 180 s (5 s connect, 30 s stream idle), storage 64 MiB.
+
+## Known gaps (honest list)
+
+- No 95 MiB VM / physical-board qualification, no 7-day soak; memory numbers in
+  `docs/reports/memory-ct124.md` are measured in reference-host only.
+- TLS provider decision open: default build uses `ring` (native C/asm); opt-in
+  pure-Rust `rustls-rustcrypto` is pre-release and unaudited.
+- Context replay sends user/assistant text (tool results are persisted but not replayed).
+- Second provider endpoint not yet validated.
+- Controlled SSH actions, remote MCP and delegated agents are out of v1 (spec §8).
