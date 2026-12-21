@@ -923,10 +923,12 @@ name = "pico-tools"
 version = "0.1.0"
 dependencies = [
  "pico-agent",
+ "pico-wire",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
