@@ -9,6 +9,7 @@ members = [
     "crates/pico-gateway",
     "crates/pico-mcp",
     "crates/pico-tui",
+    "crates/pico-ext",
     "crates/picohermes",
     "xtask",
 ]
