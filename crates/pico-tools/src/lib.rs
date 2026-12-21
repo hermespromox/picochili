@@ -24,6 +24,7 @@ pub mod policy;
 pub mod probe;
 pub mod schema;
 pub mod skill;
+pub mod ssh;
 pub mod terminal;
 pub mod web;
 pub mod workspace;
