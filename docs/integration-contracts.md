@@ -747,3 +747,52 @@ known_hosts parsing/matching pure functions, host spec parsing, refusal of unkno
 If the backend requires C, do not change Cargo.toml; write the pure parsers in ssh.rs
 with a feature-off stub returning Denied("ssh feature not built") and document. Push
 feat/ssh. Summary under 20 lines.
+
+---
+
+# Addendum v9 — P1: multimodal attachments, sub-agent delegation (2026-12-21)
+
+## `pico-wire` + `pico-store` — multimodal attachments (owner: attach-mm)
+
+- `pico-wire/src/attach.rs` (new, exported): `Attachment{ id: String, media_type: String, data_base64: String, name: Option<String>, size_bytes: usize }`
+  and `UserContent` enum { Text(String), Parts(Vec<ContentPart>) } where
+  `ContentPart::{Text{text}, Image{attachment}}`; helpers:
+  `openai_user_content(&UserContent) -> serde_json::Value` (text → string; image →
+  `[{"type":"text","text":...},{"type":"image_url","image_url":{"url":"data:{media_type};base64,{data}"}}]`),
+  `anthropic_user_content(&UserContent) -> Vec<Value>` (`{"type":"text",...}` /
+  `{"type":"image","source":{"type":"base64","media_type","data"}}`),
+  `gemini_parts(&UserContent) -> Vec<Value>` (`{"text":...}` / `{"inline_data":{"mime_type","data"}}`).
+  Keep existing text-only request serialization byte-identical when content is Text
+  (existing provider tests must stay green). Wire `UserContent` into the request builders
+  of openai.rs / anthropic.rs / gemini.rs only where a user message's content is emitted
+  (add an override path e.g. `ChatRequest.user_content: Option<UserContent>` or a
+  `ChatMessage` content extension that defaults to text) — choose the least invasive
+  design and document it.
+- `pico-store/src/attachments.rs` (new, exported): `AttachmentStore::new(root: PathBuf)`
+  with `put(&self, bytes: &[u8], media_type: &str, name: Option<&str>) -> Result<AttachmentMeta{id,media_type,name,size_bytes,sha256,path}, StoreError>`
+  (max 5 MiB per file, sha256 id, atomic temp+rename, `0600` perms), `get(&self, id) ->
+  Result<Vec<u8>, StoreError>` bounded, `list(&self) -> Vec<AttachmentMeta>` bounded 256,
+  `remove(&self, id)`. Reject path traversal ids.
+- Tests: each serializer helper for text/image; existing provider serialization unchanged;
+  AttachmentStore round-trip, 5 MiB cap, bad id rejected, permissions on unix. Push feat/attach-mm.
+
+## `pico-agent` — sub-agent delegation (owner: subagent)
+
+New `crates/pico-agent/src/subagent.rs` (exported `pub mod subagent;`), no new deps,
+`#![forbid(unsafe_code)]`:
+- `SubAgentSpec{ name: String, system_prompt: String, max_turns: u32 /*default 4, cap 8*/,
+  allowed_tools: Vec<String> /*empty = none*/, max_output_bytes: usize /*8192*/ }`.
+- `SubAgentResult{ name, summary: String, turns: u32, tool_calls: u32, stopped: SubAgentStop }`
+  with `SubAgentStop::{ Completed, MaxTurns, BudgetExhausted, Cancelled, Error(String) }`.
+- `SubAgentRunner` that runs a nested conversation with its own message list (system
+  prompt from spec + user task), using a filtered `ToolExecutor` that only exposes tools
+  whose names are in `allowed_tools` (others denied), sharing a parent budget/cancellation
+  handle (inspect pico-agent turn.rs / budget types: reuse existing `Budget`/cancellation
+  token types; if none, add a small `DelegationBudget{max_turns_total, max_tool_calls_total}`
+  shared via Arc<Mutex>). Returns summary = last assistant text truncated to
+  max_output_bytes; recursion denied by default (a sub-agent's executor must not expose
+  any delegation tool named "delegate"/"subagent").
+- Tests with the crate's existing fake/stub ModelClient (inspect how turn.rs tests fake
+  the client): simple completion, max turns stop, tool allowlist filtering, budget
+  exhaustion, output truncation, recursion denied. Do NOT modify the public turn API
+  beyond additive changes; keep all existing tests green. Push feat/subagent.
