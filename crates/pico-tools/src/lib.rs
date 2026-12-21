@@ -18,13 +18,17 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod memory;
 pub mod pending;
 pub mod policy;
 pub mod probe;
 pub mod schema;
+pub mod skill;
 pub mod workspace;
 
+pub use memory::{MemoryBackend, MemoryScope, MemoryTool};
 pub use pending::{PendingApprovals, PENDING_CAPACITY};
+pub use skill::{SkillBackend, SkillTool};
 pub use workspace::{
     DirEntryInfo, DirListing, EmptySearch, EntryKind, PathError, ReadOutput, SearchHit,
     SearchSource, Workspace, WorkspaceLimits, WriteOutput,

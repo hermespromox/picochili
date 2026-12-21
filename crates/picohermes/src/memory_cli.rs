@@ -70,6 +70,41 @@ pub fn replace(
     Ok(vec![format!("revision={next}")])
 }
 
+/// List pending memory proposals created by the model `memory` tool.
+pub fn pending(paths: &RuntimePaths) -> Result<Vec<String>, StoreError> {
+    let items = crate::memory_tool::list_pending(paths);
+    if items.is_empty() {
+        return Ok(vec!["no pending memory proposals".to_string()]);
+    }
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            format!(
+                "id={} scope={} action={} created={}",
+                item.id, item.scope, item.action, item.created
+            )
+        })
+        .collect())
+}
+
+/// Apply a pending memory proposal with a revision check.
+pub fn confirm(paths: &RuntimePaths, id: &str) -> Result<Vec<String>, StoreError> {
+    let (record, revision) = crate::memory_tool::confirm_pending(paths, id)?;
+    Ok(vec![format!(
+        "confirmed {} scope={} action={} revision={}",
+        record.id, record.scope, record.action, revision
+    )])
+}
+
+/// Discard a pending memory proposal without touching memory files.
+pub fn reject(paths: &RuntimePaths, id: &str) -> Result<Vec<String>, StoreError> {
+    let record = crate::memory_tool::reject_pending(paths, id)?;
+    Ok(vec![format!(
+        "rejected {} scope={} action={}",
+        record.id, record.scope, record.action
+    )])
+}
+
 pub fn remove(
     paths: &RuntimePaths,
     target: MemoryTarget,

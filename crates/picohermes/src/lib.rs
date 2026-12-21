@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adapters;
+pub mod agent_tools;
 pub mod approvals;
 pub mod cli;
 pub mod config;
@@ -12,11 +13,13 @@ pub mod daemon;
 pub mod exit;
 pub mod import_cli;
 pub mod memory_cli;
+pub mod memory_tool;
 pub mod paths;
 pub mod probe_cli;
 pub mod redact;
 pub mod run;
 pub mod sessions;
+pub mod skill_tool;
 pub mod skills_cli;
 pub mod status;
 

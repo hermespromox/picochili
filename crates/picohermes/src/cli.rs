@@ -164,6 +164,12 @@ pub enum MemoryCommand {
         #[arg(long)]
         expected_revision: Option<u64>,
     },
+    /// List pending memory proposals from the model `memory` tool.
+    Pending,
+    /// Apply a pending memory proposal by id.
+    Confirm { id: String },
+    /// Drop a pending memory proposal by id.
+    Reject { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,6 +472,27 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
                     crate::memory_cli::remove(&paths, target, text, *expected_revision)
                         .map_err(store_cli_error)
+                }
+                MemoryCommand::Pending => {
+                    crate::memory_cli::pending(&paths).map_err(store_cli_error)
+                }
+                MemoryCommand::Confirm { id } => {
+                    if id.trim().is_empty() {
+                        return Err(CliError::usage(
+                            "usage",
+                            "pending memory id must not be empty",
+                        ));
+                    }
+                    crate::memory_cli::confirm(&paths, id).map_err(store_cli_error)
+                }
+                MemoryCommand::Reject { id } => {
+                    if id.trim().is_empty() {
+                        return Err(CliError::usage(
+                            "usage",
+                            "pending memory id must not be empty",
+                        ));
+                    }
+                    crate::memory_cli::reject(&paths, id).map_err(store_cli_error)
                 }
             }
         }
@@ -773,6 +800,134 @@ successes_to_close = 2
         assert_eq!(value["ok"], true);
         assert_eq!(value["model_turns_enabled"], false);
         assert_eq!(value["hosts"][0], "lab");
+    }
+
+    #[test]
+    fn memory_pending_confirm_and_reject_through_cli() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let data = root.join("data");
+        let work = root.join("work");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let key = root.join("key");
+        let token = root.join("token");
+        std::fs::write(&key, "k\n").unwrap();
+        std::fs::write(&token, "t\n").unwrap();
+        let cfg = root.join("config.toml");
+        std::fs::write(
+            &cfg,
+            format!(
+                r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "test-model"
+key_file = "{}"
+context_tokens = 8192
+reserve_output_tokens = 1024
+
+[telegram]
+token_file = "{}"
+owner_id = 42
+chat_id = 77
+
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+                data.display(),
+                work.display(),
+                key.display(),
+                token.display()
+            ),
+        )
+        .unwrap();
+        let config = crate::config::Config::load(&cfg).unwrap();
+        let paths = RuntimePaths::from_config(&config);
+        let pending_dir = paths.data_dir.join("pending");
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        let record = crate::memory_tool::PendingMemory {
+            id: "m-00000000000000aa".to_string(),
+            scope: "memory".to_string(),
+            action: "add".to_string(),
+            text: "cli confirmed fact".to_string(),
+            old: None,
+            created: 1,
+        };
+        std::fs::write(
+            pending_dir.join(format!("memory-{}.json", record.id)),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let record2 = crate::memory_tool::PendingMemory {
+            id: "m-00000000000000bb".to_string(),
+            scope: "user".to_string(),
+            action: "add".to_string(),
+            text: "rejected fact".to_string(),
+            old: None,
+            created: 2,
+        };
+        std::fs::write(
+            pending_dir.join(format!("memory-{}.json", record2.id)),
+            serde_json::to_vec(&record2).unwrap(),
+        )
+        .unwrap();
+        let cfg_str = cfg.to_string_lossy().to_string();
+
+        let list = dispatch(&parse(&[
+            "picohermes",
+            "memory",
+            "pending",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert!(
+            list.iter().any(|l| l.contains("m-00000000000000aa")),
+            "{list:?}"
+        );
+
+        let confirmed = dispatch(&parse(&[
+            "picohermes",
+            "memory",
+            "confirm",
+            "m-00000000000000aa",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert!(confirmed[0].contains("revision="), "{confirmed:?}");
+        let content = std::fs::read_to_string(paths.memory_md).unwrap();
+        assert!(content.contains("cli confirmed fact"));
+
+        let rejected = dispatch(&parse(&[
+            "picohermes",
+            "memory",
+            "reject",
+            "m-00000000000000bb",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert!(rejected[0].contains("rejected"), "{rejected:?}");
+        assert!(!pending_dir.join("memory-m-00000000000000bb.json").exists());
+        assert!(!paths.user_md.exists());
+        assert!(dispatch(&parse(&[
+            "picohermes",
+            "memory",
+            "reject",
+            "m-00000000000000bb",
+            "--config",
+            &cfg_str,
+        ]))
+        .is_err());
     }
 
     #[test]

@@ -897,17 +897,12 @@ async fn run_turn_worker(
             )
             .await;
         }
-        match &result {
-            Ok(report) => {
-                for notice in &report.notices {
-                    eprintln!("notice: {notice}");
-                }
-            }
-            Err(err) => {
-                for notice in &err.notices {
-                    eprintln!("notice: {notice}");
-                }
-            }
+        let notices = match &result {
+            Ok(report) => report.notices.clone(),
+            Err(err) => err.notices.clone(),
+        };
+        for notice in &notices {
+            eprintln!("notice: {notice}");
         }
         status_update(&status, |s| {
             s.active_turn = false;
@@ -919,6 +914,22 @@ async fn run_turn_worker(
         match request.notify {
             TurnNotify::None => {}
             TurnNotify::TelegramOutbox { chat_id } => {
+                // Pending memory/skill proposals notify the owner through the
+                // durable outbox with the pending id and how to confirm.
+                for notice in &notices {
+                    if notice.starts_with("pending memory proposal")
+                        || notice.starts_with("pending skill proposal")
+                    {
+                        let _ = enqueue_outbox(
+                            &outbox_tx,
+                            chat_id,
+                            format!("proposal:{}", now_unix()),
+                            notice.clone(),
+                            false,
+                        )
+                        .await;
+                    }
+                }
                 let text = match result {
                     Ok(report) => report.final_text,
                     Err(err) => err

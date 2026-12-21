@@ -21,7 +21,8 @@ use pico_tools::Workspace;
 use serde_json::{json, Value};
 
 use crate::adapters::{http_client_with_ca, OpenAiModelClient, StoreSearch};
-use crate::approvals::{GatedWorkspace, WriteGate};
+use crate::agent_tools::build_agent_tools;
+use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::exit::ExitCode;
 use crate::paths::{generate_session_id, validate_session_id, RuntimePaths};
@@ -541,10 +542,8 @@ pub async fn execute_turn_with(
     );
     let window = prepare_context_window(config, paths, &session, history, &limits)?;
 
-    let workspace = build_tool_workspace(config, paths)?;
-    let owner = config.telegram.owner_id.to_string();
-    let mut workspace = GatedWorkspace::new(workspace, write_gate, owner);
-    let specs: Vec<ToolSpec> = pico_agent::ToolExecutor::specs(&workspace);
+    let mut tools = build_agent_tools(config, paths, write_gate)?;
+    let specs: Vec<ToolSpec> = pico_agent::ToolExecutor::specs(&tools);
     let tool_schemas: Vec<ToolSchema> = specs
         .into_iter()
         .map(|spec| ToolSchema {
@@ -604,7 +603,9 @@ pub async fn execute_turn_with(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(&model, &mut workspace, input, &mut |_event| {}).await;
+    let outcome = run_turn(&model, &mut tools, input, &mut |_event| {}).await;
+    // Owner notices for pending memory/skill proposals raised during the turn.
+    notices.extend(tools.drain_owner_notices());
 
     persist_outcome(config, paths, &session, turn, prior_len, &outcome)
         .map_err(|error| error.with_notices(notices.clone()))?;
@@ -740,6 +741,33 @@ storage_mib = 4
             .filter(|turn| turn.session == session)
             .collect();
         history_from_complete(&filtered)
+    }
+
+    #[test]
+    fn agent_tool_specs_include_workspace_memory_and_skill() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        let tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&tools)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        for expected in [
+            "read_file",
+            "list_dir",
+            "session_search",
+            "status",
+            "write_file",
+            "patch_file",
+            "memory",
+            "skill",
+        ] {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "missing tool {expected} in {names:?}"
+            );
+        }
     }
 
     #[test]
