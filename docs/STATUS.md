@@ -12,7 +12,7 @@ reference VM, no physical board, no 7-day soak. Nothing below is a hardware clai
 | P1.1 CLI + doctor + one-shot | **DONE** — `run --prompt` works end-to-end against a mock OpenAI TLS server (e2e test) |
 | P1.2 bounded HTTPS + SSE | **DONE** — `pico-wire` HttpClient + SSE decoder + OpenAI adapter + Telegram + Proxmox; rejected certs/hostname mismatch, oversized head/line/response, early EOF covered |
 | P1.3 DNS/TLS/cancel loops | partial — cancel + reconnect covered in unit/integration tests; no live-endpoint smoke, no incorrect-clock/expired-roots test, no connection pool (Connection: close) |
-| P1.4 size vs speed profiles | release (`opt-level=z`, LTO, panic=abort, strip) binary **2,660,632 bytes**; `release-fast` profile defined but not benchmarked |
+| P1.4 size vs speed profiles | release (`opt-level=z`, LTO, panic=abort, strip) binary **2,724,040 bytes**; `release-fast` profile defined but not benchmarked |
 | P2 sessions/context | **DONE (host)** — segmented JSONL store, recovery, index rebuild, search, summaries, bounded context with omission notice, MEMORY.md/USER.md, skills; 1 GiB fixture not tested |
 | P3 agent loop + tools | **DONE (host)** — turn runner (retries/cancel/rounds/calls/repeat), 6 workspace tools, policy intersection, approvals; model-agnostic, one provider endpoint only |
 | P4 memory/skills/migration | **DONE (host)** — revision-checked memory, SkillStore propose/approve/rollback, `import-hermes` dry-run/apply/rollback |
@@ -25,9 +25,9 @@ reference VM, no physical board, no 7-day soak. Nothing below is a hardware clai
 Measured with `xtask mem` against local mock OpenAI + Telegram TLS servers, fresh
 cgroup v2 per run (`memory.max=33554432`, `memory.swap.max=0`):
 
-- `run --prompt "hello"` one-shot: cgroup peak **1,306,624 bytes** (~1.25 MiB), exit 0, OOM 0
-- `daemon` idle (20 s): VmRSS median **4,712 KiB** (~4.6 MiB), max 4,716 KiB; cgroup peak **1,667,072 bytes** (~1.6 MiB); 0 OOM; graceful SIGTERM
-- binary release size **2,660,632 bytes**
+- `run --prompt "hello"` one-shot: cgroup peak **1,388,544 bytes** (~1.32 MiB), exit 0, OOM 0
+- `daemon` idle (20 s): VmRSS median **4,792 KiB** (~4.7 MiB), max 4,792 KiB; cgroup peak **1,437,696 bytes** (~1.37 MiB); 0 OOM; graceful SIGTERM
+- binary release size **2,724,040 bytes**
 
 Details and raw JSON: `docs/reports/memory-ct124.md`. (RSS includes shared file-backed
 pages; cgroup charge counts anon + per-cgroup cache, hence the gap.)
@@ -44,5 +44,5 @@ never disabled. See `docs/decisions/0001-tls-provider.md` and `docs/reports/p1-t
 - 95 MiB reference VM, physical board, 5-minute idle window, 7-day soak (Q07), 64 MiB repeat (Q08)
 - Live Telegram bot test, real OpenAI-compatible endpoint smoke, second provider endpoint
 - One real read-only Proxmox probe (P6 exit) and live incident story on a host/simulator
-- `failures_to_open`/`successes_to_close` wiring and `/approve`/`/deny` write approvals — in progress (`feat/wiring`)
-- Player-model tool result replay in context is persisted only; no vector search; no SSH actions/MCP (out of v1)
+- Summaries wired in `run` (deterministic, persisted, reused), host thresholds wired in daemon monitor, Telegram `/approve`/`/deny` write approvals wired (`--approve-writes` for one-shot CLI), outbox timeline coalescing
+- Tool result replay in replayed context depends on what `picohermes run` stores (tool-role messages are persisted; local windows replay them) — no vector search; no SSH actions/MCP (out of v1)

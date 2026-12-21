@@ -1,6 +1,6 @@
 # Memory measurement report — reference-host
 
-- Date: 2026-12-21T08:32:02Z
+- Date: 2026-12-21T08:39:11Z
 - Worktree: `worktrees/mem` (branch `feat/mem`)
 - Tool: `xtask mem` (host-only harness; release `picohermes` binary)
 
@@ -29,7 +29,7 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
 {
   "all_ok": true,
   "binary": "target/release/picohermes",
-  "binary_size_bytes": 2670600,
+  "binary_size_bytes": 2724040,
   "cgroup": {
     "available": true,
     "daemon_error": null,
@@ -42,122 +42,122 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
     "command": [
       "daemon",
       "--config",
-      "scratch/picohermes-mem-112310-1797841896875076329/config.toml"
+      "scratch/picohermes-mem-126007-1797842326453840359/config.toml"
     ],
-    "current_bytes": 397312,
-    "duration_ms": 25067,
+    "current_bytes": 405504,
+    "duration_ms": 25057,
     "early_exit": false,
     "exit_code": 0,
     "graceful_shutdown": true,
     "idle_rss_kib": {
-      "max": 4716,
-      "median": 4712
+      "max": 4792,
+      "median": 4792
     },
     "oom": 0,
     "oom_kill": 0,
-    "peak_bytes": 1667072,
+    "peak_bytes": 1437696,
     "sample_count": 20,
     "sample_interval_ms": 1000,
     "samples": [
       {
         "elapsed_ms": 20,
-        "memory_current_bytes": 950272,
-        "rss_kb": 4592
+        "memory_current_bytes": 782336,
+        "rss_kb": 4596
       },
       {
         "elapsed_ms": 1020,
-        "memory_current_bytes": 860160,
-        "rss_kb": 4684
+        "memory_current_bytes": 626688,
+        "rss_kb": 4760
       },
       {
         "elapsed_ms": 2020,
-        "memory_current_bytes": 1384448,
-        "rss_kb": 4692
+        "memory_current_bytes": 1413120,
+        "rss_kb": 4768
       },
       {
         "elapsed_ms": 3020,
-        "memory_current_bytes": 876544,
-        "rss_kb": 4700
+        "memory_current_bytes": 901120,
+        "rss_kb": 4776
       },
       {
         "elapsed_ms": 4020,
-        "memory_current_bytes": 880640,
-        "rss_kb": 4704
+        "memory_current_bytes": 901120,
+        "rss_kb": 4776
       },
       {
-        "elapsed_ms": 5020,
-        "memory_current_bytes": 880640,
-        "rss_kb": 4704
+        "elapsed_ms": 5021,
+        "memory_current_bytes": 905216,
+        "rss_kb": 4780
       },
       {
         "elapsed_ms": 6021,
-        "memory_current_bytes": 884736,
-        "rss_kb": 4708
+        "memory_current_bytes": 913408,
+        "rss_kb": 4788
       },
       {
         "elapsed_ms": 7021,
-        "memory_current_bytes": 888832,
-        "rss_kb": 4712
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 8021,
-        "memory_current_bytes": 888832,
-        "rss_kb": 4712
+        "memory_current_bytes": 1171456,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 9021,
-        "memory_current_bytes": 888832,
-        "rss_kb": 4712
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 10021,
-        "memory_current_bytes": 630784,
-        "rss_kb": 4712
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
-        "elapsed_ms": 11021,
-        "memory_current_bytes": 888832,
-        "rss_kb": 4712
+        "elapsed_ms": 11022,
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
-        "elapsed_ms": 12021,
-        "memory_current_bytes": 634880,
-        "rss_kb": 4712
+        "elapsed_ms": 12022,
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 13022,
-        "memory_current_bytes": 888832,
-        "rss_kb": 4712
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 14022,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "memory_current_bytes": 1179648,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 15022,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 16022,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
-        "elapsed_ms": 17022,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "elapsed_ms": 17023,
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
-        "elapsed_ms": 18022,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "elapsed_ms": 18023,
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       },
       {
         "elapsed_ms": 19023,
-        "memory_current_bytes": 892928,
-        "rss_kb": 4716
+        "memory_current_bytes": 917504,
+        "rss_kb": 4792
       }
     ],
     "signal": null,
@@ -168,10 +168,10 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
     "swap_peak_bytes": 0
   },
   "daemon_idle_rss_kib": {
-    "max": 4716,
-    "median": 4712
+    "max": 4792,
+    "median": 4792
   },
-  "daemon_peak_bytes": 1667072,
+  "daemon_peak_bytes": 1437696,
   "gates": {
     "cgroup_peak_max_bytes": 33554432,
     "cgroup_peak_pass": true,
@@ -202,14 +202,14 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
       "--session",
       "mem-one-shot",
       "--config",
-      "scratch/picohermes-mem-112310-1797841896875076329/config.toml"
+      "scratch/picohermes-mem-126007-1797842326453840359/config.toml"
     ],
-    "current_bytes": 598016,
+    "current_bytes": 327680,
     "duration_ms": 80,
     "exit_code": 0,
     "oom": 0,
     "oom_kill": 0,
-    "peak_bytes": 1306624,
+    "peak_bytes": 1388544,
     "signal": null,
     "stderr": "",
     "stdout": "Hello from the mock.\n",
@@ -217,7 +217,7 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
     "swap_current_bytes": 0,
     "swap_peak_bytes": 0
   },
-  "run_peak_bytes": 1306624,
+  "run_peak_bytes": 1388544,
   "schema_version": 1,
   "tool": "xtask-mem"
 }
@@ -225,4 +225,4 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
 
 ## Verdict
 
-PASS — idle RSS median 4712 KiB / max 4716 KiB vs ≤10,240 KiB gate (pass); cgroup peak run 1306624 / daemon 1667072 bytes vs ≤33,554,432 gate (pass); OOM kills 0; missing metrics 0; measured for `run` one-shot and daemon idle only (20 s sampling, no 95 MiB VM, no soak).
+PASS — idle RSS median 4792 KiB / max 4792 KiB vs ≤10,240 KiB gate (pass); cgroup peak run 1388544 / daemon 1437696 bytes vs ≤33,554,432 gate (pass); OOM kills 0; missing metrics 0; measured for `run` one-shot and daemon idle only (20 s sampling, no 95 MiB VM, no soak).
