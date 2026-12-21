@@ -3,26 +3,44 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::CancelToken;
-use pico_gateway::chat::{ChatHandler, ChatService};
+use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
+use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
     chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
     DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
     Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
     StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens,
 };
+use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
+use pico_wire::google_chat::GoogleChatClient;
+use pico_wire::irc::{IrcClient, IrcConfig as WireIrcConfig};
+use pico_wire::line::LineClient;
+use pico_wire::ntfy::NtfyClient;
+use pico_wire::sms::TwilioClient;
+use pico_wire::teams::TeamsClient;
 use pico_wire::telegram::Bot;
+use pico_wire::webhook::{WebhookConfig, WebhookHandler};
+use pico_wire::whatsapp_cloud::WhatsAppCloudClient;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::oneshot;
 
-use crate::adapters::{build_chat_api, http_client_with_ca, FileChatState};
+use crate::adapters::{
+    build_chat_api, http_client_with_ca, ChannelWebhookHandler, EmailChatApi, FileChatState,
+    GoogleChatSender, IrcChatApi, LineSender, NtfyChatApi, SmsSender, TeamsSender,
+    WebhookChannelKind, WhatsAppCloudSender, WEBHOOK_MESSAGE_QUEUE,
+};
 use crate::approvals::{ApprovalBroker, WriteGate};
-use crate::config::{ChannelConfig, Config, HostConfig};
+use crate::config::{
+    ChannelConfig, Config, EmailChannelConfig, GoogleChatConfig, HostConfig, IrcChannelConfig,
+    LineConfig, NtfyConfig, SmsConfig, TeamsConfig, WhatsAppCloudConfig,
+};
 use crate::exit::ExitCode;
 use crate::paths::{
     generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
@@ -1161,6 +1179,460 @@ async fn run_channel_task(mut service: ChatService, stop: StopToken) {
     }
 }
 
+async fn run_polling_channel_task(mut service: ChatService, stop: StopToken, interval_secs: u64) {
+    let mut stop = stop;
+    loop {
+        if stop.is_stopped() {
+            break;
+        }
+        match service.poll_once().await {
+            Ok(report) => {
+                if report.messages == 0 && !stop.is_stopped() {
+                    sleep_or_stop(interval_secs.max(1), &mut stop).await;
+                }
+            }
+            Err(err) => {
+                if stop.is_stopped() {
+                    break;
+                }
+                let delay = parse_retry_after(&err).unwrap_or(5).min(60);
+                sleep_or_stop(delay, &mut stop).await;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn run_webhook_channel_task(
+    mut channel: WebhookChannel,
+    mut rx: mpsc::Receiver<Vec<ChatMessage>>,
+    status: Arc<Mutex<StatusSnapshot>>,
+    stop: StopToken,
+) {
+    let mut stop = stop;
+    loop {
+        if stop.is_stopped() {
+            break;
+        }
+        tokio::select! {
+            _ = stop.stopped() => break,
+            maybe = rx.recv() => {
+                match maybe {
+                    Some(messages) => {
+                        if let Err(err) = channel.process(messages).await {
+                            let name = channel.name().to_string();
+                            status_update(&status, |s| {
+                                s.last_error = Some(format!("channel {name}: {err}"))
+                            });
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+/// Read a required secret/token file: missing, unreadable or empty data means
+/// the channel is disabled.
+fn required_secret(path: &Path, label: &str) -> Result<String, String> {
+    match read_secret_file(path) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(format!("{label} is missing or empty")),
+        Err(err) => Err(err),
+    }
+}
+
+fn channel_state_path(paths: &RuntimePaths, name: &str) -> PathBuf {
+    paths
+        .data_dir
+        .join("channels")
+        .join(format!("{name}-state.json"))
+}
+
+fn make_chat_handler(
+    channel_name: &str,
+    config: &Config,
+    turn_tx: &mpsc::Sender<TurnRequest>,
+    active_cancel: &Arc<Mutex<Option<CancelToken>>>,
+    status: &Arc<Mutex<StatusSnapshot>>,
+    broker: &Arc<ApprovalBroker>,
+) -> DaemonChatHandler {
+    DaemonChatHandler {
+        turn_tx: turn_tx.clone(),
+        session: Arc::new(Mutex::new(channel_name.to_string())),
+        active_cancel: active_cancel.clone(),
+        status: status.clone(),
+        broker: broker.clone(),
+        channel_name: channel_name.to_string(),
+        reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+    }
+}
+
+struct ChannelRuntime<'a> {
+    config: &'a Config,
+    paths: &'a RuntimePaths,
+    status: &'a Arc<Mutex<StatusSnapshot>>,
+    turn_tx: &'a mpsc::Sender<TurnRequest>,
+    active_cancel: &'a Arc<Mutex<Option<CancelToken>>>,
+    broker: &'a Arc<ApprovalBroker>,
+    stop: &'a StopToken,
+    webhook_stop: &'a Arc<AtomicBool>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_webhook_channel(
+    name: &'static str,
+    owner_id: String,
+    chat_id: String,
+    bind: String,
+    path: String,
+    secret: String,
+    kind: WebhookChannelKind,
+    sender: Arc<dyn ChatSender>,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let state = FileChatState::open(channel_state_path(ctx.paths, name))?;
+    let handler = make_chat_handler(
+        name,
+        ctx.config,
+        ctx.turn_tx,
+        ctx.active_cancel,
+        ctx.status,
+        ctx.broker,
+    );
+    let (tx, rx) = mpsc::channel::<Vec<ChatMessage>>(WEBHOOK_MESSAGE_QUEUE);
+    let webhook_handler: Arc<dyn WebhookHandler + Send + Sync> =
+        Arc::new(ChannelWebhookHandler::new(kind, tx));
+    let channel = WebhookChannel::new(
+        name.to_string(),
+        owner_id,
+        chat_id,
+        Box::new(state),
+        Box::new(handler),
+        sender,
+    );
+    let webhook_config = WebhookConfig {
+        bind,
+        path,
+        secret,
+        ..WebhookConfig::default()
+    };
+    handles.push(tokio::task::spawn_local(run_webhook_channel_task(
+        channel,
+        rx,
+        ctx.status.clone(),
+        ctx.stop.clone(),
+    )));
+    let status_for_server = ctx.status.clone();
+    let stop_flag = Arc::clone(ctx.webhook_stop);
+    handles.push(tokio::task::spawn_local(async move {
+        if let Err(err) =
+            pico_wire::webhook::serve(webhook_config, webhook_handler, stop_flag).await
+        {
+            status_update(&status_for_server, |s| {
+                s.last_error = Some(format!("channel {name} webhook: {err}"))
+            });
+        }
+    }));
+    active_names.push(name.to_string());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_polling_channel(
+    name: &'static str,
+    api: Box<dyn ChatApi>,
+    owner_id: String,
+    chat_id: String,
+    interval_secs: u64,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let state = FileChatState::open(channel_state_path(ctx.paths, name))?;
+    let handler = make_chat_handler(
+        name,
+        ctx.config,
+        ctx.turn_tx,
+        ctx.active_cancel,
+        ctx.status,
+        ctx.broker,
+    );
+    let service = ChatService::new(
+        name.to_string(),
+        api,
+        Box::new(state),
+        Box::new(handler),
+        owner_id,
+        chat_id,
+    );
+    let stop = ctx.stop.clone();
+    handles.push(tokio::task::spawn_local(run_polling_channel_task(
+        service,
+        stop,
+        interval_secs,
+    )));
+    active_names.push(name.to_string());
+    Ok(())
+}
+
+fn start_whatsapp_cloud_channel(
+    cfg: &WhatsAppCloudConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let token = required_secret(&cfg.token_file, "whatsapp_cloud token_file")?;
+    let secret = required_secret(&cfg.secret_file, "whatsapp_cloud secret_file")?;
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = WhatsAppCloudClient::new(http, cfg.phone_number_id.clone(), token);
+    let sender: Arc<dyn ChatSender> = Arc::new(WhatsAppCloudSender::new(client));
+    start_webhook_channel(
+        "whatsapp_cloud",
+        cfg.owner_id.clone(),
+        cfg.chat_id.clone(),
+        cfg.bind.clone(),
+        cfg.path.clone(),
+        secret,
+        WebhookChannelKind::WhatsAppCloud,
+        sender,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_sms_channel(
+    cfg: &SmsConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let token = required_secret(&cfg.auth_token_file, "sms auth_token_file")?;
+    let secret = required_secret(&cfg.secret_file, "sms secret_file")?;
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = TwilioClient::new(http, cfg.account_sid.clone(), token);
+    let sender: Arc<dyn ChatSender> = Arc::new(SmsSender::new(client, cfg.from.clone()));
+    start_webhook_channel(
+        "sms",
+        cfg.owner_id.clone(),
+        cfg.chat_id.clone(),
+        cfg.bind.clone(),
+        cfg.path.clone(),
+        secret,
+        WebhookChannelKind::Sms,
+        sender,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_google_chat_channel(
+    cfg: &GoogleChatConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let token = required_secret(&cfg.token_file, "google_chat token_file")?;
+    let secret = required_secret(&cfg.secret_file, "google_chat secret_file")?;
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = GoogleChatClient::new(http, token);
+    let sender: Arc<dyn ChatSender> = Arc::new(GoogleChatSender::new(client));
+    start_webhook_channel(
+        "google_chat",
+        cfg.owner_id.clone(),
+        cfg.chat_id.clone(),
+        cfg.bind.clone(),
+        cfg.path.clone(),
+        secret,
+        WebhookChannelKind::GoogleChat,
+        sender,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_line_channel(
+    cfg: &LineConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let token = required_secret(
+        &cfg.channel_access_token_file,
+        "line channel_access_token_file",
+    )?;
+    let _channel_secret = required_secret(&cfg.channel_secret_file, "line channel_secret_file")?;
+    let secret = required_secret(&cfg.secret_file, "line secret_file")?;
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = LineClient::new(http, token);
+    let sender: Arc<dyn ChatSender> = Arc::new(LineSender::new(client));
+    start_webhook_channel(
+        "line",
+        cfg.owner_id.clone(),
+        cfg.chat_id.clone(),
+        cfg.bind.clone(),
+        cfg.path.clone(),
+        secret,
+        WebhookChannelKind::Line,
+        sender,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_teams_channel(
+    cfg: &TeamsConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let _client_secret = required_secret(&cfg.client_secret_file, "teams client_secret_file")?;
+    let secret = required_secret(&cfg.secret_file, "teams secret_file")?;
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = TeamsClient::new(
+        http,
+        cfg.tenant_id.clone(),
+        cfg.client_id.clone(),
+        cfg.client_secret_file.to_string_lossy().into_owned(),
+    );
+    let sender: Arc<dyn ChatSender> = Arc::new(TeamsSender::new(client));
+    start_webhook_channel(
+        "teams",
+        cfg.owner_id.clone(),
+        cfg.chat_id.clone(),
+        cfg.bind.clone(),
+        cfg.path.clone(),
+        secret,
+        WebhookChannelKind::Teams,
+        sender,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_ntfy_channel(
+    cfg: &NtfyConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let token = match &cfg.token_file {
+        Some(path) => Some(required_secret(path, "ntfy token_file")?),
+        None => None,
+    };
+    let http = http_client_with_ca(cfg.ca_file.as_deref())?;
+    let client = NtfyClient::with_base_url(http, cfg.effective_base_url(), token);
+    let api = NtfyChatApi::new(client, cfg.topic.clone());
+    start_polling_channel(
+        "ntfy",
+        Box::new(api),
+        cfg.owner_id.clone(),
+        cfg.topic.clone(),
+        cfg.interval_secs,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
+fn start_irc_channel(
+    cfg: &IrcChannelConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    if let Some(path) = &cfg.password_file {
+        let _password = required_secret(path, "irc password_file")?;
+    }
+    let chat_id = cfg
+        .effective_chat_id()
+        .ok_or_else(|| "channels.irc.channels must not be empty".to_string())?
+        .to_string();
+    let wire_config = WireIrcConfig {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        nick: cfg.nick.clone(),
+        channels: cfg.channels.clone(),
+        password_file: cfg.password_file.clone(),
+    };
+    let state = FileChatState::open(channel_state_path(ctx.paths, "irc"))?;
+    let handler = make_chat_handler(
+        "irc",
+        ctx.config,
+        ctx.turn_tx,
+        ctx.active_cancel,
+        ctx.status,
+        ctx.broker,
+    );
+    let stop = ctx.stop.clone();
+    let status = ctx.status.clone();
+    let owner_id = cfg.owner_id.clone();
+    let task_chat_id = chat_id.clone();
+    handles.push(tokio::task::spawn_local(async move {
+        let client = match IrcClient::connect(wire_config).await {
+            Ok(client) => client,
+            Err(err) => {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel irc: {err}"))
+                });
+                return;
+            }
+        };
+        let api = IrcChatApi::new(client, task_chat_id.clone());
+        let service = ChatService::new(
+            "irc".to_string(),
+            Box::new(api),
+            Box::new(state),
+            Box::new(handler),
+            owner_id,
+            task_chat_id,
+        );
+        run_polling_channel_task(service, stop, 1).await;
+    }));
+    active_names.push("irc".to_string());
+    Ok(())
+}
+
+fn start_email_channel(
+    cfg: &EmailChannelConfig,
+    ctx: &ChannelRuntime<'_>,
+    active_names: &mut Vec<String>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let _password = required_secret(&cfg.password_file, "email password_file")?;
+    let chat_id = cfg.effective_chat_id();
+    let email_config = WireEmailConfig {
+        imap_host: cfg.imap_host.clone(),
+        imap_port: cfg.imap_port,
+        smtp_host: cfg.smtp_host.clone(),
+        smtp_port: cfg.smtp_port,
+        username: cfg.username.clone(),
+        password_file: cfg.password_file.clone(),
+        mailbox: cfg.mailbox.clone(),
+        allowed_senders: vec![cfg.owner_id.clone()],
+    };
+    let client = EmailClient::new(email_config).map_err(|e| e.to_string())?;
+    let api = EmailChatApi::new(client, chat_id.clone());
+    start_polling_channel(
+        "email",
+        Box::new(api),
+        cfg.owner_id.clone(),
+        chat_id,
+        cfg.interval_secs,
+        ctx,
+        active_names,
+        handles,
+    )
+}
+
 fn configured_channels(config: &Config) -> Vec<(&'static str, &ChannelConfig)> {
     let mut channels = Vec::new();
     if let Some(channel) = &config.channels.discord {
@@ -1251,6 +1723,7 @@ async fn run_daemon_async(
     status_update(&status, |s| s.telegram_configured = bot.is_some());
 
     let (stop_handle, stop_token): (StopHandle, StopToken) = StopToken::new();
+    let webhook_stop = Arc::new(AtomicBool::new(false));
     let (outbox_tx, outbox_rx) = mpsc::channel::<OutboxCommand>(64);
     let (turn_tx, turn_rx) = mpsc::channel::<TurnRequest>(config.limits.queue_depth);
     let session = Arc::new(Mutex::new("telegram".to_string()));
@@ -1389,6 +1862,86 @@ async fn run_daemon_async(
         let stop = stop_token.clone();
         handles.push(tokio::task::spawn_local(run_channel_task(service, stop)));
     }
+    {
+        let ctx = ChannelRuntime {
+            config: &config,
+            paths: &paths,
+            status: &status,
+            turn_tx: &turn_tx,
+            active_cancel: &active_cancel,
+            broker: &broker,
+            stop: &stop_token,
+            webhook_stop: &webhook_stop,
+        };
+        if let Some(cfg) = &config.channels.whatsapp_cloud {
+            if let Err(err) =
+                start_whatsapp_cloud_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel whatsapp_cloud: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.sms {
+            if let Err(err) = start_sms_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel sms: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.google_chat {
+            if let Err(err) =
+                start_google_chat_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel google_chat: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.line {
+            if let Err(err) = start_line_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel line: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.teams {
+            if let Err(err) =
+                start_teams_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel teams: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.ntfy {
+            if let Err(err) = start_ntfy_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel ntfy: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.irc {
+            if let Err(err) = start_irc_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel irc: {err}"))
+                });
+            }
+        }
+        if let Some(cfg) = &config.channels.email {
+            if let Err(err) =
+                start_email_channel(cfg, &ctx, &mut active_channel_names, &mut handles)
+            {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel email: {err}"))
+                });
+            }
+        }
+    }
     status_update(&status, |s| {
         s.channels = active_channel_names.clone();
     });
@@ -1424,6 +1977,7 @@ async fn run_daemon_async(
 
     wait_for_shutdown().await;
     stop_handle.stop();
+    webhook_stop.store(true, Ordering::SeqCst);
     for handle in handles {
         let abort = handle.abort_handle();
         if tokio::time::timeout(Duration::from_secs(5), handle)
@@ -1519,6 +2073,63 @@ successes_to_close = 4
         let monitor = build_monitor(host, &paths, clock);
         assert_eq!(monitor.tracker().failures_to_open(), 5);
         assert_eq!(monitor.tracker().successes_to_resolve(), 4);
+    }
+
+    #[test]
+    fn missing_token_or_secret_file_disables_webhook_channel() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let (_stop_handle, stop_token) = StopToken::new();
+        let webhook_stop = Arc::new(AtomicBool::new(false));
+        let ctx = ChannelRuntime {
+            config: &config,
+            paths: &paths,
+            status: &status,
+            turn_tx: &turn_tx,
+            active_cancel: &active_cancel,
+            broker: &broker,
+            stop: &stop_token,
+            webhook_stop: &webhook_stop,
+        };
+        let cfg = WhatsAppCloudConfig {
+            phone_number_id: "123".to_string(),
+            token_file: tmp.path().join("missing-token"),
+            owner_id: "15551230001".to_string(),
+            chat_id: "15551230001".to_string(),
+            bind: "127.0.0.1:0".to_string(),
+            path: "/webhook".to_string(),
+            secret_file: tmp.path().join("missing-secret"),
+            ca_file: None,
+        };
+        let mut active = Vec::new();
+        let mut handles = Vec::new();
+        let err = start_whatsapp_cloud_channel(&cfg, &ctx, &mut active, &mut handles).unwrap_err();
+        assert!(
+            err.contains("whatsapp_cloud token_file is missing or empty"),
+            "{err}"
+        );
+        assert!(active.is_empty());
+        assert!(handles.is_empty());
+
+        // A present token file still leaves the channel disabled when the
+        // webhook secret file is missing.
+        std::fs::write(&cfg.token_file, "token\n").unwrap();
+        let err = start_whatsapp_cloud_channel(&cfg, &ctx, &mut active, &mut handles).unwrap_err();
+        assert!(
+            err.contains("whatsapp_cloud secret_file is missing or empty"),
+            "{err}"
+        );
+        assert!(active.is_empty());
+        assert!(handles.is_empty());
+        assert!(required_secret(&tmp.path().join("missing"), "label").is_err());
     }
 
     #[test]

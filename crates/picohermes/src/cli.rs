@@ -883,6 +883,71 @@ storage_mib = 64
     }
 
     #[test]
+    fn doctor_lists_v5_channels() {
+        let example = r##"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[channels.whatsapp_cloud]
+phone_number_id = "123"
+token_file = "/nonexistent/whatsapp-token"
+owner_id = "15551230001"
+chat_id = "15551230001"
+bind = "127.0.0.1:8080"
+path = "/webhooks/whatsapp"
+secret_file = "/nonexistent/whatsapp-secret"
+[channels.ntfy]
+topic = "alerts"
+[channels.irc]
+host = "irc.internalhost.net"
+nick = "pico"
+channels = ["#pico"]
+owner_id = "alice"
+[channels.email]
+imap_host = "imap.internalhost.net"
+smtp_host = "smtp.internalhost.net"
+username = "bot@internalhost.net"
+password_file = "/nonexistent/email-password"
+from_address = "bot@internalhost.net"
+owner_id = "owner@internalhost.net"
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+"##;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("channels: telegram, whatsapp_cloud, ntfy, irc, email"),
+            "{joined}"
+        );
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        let channels = value["channels"].as_array().unwrap();
+        for expected in ["telegram", "whatsapp_cloud", "ntfy", "irc", "email"] {
+            assert!(
+                channels.iter().any(|c| c == expected),
+                "missing {expected}: {channels:?}"
+            );
+        }
+    }
+
+    #[test]
     fn memory_pending_confirm_and_reject_through_cli() {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = tmp.path();

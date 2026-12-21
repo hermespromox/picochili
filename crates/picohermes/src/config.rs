@@ -59,6 +59,22 @@ pub struct ChannelsConfig {
     pub mattermost: Option<ChannelConfig>,
     #[serde(default)]
     pub matrix: Option<ChannelConfig>,
+    #[serde(default)]
+    pub whatsapp_cloud: Option<WhatsAppCloudConfig>,
+    #[serde(default)]
+    pub sms: Option<SmsConfig>,
+    #[serde(default)]
+    pub google_chat: Option<GoogleChatConfig>,
+    #[serde(default)]
+    pub line: Option<LineConfig>,
+    #[serde(default)]
+    pub teams: Option<TeamsConfig>,
+    #[serde(default)]
+    pub ntfy: Option<NtfyConfig>,
+    #[serde(default)]
+    pub irc: Option<IrcChannelConfig>,
+    #[serde(default)]
+    pub email: Option<EmailChannelConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +87,209 @@ pub struct ChannelConfig {
     pub base_url: Option<String>,
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsAppCloudConfig {
+    pub phone_number_id: String,
+    pub token_file: PathBuf,
+    pub owner_id: String,
+    pub chat_id: String,
+    pub bind: String,
+    pub path: String,
+    pub secret_file: PathBuf,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmsConfig {
+    pub account_sid: String,
+    pub auth_token_file: PathBuf,
+    pub from: String,
+    pub owner_id: String,
+    pub chat_id: String,
+    pub bind: String,
+    pub path: String,
+    pub secret_file: PathBuf,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoogleChatConfig {
+    pub token_file: PathBuf,
+    pub owner_id: String,
+    pub chat_id: String,
+    pub bind: String,
+    pub path: String,
+    pub secret_file: PathBuf,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineConfig {
+    pub channel_access_token_file: PathBuf,
+    /// LINE channel secret; validated/read for enablement. Webhook HMAC
+    /// signature verification is out of scope and shared-secret auth uses
+    /// `secret_file`.
+    pub channel_secret_file: PathBuf,
+    pub owner_id: String,
+    pub chat_id: String,
+    pub bind: String,
+    pub path: String,
+    pub secret_file: PathBuf,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamsConfig {
+    pub tenant_id: String,
+    pub client_id: String,
+    pub client_secret_file: PathBuf,
+    pub owner_id: String,
+    pub chat_id: String,
+    pub bind: String,
+    pub path: String,
+    pub secret_file: PathBuf,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+fn default_ntfy_base_url() -> String {
+    "https://ntfy.sh".to_string()
+}
+
+fn default_ntfy_owner() -> String {
+    "ntfy".to_string()
+}
+
+fn default_ntfy_interval_secs() -> u64 {
+    10
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NtfyConfig {
+    #[serde(default = "default_ntfy_base_url")]
+    pub base_url: String,
+    pub topic: String,
+    #[serde(default = "default_ntfy_owner")]
+    pub owner_id: String,
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    #[serde(default = "default_ntfy_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+impl NtfyConfig {
+    /// Effective ntfy server base URL, falling back to the public default.
+    pub fn effective_base_url(&self) -> String {
+        let trimmed = self.base_url.trim();
+        if trimmed.is_empty() {
+            default_ntfy_base_url()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+fn default_irc_port() -> u16 {
+    6667
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IrcChannelConfig {
+    pub host: String,
+    #[serde(default = "default_irc_port")]
+    pub port: u16,
+    pub nick: String,
+    pub channels: Vec<String>,
+    /// Optional authorized channel; defaults to the first `channels` entry.
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    pub owner_id: String,
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
+}
+
+impl IrcChannelConfig {
+    /// Authorized chat/room id: explicit `chat_id` or the first channel.
+    pub fn effective_chat_id(&self) -> Option<&str> {
+        self.chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                self.channels
+                    .first()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+    }
+}
+
+fn default_email_imap_port() -> u16 {
+    993
+}
+
+fn default_email_smtp_port() -> u16 {
+    587
+}
+
+fn default_email_mailbox() -> String {
+    "INBOX".to_string()
+}
+
+fn default_email_interval_secs() -> u64 {
+    30
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailChannelConfig {
+    pub imap_host: String,
+    #[serde(default = "default_email_imap_port")]
+    pub imap_port: u16,
+    pub smtp_host: String,
+    #[serde(default = "default_email_smtp_port")]
+    pub smtp_port: u16,
+    pub username: String,
+    pub password_file: PathBuf,
+    /// Outbound From address declared in configuration.
+    pub from_address: String,
+    /// Allowed inbound sender address.
+    pub owner_id: String,
+    /// Authorized chat/destination; defaults to `username`.
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default = "default_email_mailbox")]
+    pub mailbox: String,
+    #[serde(default = "default_email_interval_secs")]
+    pub interval_secs: u64,
+}
+
+impl EmailChannelConfig {
+    /// Effective chat id, defaulting to `username`.
+    pub fn effective_chat_id(&self) -> String {
+        let chat_id = self.chat_id.trim();
+        if chat_id.is_empty() {
+            self.username.trim().to_string()
+        } else {
+            chat_id.to_string()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +570,30 @@ impl ChannelsConfig {
         if self.matrix.is_some() {
             names.push("matrix");
         }
+        if self.whatsapp_cloud.is_some() {
+            names.push("whatsapp_cloud");
+        }
+        if self.sms.is_some() {
+            names.push("sms");
+        }
+        if self.google_chat.is_some() {
+            names.push("google_chat");
+        }
+        if self.line.is_some() {
+            names.push("line");
+        }
+        if self.teams.is_some() {
+            names.push("teams");
+        }
+        if self.ntfy.is_some() {
+            names.push("ntfy");
+        }
+        if self.irc.is_some() {
+            names.push("irc");
+        }
+        if self.email.is_some() {
+            names.push("email");
+        }
         names
     }
 
@@ -383,8 +626,224 @@ impl ChannelsConfig {
             let base = channel.effective_base_url(name)?;
             validate_provider_url(&base, &format!("channels.{name}.base_url"))?;
         }
+
+        if let Some(channel) = &self.whatsapp_cloud {
+            validate_webhook_channel(
+                "whatsapp_cloud",
+                &channel.token_file,
+                &channel.secret_file,
+                &channel.owner_id,
+                &channel.chat_id,
+                &channel.bind,
+                &channel.path,
+            )?;
+            if channel.phone_number_id.trim().is_empty() {
+                return Err(validation(
+                    "channels.whatsapp_cloud.phone_number_id must not be empty",
+                ));
+            }
+        }
+        if let Some(channel) = &self.sms {
+            validate_webhook_channel(
+                "sms",
+                &channel.auth_token_file,
+                &channel.secret_file,
+                &channel.owner_id,
+                &channel.chat_id,
+                &channel.bind,
+                &channel.path,
+            )?;
+            if channel.account_sid.trim().is_empty() {
+                return Err(validation("channels.sms.account_sid must not be empty"));
+            }
+            if channel.from.trim().is_empty() {
+                return Err(validation("channels.sms.from must not be empty"));
+            }
+        }
+        if let Some(channel) = &self.google_chat {
+            validate_webhook_channel(
+                "google_chat",
+                &channel.token_file,
+                &channel.secret_file,
+                &channel.owner_id,
+                &channel.chat_id,
+                &channel.bind,
+                &channel.path,
+            )?;
+        }
+        if let Some(channel) = &self.line {
+            validate_webhook_channel(
+                "line",
+                &channel.channel_access_token_file,
+                &channel.secret_file,
+                &channel.owner_id,
+                &channel.chat_id,
+                &channel.bind,
+                &channel.path,
+            )?;
+            if channel.channel_secret_file.as_os_str().is_empty() {
+                return Err(validation(
+                    "channels.line.channel_secret_file must not be empty",
+                ));
+            }
+        }
+        if let Some(channel) = &self.teams {
+            validate_webhook_channel(
+                "teams",
+                &channel.client_secret_file,
+                &channel.secret_file,
+                &channel.owner_id,
+                &channel.chat_id,
+                &channel.bind,
+                &channel.path,
+            )?;
+            if channel.tenant_id.trim().is_empty() {
+                return Err(validation("channels.teams.tenant_id must not be empty"));
+            }
+            if channel.client_id.trim().is_empty() {
+                return Err(validation("channels.teams.client_id must not be empty"));
+            }
+        }
+        if let Some(ntfy) = &self.ntfy {
+            if ntfy.topic.trim().is_empty() {
+                return Err(validation("channels.ntfy.topic must not be empty"));
+            }
+            if ntfy.owner_id.trim().is_empty() {
+                return Err(validation("channels.ntfy.owner_id must not be empty"));
+            }
+            if ntfy.interval_secs == 0 {
+                return Err(validation("channels.ntfy.interval_secs must be at least 1"));
+            }
+            if let Some(token_file) = &ntfy.token_file {
+                if token_file.as_os_str().is_empty() {
+                    return Err(validation(
+                        "channels.ntfy.token_file must not be an empty path",
+                    ));
+                }
+            }
+            validate_provider_url(&ntfy.effective_base_url(), "channels.ntfy.base_url")?;
+        }
+        if let Some(irc) = &self.irc {
+            if irc.host.trim().is_empty() {
+                return Err(validation("channels.irc.host must not be empty"));
+            }
+            if irc.port == 0 {
+                return Err(validation("channels.irc.port must be non-zero"));
+            }
+            if irc.nick.trim().is_empty() {
+                return Err(validation("channels.irc.nick must not be empty"));
+            }
+            if irc.owner_id.trim().is_empty() {
+                return Err(validation("channels.irc.owner_id must not be empty"));
+            }
+            if irc.channels.is_empty() {
+                return Err(validation(
+                    "channels.irc.channels must contain at least one channel",
+                ));
+            }
+            for (index, channel) in irc.channels.iter().enumerate() {
+                if channel.trim().is_empty() {
+                    return Err(validation(format!(
+                        "channels.irc.channels[{index}] must not be empty"
+                    )));
+                }
+            }
+            if irc
+                .chat_id
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err(validation("channels.irc.chat_id must not be empty"));
+            }
+            if irc
+                .password_file
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+            {
+                return Err(validation(
+                    "channels.irc.password_file must not be an empty path",
+                ));
+            }
+        }
+        if let Some(email) = &self.email {
+            if email.imap_host.trim().is_empty() {
+                return Err(validation("channels.email.imap_host must not be empty"));
+            }
+            if email.imap_port == 0 {
+                return Err(validation("channels.email.imap_port must be non-zero"));
+            }
+            if email.smtp_host.trim().is_empty() {
+                return Err(validation("channels.email.smtp_host must not be empty"));
+            }
+            if email.smtp_port == 0 {
+                return Err(validation("channels.email.smtp_port must be non-zero"));
+            }
+            if email.username.trim().is_empty() {
+                return Err(validation("channels.email.username must not be empty"));
+            }
+            if email.password_file.as_os_str().is_empty() {
+                return Err(validation("channels.email.password_file must not be empty"));
+            }
+            if email.from_address.trim().is_empty() {
+                return Err(validation("channels.email.from_address must not be empty"));
+            }
+            if email.owner_id.trim().is_empty() {
+                return Err(validation("channels.email.owner_id must not be empty"));
+            }
+            if email.mailbox.trim().is_empty() {
+                return Err(validation("channels.email.mailbox must not be empty"));
+            }
+            if email.interval_secs == 0 {
+                return Err(validation(
+                    "channels.email.interval_secs must be at least 1",
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_webhook_channel(
+    name: &str,
+    token_file: &Path,
+    secret_file: &Path,
+    owner_id: &str,
+    chat_id: &str,
+    bind: &str,
+    path: &str,
+) -> Result<(), ConfigError> {
+    if token_file.as_os_str().is_empty() {
+        return Err(validation(format!(
+            "channels.{name} token/secret file path must not be empty"
+        )));
+    }
+    if secret_file.as_os_str().is_empty() {
+        return Err(validation(format!(
+            "channels.{name}.secret_file must not be empty"
+        )));
+    }
+    if owner_id.trim().is_empty() {
+        return Err(validation(format!(
+            "channels.{name}.owner_id must not be empty"
+        )));
+    }
+    if chat_id.trim().is_empty() {
+        return Err(validation(format!(
+            "channels.{name}.chat_id must not be empty"
+        )));
+    }
+    if bind.trim().is_empty() {
+        return Err(validation(format!(
+            "channels.{name}.bind must not be empty"
+        )));
+    }
+    if path.trim().is_empty() || !path.starts_with('/') {
+        return Err(validation(format!(
+            "channels.{name}.path must start with '/'"
+        )));
+    }
+    Ok(())
 }
 
 impl Config {
@@ -922,5 +1381,117 @@ successes_to_close = 2
         );
         let err = Config::parse_str(&bad_field).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn v5_channel_sections_parse_minimal_toml_and_defaults() {
+        let text = format!(
+            "{VALID_EXAMPLE}\n\
+[channels.whatsapp_cloud]\nphone_number_id = \"12345\"\ntoken_file = \"/etc/wa-token\"\nowner_id = \"15551230001\"\nchat_id = \"15551230001\"\nbind = \"127.0.0.1:8080\"\npath = \"/webhooks/whatsapp\"\nsecret_file = \"/etc/wa-secret\"\n\n\
+[channels.sms]\naccount_sid = \"AC1\"\nauth_token_file = \"/etc/sms-token\"\nfrom = \"+15550000000\"\nowner_id = \"+15551230001\"\nchat_id = \"+15551230001\"\nbind = \"127.0.0.1:8081\"\npath = \"/webhooks/sms\"\nsecret_file = \"/etc/sms-secret\"\n\n\
+[channels.google_chat]\ntoken_file = \"/etc/gc-token\"\nowner_id = \"users/1\"\nchat_id = \"spaces/AAA\"\nbind = \"127.0.0.1:8082\"\npath = \"/webhooks/google-chat\"\nsecret_file = \"/etc/gc-secret\"\n\n\
+[channels.line]\nchannel_access_token_file = \"/etc/line-token\"\nchannel_secret_file = \"/etc/line-channel-secret\"\nowner_id = \"U1\"\nchat_id = \"U1\"\nbind = \"127.0.0.1:8083\"\npath = \"/webhooks/line\"\nsecret_file = \"/etc/line-secret\"\n\n\
+[channels.teams]\ntenant_id = \"tenant\"\nclient_id = \"client\"\nclient_secret_file = \"/etc/teams-client-secret\"\nowner_id = \"user-1\"\nchat_id = \"conv-1\"\nbind = \"127.0.0.1:8084\"\npath = \"/webhooks/teams\"\nsecret_file = \"/etc/teams-hook-secret\"\n\n\
+[channels.ntfy]\ntopic = \"pico-alerts\"\n\n\
+[channels.irc]\nhost = \"irc.internalhost.net\"\nnick = \"pico\"\nchannels = [\"#pico\"]\nowner_id = \"alice\"\n\n\
+[channels.email]\nimap_host = \"imap.internalhost.net\"\nsmtp_host = \"smtp.internalhost.net\"\nusername = \"bot@internalhost.net\"\npassword_file = \"/etc/email-password\"\nfrom_address = \"bot@internalhost.net\"\nowner_id = \"owner@internalhost.net\"\n"
+        );
+        let config = Config::parse_str(&text).unwrap();
+        assert_eq!(
+            config.channels.enabled_names(),
+            vec![
+                "whatsapp_cloud",
+                "sms",
+                "google_chat",
+                "line",
+                "teams",
+                "ntfy",
+                "irc",
+                "email"
+            ]
+        );
+
+        let wa = config.channels.whatsapp_cloud.as_ref().unwrap();
+        assert_eq!(wa.phone_number_id, "12345");
+        assert_eq!(wa.token_file, PathBuf::from("/etc/wa-token"));
+        assert_eq!(wa.secret_file, PathBuf::from("/etc/wa-secret"));
+        assert_eq!(wa.bind, "127.0.0.1:8080");
+        assert_eq!(wa.path, "/webhooks/whatsapp");
+        assert!(wa.ca_file.is_none());
+
+        let sms = config.channels.sms.as_ref().unwrap();
+        assert_eq!(sms.account_sid, "AC1");
+        assert_eq!(sms.auth_token_file, PathBuf::from("/etc/sms-token"));
+        assert_eq!(sms.from, "+15550000000");
+        assert!(sms.ca_file.is_none());
+
+        let gc = config.channels.google_chat.as_ref().unwrap();
+        assert_eq!(gc.token_file, PathBuf::from("/etc/gc-token"));
+        assert_eq!(gc.owner_id, "users/1");
+        assert_eq!(gc.chat_id, "spaces/AAA");
+        assert!(gc.ca_file.is_none());
+
+        let line = config.channels.line.as_ref().unwrap();
+        assert_eq!(
+            line.channel_access_token_file,
+            PathBuf::from("/etc/line-token")
+        );
+        assert_eq!(
+            line.channel_secret_file,
+            PathBuf::from("/etc/line-channel-secret")
+        );
+        assert_eq!(line.secret_file, PathBuf::from("/etc/line-secret"));
+        assert!(line.ca_file.is_none());
+
+        let teams = config.channels.teams.as_ref().unwrap();
+        assert_eq!(teams.tenant_id, "tenant");
+        assert_eq!(teams.client_id, "client");
+        assert_eq!(
+            teams.client_secret_file,
+            PathBuf::from("/etc/teams-client-secret")
+        );
+        assert_eq!(teams.secret_file, PathBuf::from("/etc/teams-hook-secret"));
+        assert!(teams.ca_file.is_none());
+
+        let ntfy = config.channels.ntfy.as_ref().unwrap();
+        assert_eq!(ntfy.base_url, "https://ntfy.sh");
+        assert_eq!(ntfy.topic, "pico-alerts");
+        assert_eq!(ntfy.owner_id, "ntfy");
+        assert_eq!(ntfy.interval_secs, 10);
+        assert!(ntfy.token_file.is_none());
+        assert!(ntfy.ca_file.is_none());
+
+        let irc = config.channels.irc.as_ref().unwrap();
+        assert_eq!(irc.host, "irc.internalhost.net");
+        assert_eq!(irc.port, 6667);
+        assert_eq!(irc.nick, "pico");
+        assert_eq!(irc.channels, vec!["#pico".to_string()]);
+        assert_eq!(irc.effective_chat_id(), Some("#pico"));
+        assert!(irc.password_file.is_none());
+
+        let email = config.channels.email.as_ref().unwrap();
+        assert_eq!(email.imap_host, "imap.internalhost.net");
+        assert_eq!(email.imap_port, 993);
+        assert_eq!(email.smtp_host, "smtp.internalhost.net");
+        assert_eq!(email.smtp_port, 587);
+        assert_eq!(email.mailbox, "INBOX");
+        assert_eq!(email.interval_secs, 30);
+        assert_eq!(email.effective_chat_id(), "bot@internalhost.net");
+    }
+
+    #[test]
+    fn v5_channel_unknown_fields_are_rejected() {
+        let bad = format!("{VALID_EXAMPLE}\n[channels.ntfy]\ntopic = \"alerts\"\nextra = 1\n");
+        let err = Config::parse_str(&bad).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_irc = format!(
+            "{VALID_EXAMPLE}\n[channels.irc]\nhost = \"irc.internalhost.net\"\nnick = \"pico\"\nowner_id = \"alice\"\n"
+        );
+        let err = Config::parse_str(&bad_irc).unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `channels`"),
+            "{err}"
+        );
     }
 }

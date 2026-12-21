@@ -6,18 +6,31 @@ use std::time::Duration;
 use pico_agent::turn::{ModelClient, ModelError, ModelFuture};
 use pico_agent::{Completion, StreamEvent, Usage};
 use pico_gateway::chat::{ChatApi, ChatBatch, ChatMessage, ChatState};
+use pico_gateway::webhook_channel::ChatSender;
 use pico_gateway::BoxFuture;
 use pico_store::{CancelFlag, SearchQuery, Store, StoreConfig};
 use pico_tools::{SearchHit, SearchSource};
 use pico_wire::anthropic::AnthropicClient;
+use pico_wire::channel::ChannelMessage;
 use pico_wire::discord::DiscordClient;
+use pico_wire::email::EmailClient;
 use pico_wire::gemini::GeminiClient;
+use pico_wire::google_chat::GoogleChatClient;
+use pico_wire::irc::{IrcClient, IrcError};
+use pico_wire::line::LineClient;
 use pico_wire::matrix::MatrixClient;
 use pico_wire::mattermost::MattermostClient;
+use pico_wire::ntfy::NtfyClient;
 use pico_wire::openai::{ChatRequest, OpenAiClient, ProviderEvent};
 use pico_wire::slack::SlackClient;
+use pico_wire::sms::TwilioClient;
+use pico_wire::teams::TeamsClient;
+use pico_wire::webhook::{WebhookHandler, WebhookRequest};
+use pico_wire::whatsapp_cloud::WhatsAppCloudClient;
 use pico_wire::{HttpClient, HttpError, HttpLimits};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
 use crate::config::{normalize_provider_kind, ChannelConfig, ProviderConfig};
 
@@ -352,6 +365,363 @@ pub fn build_chat_api(
     }
 }
 
+/// Convert a provider-neutral wire message into a gateway chat message.
+pub fn channel_to_chat_message(message: ChannelMessage) -> ChatMessage {
+    ChatMessage {
+        id: message.id,
+        sender_id: message.sender_id,
+        chat_id: message.chat_id,
+        text: message.text,
+        edited: message.edited,
+    }
+}
+
+/// Bounded inbound queue capacity for webhook-driven channels.
+pub const WEBHOOK_MESSAGE_QUEUE: usize = 32;
+
+pub struct WhatsAppCloudSender {
+    client: WhatsAppCloudClient,
+}
+
+impl WhatsAppCloudSender {
+    pub fn new(client: WhatsAppCloudClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChatSender for WhatsAppCloudSender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .send(&chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub struct SmsSender {
+    client: TwilioClient,
+    from: String,
+}
+
+impl SmsSender {
+    pub fn new(client: TwilioClient, from: String) -> Self {
+        Self { client, from }
+    }
+}
+
+impl ChatSender for SmsSender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .send(&self.from, &chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub struct GoogleChatSender {
+    client: GoogleChatClient,
+}
+
+impl GoogleChatSender {
+    pub fn new(client: GoogleChatClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChatSender for GoogleChatSender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .send(&chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub struct LineSender {
+    client: LineClient,
+}
+
+impl LineSender {
+    pub fn new(client: LineClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChatSender for LineSender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .push(&chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub struct TeamsSender {
+    client: TeamsClient,
+}
+
+impl TeamsSender {
+    pub fn new(client: TeamsClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChatSender for TeamsSender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .send(&chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+pub struct NtfySender {
+    client: NtfyClient,
+}
+
+impl NtfySender {
+    pub fn new(client: NtfyClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChatSender for NtfySender {
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.client
+                .send(&chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// `ChatApi` adapter for ntfy polling (`fetch` + `send`).
+pub struct NtfyChatApi {
+    client: NtfyClient,
+    topic: String,
+}
+
+impl NtfyChatApi {
+    pub fn new(client: NtfyClient, topic: String) -> Self {
+        Self { client, topic }
+    }
+}
+
+impl ChatApi for NtfyChatApi {
+    fn fetch(&self, cursor: Option<String>) -> BoxFuture<'_, Result<ChatBatch, String>> {
+        Box::pin(async move {
+            let messages = self
+                .client
+                .fetch(&self.topic, cursor.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            let next_cursor = messages.last().map(|message| message.id.clone());
+            let messages = messages.into_iter().map(channel_to_chat_message).collect();
+            Ok(ChatBatch {
+                messages,
+                next_cursor,
+            })
+        })
+    }
+
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let target = if chat_id.trim().is_empty() {
+                self.topic.as_str()
+            } else {
+                chat_id.as_str()
+            };
+            self.client
+                .send(target, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// `ChatApi` adapter for IRC polling (`read_batch` + `PRIVMSG`).
+pub struct IrcChatApi {
+    client: tokio::sync::Mutex<IrcClient>,
+    chat_id: String,
+}
+
+impl IrcChatApi {
+    pub fn new(client: IrcClient, chat_id: String) -> Self {
+        Self {
+            client: tokio::sync::Mutex::new(client),
+            chat_id,
+        }
+    }
+}
+
+impl ChatApi for IrcChatApi {
+    fn fetch(&self, _cursor: Option<String>) -> BoxFuture<'_, Result<ChatBatch, String>> {
+        Box::pin(async move {
+            let mut client = self.client.lock().await;
+            match client.read_batch().await {
+                Ok(messages) => Ok(ChatBatch {
+                    messages: messages.into_iter().map(channel_to_chat_message).collect(),
+                    next_cursor: None,
+                }),
+                // An idle read timeout is an empty poll, not a channel failure.
+                Err(IrcError::Timeout) => Ok(ChatBatch::default()),
+                Err(err) => Err(err.to_string()),
+            }
+        })
+    }
+
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let target = if chat_id.trim().is_empty() {
+                self.chat_id.as_str()
+            } else {
+                chat_id.as_str()
+            };
+            let client = self.client.lock().await;
+            client.send(target, &text).await.map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// `ChatApi` adapter for IMAP/SMTP email polling.
+pub struct EmailChatApi {
+    client: EmailClient,
+    chat_id: String,
+}
+
+impl EmailChatApi {
+    pub fn new(client: EmailClient, chat_id: String) -> Self {
+        Self { client, chat_id }
+    }
+}
+
+impl ChatApi for EmailChatApi {
+    fn fetch(&self, _cursor: Option<String>) -> BoxFuture<'_, Result<ChatBatch, String>> {
+        Box::pin(async move {
+            let messages = self
+                .client
+                .fetch_unseen()
+                .await
+                .map_err(|e| e.to_string())?;
+            let messages = messages
+                .into_iter()
+                .map(|message| {
+                    let sender_id = pico_wire::email::extract_email_address(&message.sender_id)
+                        .unwrap_or_else(|| message.sender_id.trim().to_string());
+                    ChatMessage {
+                        id: message.id,
+                        sender_id,
+                        chat_id: self.chat_id.clone(),
+                        text: message.text,
+                        edited: message.edited,
+                    }
+                })
+                .collect();
+            Ok(ChatBatch {
+                messages,
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let target = if chat_id.trim().is_empty() {
+                self.chat_id.as_str()
+            } else {
+                chat_id.as_str()
+            };
+            self.client
+                .send(target, "PicoHermes reply", &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// Inbound webhook body parser shape for each webhook-driven channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookChannelKind {
+    WhatsAppCloud,
+    Sms,
+    GoogleChat,
+    Line,
+    Teams,
+}
+
+/// `WebhookHandler` that parses a channel webhook body and forwards the
+/// resulting messages to the channel's processing task over a bounded queue.
+pub struct ChannelWebhookHandler {
+    kind: WebhookChannelKind,
+    tx: mpsc::Sender<Vec<ChatMessage>>,
+}
+
+impl ChannelWebhookHandler {
+    pub fn new(kind: WebhookChannelKind, tx: mpsc::Sender<Vec<ChatMessage>>) -> Self {
+        Self { kind, tx }
+    }
+
+    fn parse_messages(&self, body: &[u8]) -> Result<Vec<ChannelMessage>, String> {
+        let parse_json = |parser: fn(&[u8]) -> Vec<ChannelMessage>| {
+            if serde_json::from_slice::<serde_json::Value>(body).is_err() {
+                return Err("invalid JSON body".to_string());
+            }
+            Ok(parser(body))
+        };
+        match self.kind {
+            WebhookChannelKind::WhatsAppCloud => {
+                parse_json(pico_wire::whatsapp_cloud::parse_webhook)
+            }
+            WebhookChannelKind::GoogleChat => parse_json(pico_wire::google_chat::parse_event),
+            WebhookChannelKind::Line => parse_json(pico_wire::line::parse_events),
+            WebhookChannelKind::Teams => parse_json(pico_wire::teams::parse_activity),
+            WebhookChannelKind::Sms => {
+                let Ok(text) = std::str::from_utf8(body) else {
+                    return Err("invalid form body".to_string());
+                };
+                let trimmed = text.trim();
+                if !trimmed.is_empty() && !trimmed.contains('=') {
+                    return Err("invalid form body".to_string());
+                }
+                Ok(pico_wire::sms::parse_twilio(body))
+            }
+        }
+    }
+}
+
+impl WebhookHandler for ChannelWebhookHandler {
+    fn handle(&self, req: &WebhookRequest) -> Result<u16, String> {
+        if !req.method.eq_ignore_ascii_case("POST") {
+            return Ok(405);
+        }
+        let messages = match self.parse_messages(&req.body) {
+            Ok(messages) => messages,
+            Err(_) => return Ok(400),
+        };
+        let messages: Vec<ChatMessage> =
+            messages.into_iter().map(channel_to_chat_message).collect();
+        if messages.is_empty() {
+            return Ok(200);
+        }
+        match self.tx.try_send(messages) {
+            Ok(()) => Ok(200),
+            Err(TrySendError::Full(_)) => Ok(503),
+            Err(TrySendError::Closed(_)) => Ok(503),
+        }
+    }
+}
+
 /// Maximum number of message ids retained in a channel dedupe state file.
 pub const MAX_CHAT_SEEN: usize = 4096;
 
@@ -511,6 +881,157 @@ mod tests {
         assert!(reopened.has_seen("m2").await.unwrap());
         assert!(!reopened.has_seen("m3").await.unwrap());
         assert_eq!(reopened.cursor().await.unwrap().as_deref(), Some("m2"));
+    }
+
+    const WHATSAPP_SAMPLE: &str = r#"{
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "id": "WABA1",
+            "changes": [{
+                "field": "messages",
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "messages": [{
+                        "id": "wamid.1",
+                        "from": "15551230001",
+                        "timestamp": "1",
+                        "type": "text",
+                        "text": {"body": "hello owner"}
+                    }]
+                }
+            }]
+        }]
+    }"#;
+
+    fn post(path: &str, body: &[u8]) -> WebhookRequest {
+        WebhookRequest {
+            method: "POST".to_string(),
+            path: path.to_string(),
+            headers: Vec::new(),
+            body: body.to_vec(),
+        }
+    }
+
+    #[test]
+    fn webhook_handler_maps_whatsapp_payload_and_status_codes() {
+        let (tx, mut rx) = mpsc::channel::<Vec<ChatMessage>>(1);
+        let handler = ChannelWebhookHandler::new(WebhookChannelKind::WhatsAppCloud, tx);
+
+        let mut get = post("/webhook", WHATSAPP_SAMPLE.as_bytes());
+        get.method = "GET".to_string();
+        assert_eq!(handler.handle(&get).unwrap(), 405);
+
+        assert_eq!(handler.handle(&post("/webhook", b"not json")).unwrap(), 400);
+        assert_eq!(handler.handle(&post("/webhook", b"")).unwrap(), 400);
+
+        // Valid JSON with no messages is unsupported content: 200 and nothing queued.
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", br#"{"entry": []}"#))
+                .unwrap(),
+            200
+        );
+        assert!(rx.try_recv().is_err());
+
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", WHATSAPP_SAMPLE.as_bytes()))
+                .unwrap(),
+            200
+        );
+        let batch = rx.try_recv().expect("message forwarded");
+        assert_eq!(
+            batch,
+            vec![ChatMessage {
+                id: "wamid.1".to_string(),
+                sender_id: "15551230001".to_string(),
+                chat_id: "15551230001".to_string(),
+                text: "hello owner".to_string(),
+                edited: false,
+            }]
+        );
+
+        // Queue cap is one: the next message is accepted, the one after gets 503.
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", WHATSAPP_SAMPLE.as_bytes()))
+                .unwrap(),
+            200
+        );
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", WHATSAPP_SAMPLE.as_bytes()))
+                .unwrap(),
+            503
+        );
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", WHATSAPP_SAMPLE.as_bytes()))
+                .unwrap(),
+            200
+        );
+    }
+
+    #[test]
+    fn webhook_handler_maps_sms_form_body() {
+        let (tx, mut rx) = mpsc::channel::<Vec<ChatMessage>>(4);
+        let handler = ChannelWebhookHandler::new(WebhookChannelKind::Sms, tx);
+        let body = b"MessageSid=SM1&From=%2B15551230001&To=%2B15550000000&Body=hi+there";
+        assert_eq!(handler.handle(&post("/webhook", body)).unwrap(), 200);
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(
+            batch,
+            vec![ChatMessage {
+                id: "SM1".to_string(),
+                sender_id: "+15551230001".to_string(),
+                chat_id: "+15551230001".to_string(),
+                text: "hi there".to_string(),
+                edited: false,
+            }]
+        );
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", b"garbage-without-form"))
+                .unwrap(),
+            400
+        );
+        assert_eq!(
+            handler
+                .handle(&post("/webhook", b"From=%2B1&To=%2B2&Body=missing"))
+                .unwrap(),
+            200
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn webhook_handler_maps_google_chat_line_and_teams_bodies() {
+        let cases: [(WebhookChannelKind, &[u8], &str); 3] = [
+            (
+                WebhookChannelKind::GoogleChat,
+                br#"{"type":"MESSAGE","message":{"name":"spaces/AAA/messages/1","sender":{"name":"users/1"},"space":{"name":"spaces/AAA"},"text":"hello gc","createTime":"t1","lastUpdateTime":"t1"}}"#,
+                "hello gc",
+            ),
+            (
+                WebhookChannelKind::Line,
+                br#"{"events":[{"type":"message","source":{"type":"user","userId":"U1"},"message":{"id":"m1","type":"text","text":"hello line"}}]}"#,
+                "hello line",
+            ),
+            (
+                WebhookChannelKind::Teams,
+                br#"{"type":"message","id":"act-1","from":{"id":"user-1","role":"user"},"conversation":{"id":"conv-1"},"text":"<at>Pico</at> hello teams"}"#,
+                "hello teams",
+            ),
+        ];
+        for (kind, body, expected) in cases {
+            let (tx, mut rx) = mpsc::channel::<Vec<ChatMessage>>(2);
+            let handler = ChannelWebhookHandler::new(kind, tx);
+            assert_eq!(handler.handle(&post("/webhook", body)).unwrap(), 200);
+            let batch = rx.try_recv().unwrap();
+            assert_eq!(batch.len(), 1, "{kind:?}");
+            assert_eq!(batch[0].text, expected, "{kind:?}");
+        }
     }
 
     #[tokio::test]
