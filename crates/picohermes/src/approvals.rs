@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_tools::approval::Approval;
 use pico_tools::schema::{validate_raw_arguments, ToolName, ValidatedArgs};
+use pico_tools::terminal::TerminalTool;
 use pico_tools::workspace::Workspace;
 
 use crate::config::Config;
@@ -37,8 +38,12 @@ pub enum WriteGate {
 }
 
 struct PendingWrite {
-    name: String,
-    arguments: String,
+    action: PendingAction,
+}
+
+enum PendingAction {
+    Workspace { name: String, arguments: String },
+    Terminal { arguments: String },
 }
 
 struct ApprovalState {
@@ -78,8 +83,42 @@ impl ApprovalBroker {
     /// Register a pending approval for a validated mutating tool call and
     /// queue an owner notice containing the nonce.
     fn request(&self, tool: ToolName, args: &ValidatedArgs) -> Result<String, String> {
-        let now = now_unix();
         let description = describe_write(tool, args);
+        self.enqueue(
+            tool.as_str(),
+            &args.digest_hex(),
+            &description,
+            PendingAction::Workspace {
+                name: tool.as_str().to_string(),
+                arguments: args.canonical_json(),
+            },
+        )
+    }
+
+    /// Register a pending approval for an approval-gated terminal call. The
+    /// digest binds the canonical argument JSON; the raw command is shown in
+    /// the owner notice (bounded) but never stored in approval state.
+    fn request_terminal(&self, arguments_json: &str, command: &str) -> Result<String, String> {
+        let digest = pico_tools::schema::sha256_hex(arguments_json.as_bytes());
+        let description = format!("terminal command={}", truncate_utf8(command, 160));
+        self.enqueue(
+            "terminal",
+            &digest,
+            &description,
+            PendingAction::Terminal {
+                arguments: arguments_json.to_string(),
+            },
+        )
+    }
+
+    fn enqueue(
+        &self,
+        operation: &str,
+        args_digest: &str,
+        description: &str,
+        action: PendingAction,
+    ) -> Result<String, String> {
+        let now = now_unix();
         let (nonce, text) = {
             let mut state = self
                 .state
@@ -90,8 +129,8 @@ impl ApprovalBroker {
                 state.writes.remove(&expired_nonce);
             }
             let approval = Approval {
-                operation: tool.as_str().to_string(),
-                args_digest: args.digest_hex(),
+                operation: operation.to_string(),
+                args_digest: args_digest.to_string(),
                 owner: self.owner.clone(),
                 expires_at_unix: now.saturating_add(APPROVAL_TTL_SECS),
                 nonce: "01234567".to_string(),
@@ -100,13 +139,7 @@ impl ApprovalBroker {
                 .pending
                 .request(approval)
                 .map_err(|e| format!("approval request failed: {e}"))?;
-            state.writes.insert(
-                nonce.clone(),
-                PendingWrite {
-                    name: tool.as_str().to_string(),
-                    arguments: args.canonical_json(),
-                },
-            );
+            state.writes.insert(nonce.clone(), PendingWrite { action });
             let text = format!(
                 "approval required: {description}\nreply /approve {nonce} to execute or /deny {nonce} to reject (expires in {APPROVAL_TTL_SECS}s)"
             );
@@ -118,8 +151,8 @@ impl ApprovalBroker {
         Ok(nonce)
     }
 
-    /// Approve a pending nonce and execute its stored write. Returns the
-    /// confirmation text for the owner.
+    /// Approve a pending nonce and execute its stored write or terminal
+    /// command. Returns the confirmation text for the owner.
     pub fn approve(&self, owner: &str, nonce: &str, now: u64) -> Result<String, String> {
         let (write, approval) = {
             let mut state = self
@@ -136,18 +169,34 @@ impl ApprovalBroker {
                 .ok_or_else(|| "approval request details are unavailable".to_string())?;
             (write, approval)
         };
-        let mut workspace = crate::run::build_tool_workspace(&self.config, &self.paths)
-            .map_err(|e| format!("workspace unavailable: {}", e.message))?;
-        workspace.queue_approval(approval);
-        let outcome = workspace.execute(&write.name, &write.arguments);
+        let (operation, outcome) = match write.action {
+            PendingAction::Workspace { name, arguments } => {
+                let mut workspace = crate::run::build_tool_workspace(&self.config, &self.paths)
+                    .map_err(|e| format!("workspace unavailable: {}", e.message))?;
+                workspace.queue_approval(approval);
+                (name.clone(), workspace.execute(&name, &arguments))
+            }
+            PendingAction::Terminal { arguments } => {
+                if approval.operation != "terminal" {
+                    return Err("approval is for a different operation".to_string());
+                }
+                let tool_config =
+                    crate::agent_tools::terminal_tool_config(&self.config.tools.terminal);
+                let mut terminal = pico_tools::terminal::TerminalTool::new(
+                    self.config.workspace.clone(),
+                    tool_config,
+                );
+                let outcome = terminal.execute("terminal", &arguments);
+                ("terminal".to_string(), outcome)
+            }
+        };
         let rendered = match outcome {
             ToolOutcome::Ok(output) => format!("executed: {}", bound_text(&output, 512)),
             ToolOutcome::Err(message) => format!("failed: {}", bound_text(&message, 512)),
             ToolOutcome::Denied(reason) => format!("denied: {}", bound_text(&reason, 512)),
         };
         Ok(format!(
-            "approval {nonce} approved for {}; {rendered}",
-            write.name
+            "approval {nonce} approved for {operation}; {rendered}"
         ))
     }
 
@@ -238,6 +287,98 @@ impl GatedWorkspace {
             inner,
             gate,
             owner: owner.into(),
+        }
+    }
+}
+
+/// Validate terminal arguments before queuing an approval and produce the
+/// canonical JSON bound by the approval digest.
+fn validate_terminal_arguments(arguments_json: &str) -> Result<(String, String), String> {
+    if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
+        return Err(format!(
+            "serialized arguments are {} bytes, limit is {}",
+            arguments_json.len(),
+            pico_tools::schema::MAX_ARGS_BYTES
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid terminal arguments: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "terminal arguments must be a JSON object".to_string())?;
+    for key in object.keys() {
+        if key != "command" && key != "cwd" {
+            return Err(format!("unknown field `{key}` for tool `terminal`"));
+        }
+    }
+    let command = object
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "invalid terminal arguments: missing `command`".to_string())?;
+    if command.trim().is_empty() {
+        return Err("terminal command is empty".to_string());
+    }
+    let cwd = match object.get("cwd") {
+        None => None,
+        Some(serde_json::Value::String(cwd)) => Some(cwd.as_str()),
+        Some(_) => return Err("invalid terminal arguments: `cwd` must be a string".to_string()),
+    };
+    let mut canonical = serde_json::Map::new();
+    canonical.insert(
+        "command".to_string(),
+        serde_json::Value::String(command.to_string()),
+    );
+    if let Some(cwd) = cwd {
+        canonical.insert(
+            "cwd".to_string(),
+            serde_json::Value::String(cwd.to_string()),
+        );
+    }
+    let canonical_json = serde_json::Value::Object(canonical).to_string();
+    Ok((canonical_json, command.to_string()))
+}
+
+/// Wrapper that puts the sandboxed terminal tool behind the same approval gate
+/// as mutating workspace tools: pending under `Broker`, denied without an
+/// explicit approval, and executed only when `AutoApprove` is selected.
+pub struct GatedTerminal {
+    inner: TerminalTool,
+    gate: WriteGate,
+}
+
+impl GatedTerminal {
+    pub fn new(inner: TerminalTool, gate: WriteGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl ToolExecutor for GatedTerminal {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if name != "terminal" {
+            return self.inner.execute(name, arguments_json);
+        }
+        match &self.gate {
+            WriteGate::Denied => ToolOutcome::Denied(
+                "terminal is a privileged tool and requires owner approval; rerun `picohermes run` with --approve-writes to allow approved commands"
+                    .to_string(),
+            ),
+            WriteGate::AutoApprove => self.inner.execute(name, arguments_json),
+            WriteGate::Broker(broker) => {
+                let (canonical, command) = match validate_terminal_arguments(arguments_json) {
+                    Ok(parsed) => parsed,
+                    Err(err) => return ToolOutcome::Err(err),
+                };
+                match broker.request_terminal(&canonical, &command) {
+                    Ok(nonce) => ToolOutcome::Denied(format!(
+                        "owner approval required for terminal: nonce={nonce}; the owner has been notified and the command will not execute until /approve {nonce} is received"
+                    )),
+                    Err(err) => ToolOutcome::Denied(format!("approval request failed: {err}")),
+                }
+            }
         }
     }
 }
@@ -448,5 +589,103 @@ storage_mib = 4
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, 77);
         assert!(notices[0].1.contains("/approve "));
+    }
+
+    fn terminal_setup() -> (TempDir, Config, RuntimePaths) {
+        let (tmp, mut config, paths) = test_setup();
+        config.tools.terminal.enabled = true;
+        config.tools.terminal.allow_commands = vec!["touch".to_string()];
+        (tmp, config, paths)
+    }
+
+    fn terminal_tool(config: &Config) -> TerminalTool {
+        TerminalTool::new(
+            config.workspace.clone(),
+            crate::agent_tools::terminal_tool_config(&config.tools.terminal),
+        )
+    }
+
+    fn denied_nonce(outcome: ToolOutcome) -> String {
+        match outcome {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("/approve "), "{reason}");
+                let nonce = reason
+                    .split("nonce=")
+                    .nth(1)
+                    .expect("denied reason carries nonce")
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_string();
+                assert!(!nonce.is_empty());
+                nonce
+            }
+            other => panic!("expected Denied, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gated_terminal_broker_requires_nonce_then_approve_executes() {
+        let (tmp, config, paths) = terminal_setup();
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut gated =
+            GatedTerminal::new(terminal_tool(&config), WriteGate::Broker(broker.clone()));
+        let args = serde_json::json!({"command": "touch approved.txt"}).to_string();
+
+        let nonce = denied_nonce(gated.execute("terminal", &args));
+        assert!(!tmp.path().join("work/approved.txt").exists());
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, 77);
+        assert!(notices[0].1.contains(&nonce), "{}", notices[0].1);
+        assert!(notices[0].1.contains("touch approved.txt"));
+
+        let confirmation = broker.approve("42", &nonce, now_unix()).unwrap();
+        assert!(confirmation.contains(&nonce));
+        assert!(confirmation.contains("executed"), "{confirmation}");
+        assert!(tmp.path().join("work/approved.txt").exists());
+
+        // Approval is single-use.
+        assert!(broker.approve("42", &nonce, now_unix()).is_err());
+    }
+
+    #[test]
+    fn gated_terminal_broker_deny_refuses_without_executing() {
+        let (tmp, config, paths) = terminal_setup();
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut gated =
+            GatedTerminal::new(terminal_tool(&config), WriteGate::Broker(broker.clone()));
+        let args = serde_json::json!({"command": "touch denied.txt"}).to_string();
+
+        let nonce = denied_nonce(gated.execute("terminal", &args));
+        let _ = broker.drain_notices();
+        let reply = broker.deny("42", &nonce, now_unix()).unwrap();
+        assert!(reply.contains(&nonce));
+        assert!(!tmp.path().join("work/denied.txt").exists());
+        assert!(broker.approve("42", &nonce, now_unix()).is_err());
+    }
+
+    #[test]
+    fn gated_terminal_denied_and_auto_approve_gates() {
+        let (tmp, config, _paths) = terminal_setup();
+
+        let mut denied = GatedTerminal::new(terminal_tool(&config), WriteGate::Denied);
+        let outcome = denied.execute(
+            "terminal",
+            &serde_json::json!({"command": "touch gate-denied.txt"}).to_string(),
+        );
+        match outcome {
+            ToolOutcome::Denied(reason) => assert!(reason.contains("owner approval"), "{reason}"),
+            other => panic!("expected Denied, got {other:?}"),
+        }
+        assert!(!tmp.path().join("work/gate-denied.txt").exists());
+
+        let mut auto = GatedTerminal::new(terminal_tool(&config), WriteGate::AutoApprove);
+        let outcome = auto.execute(
+            "terminal",
+            &serde_json::json!({"command": "touch gate-auto.txt"}).to_string(),
+        );
+        assert!(matches!(outcome, ToolOutcome::Ok(_)), "{outcome:?}");
+        assert!(tmp.path().join("work/gate-auto.txt").exists());
     }
 }

@@ -769,6 +769,53 @@ storage_mib = 4
     }
 
     #[test]
+    fn agent_tool_specs_include_web_and_terminal_only_when_enabled() {
+        let tmp = TempDir::new().unwrap();
+        let mut config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        let tool_names = |config: &Config| -> Vec<String> {
+            let tools = build_agent_tools(config, &paths, WriteGate::Denied).unwrap();
+            pico_agent::ToolExecutor::specs(&tools)
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect()
+        };
+
+        let disabled = tool_names(&config);
+        for absent in ["web_fetch", "web_search", "terminal"] {
+            assert!(
+                !disabled.iter().any(|n| n == absent),
+                "tool {absent} should be absent when disabled: {disabled:?}"
+            );
+        }
+
+        config.tools.web.enabled = true;
+        config.tools.terminal.enabled = true;
+        config.tools.terminal.allow_commands = vec!["touch".to_string()];
+        let enabled = tool_names(&config);
+        for expected in ["web_fetch", "web_search", "terminal"] {
+            assert!(
+                enabled.iter().any(|n| n == expected),
+                "missing tool {expected} in {enabled:?}"
+            );
+        }
+
+        // Disabled tools still refuse execution if called directly.
+        let mut tools =
+            build_agent_tools(&summary_config(tmp.path(), 4096), &paths, WriteGate::Denied)
+                .unwrap();
+        let outcome = pico_agent::ToolExecutor::execute(
+            &mut tools,
+            "terminal",
+            &serde_json::json!({"command": "touch nope.txt"}).to_string(),
+        );
+        assert!(
+            matches!(outcome, pico_agent::ToolOutcome::Denied(_)),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn summary_is_persisted_then_reused_for_same_dropped_window() {
         let tmp = TempDir::new().unwrap();
         let config = summary_config(tmp.path(), 4096);

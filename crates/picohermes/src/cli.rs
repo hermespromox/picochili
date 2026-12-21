@@ -36,7 +36,7 @@ pub enum Command {
         /// Persist this turn under an existing or new session id.
         #[arg(long)]
         session: Option<String>,
-        /// Auto-approve write_file/patch_file within the workspace (one-shot CLI).
+        /// Auto-approve write_file/patch_file and terminal tool calls (one-shot CLI).
         #[arg(long)]
         approve_writes: bool,
         #[arg(long)]
@@ -549,6 +549,22 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         .unwrap_or_else(|_| config.provider.base_url.clone());
     let preset = config.provider.preset.as_deref().unwrap_or("none");
     let channels = enabled_channel_names(config);
+    let web_tools_line = if config.tools.web.enabled {
+        format!(
+            "tools.web: enabled search={}",
+            config.tools.web.search.as_str()
+        )
+    } else {
+        "tools.web: disabled".to_string()
+    };
+    let terminal_tools_line = if config.tools.terminal.enabled {
+        format!(
+            "tools.terminal: enabled commands={}",
+            config.tools.terminal.allow_commands.len()
+        )
+    } else {
+        "tools.terminal: disabled".to_string()
+    };
     if json_output {
         let value = json!({
             "ok": true,
@@ -566,6 +582,16 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "telegram_configured": true,
             "channels": channels,
             "hosts": host_aliases,
+            "tools": {
+                "web": {
+                    "enabled": config.tools.web.enabled,
+                    "search": config.tools.web.search.as_str(),
+                },
+                "terminal": {
+                    "enabled": config.tools.terminal.enabled,
+                    "commands": config.tools.terminal.allow_commands.len(),
+                },
+            },
         });
         return vec![value.to_string()];
     }
@@ -589,6 +615,8 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             config.hosts.len(),
             host_aliases.join(", ")
         ),
+        web_tools_line,
+        terminal_tools_line,
     ];
     for marker in crate_markers() {
         lines.push(format!("crate: {marker}"));
@@ -880,6 +908,68 @@ storage_mib = 64
             .unwrap()
             .iter()
             .any(|c| c == "slack"));
+    }
+
+    #[test]
+    fn doctor_reports_tools_status_without_secrets() {
+        let example = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+[tools.web]
+enabled = true
+search = "brave"
+brave_api_key_file = "/nonexistent/picohermes/secrets/brave-api-key"
+[tools.terminal]
+enabled = true
+allow_commands = ["touch", "printf"]
+"#;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("tools.web: enabled search=brave"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("tools.terminal: enabled commands=2"),
+            "{joined}"
+        );
+        assert!(!joined.contains("brave-api-key"), "{joined}");
+        assert!(!joined.contains("secrets/brave"), "{joined}");
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["tools"]["web"]["enabled"], true);
+        assert_eq!(value["tools"]["web"]["search"], "brave");
+        assert_eq!(value["tools"]["terminal"]["enabled"], true);
+        assert_eq!(value["tools"]["terminal"]["commands"], 2);
+        assert!(!json_lines[0].contains("brave-api-key"));
+
+        // Default configuration reports both tool sections as disabled.
+        let base = example.split("[tools.web]").next().unwrap();
+        let disabled = Config::parse_str(base).unwrap();
+        let lines = doctor_report(&disabled, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("tools.web: disabled"), "{joined}");
+        assert!(joined.contains("tools.terminal: disabled"), "{joined}");
     }
 
     #[test]
