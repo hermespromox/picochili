@@ -5,6 +5,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::attach::gemini_parts;
 use crate::client::{error_for_status, HttpClient};
 use crate::error::HttpError;
 use crate::openai::{ChatRequest, ProviderEvent};
@@ -102,11 +103,32 @@ impl GeminiClient {
 
 /// Translate a common [`ChatRequest`] into a Gemini `generateContent` body.
 pub(crate) fn build_body(req: &ChatRequest) -> Result<Value, HttpError> {
+    let user_override = req
+        .user_content
+        .as_ref()
+        .map(|content| Value::Array(gemini_parts(content)));
+    let messages_owned: Option<Vec<Value>> = match &user_override {
+        Some(serialized) => {
+            let mut messages = req.messages.clone();
+            if !messages
+                .iter()
+                .any(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                messages.push(json!({"role": "user", "content": serialized}));
+            }
+            Some(messages)
+        }
+        None => None,
+    };
+    let source_messages = messages_owned.as_deref().unwrap_or(&req.messages);
+    let last_user = source_messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
     let mut contents: Vec<Value> = Vec::new();
     let mut system_parts: Vec<Value> = Vec::new();
     let mut tool_names: Vec<(String, String)> = Vec::new();
 
-    for message in &req.messages {
+    for (index, message) in source_messages.iter().enumerate() {
         let object = message
             .as_object()
             .ok_or_else(|| HttpError::Protocol("message is not an object".to_owned()))?;
@@ -122,7 +144,10 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Value, HttpError> {
                 }
             }
             "user" => {
-                let parts = translate_parts(object.get("content"))?;
+                let parts = match &user_override {
+                    Some(serialized) if Some(index) == last_user => serialized.clone(),
+                    _ => translate_parts(object.get("content"))?,
+                };
                 contents.push(json!({"role": "user", "parts": parts}));
             }
             "assistant" => {
@@ -538,6 +563,7 @@ async fn read_snippet(stream: &mut HttpStream, max: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attach::{ContentPart, UserContent};
 
     fn req(messages: Vec<Value>, tools: Vec<Value>, max_tokens: Option<u32>) -> ChatRequest {
         ChatRequest {
@@ -545,6 +571,7 @@ mod tests {
             messages,
             tools,
             max_tokens,
+            user_content: None,
         }
     }
 
@@ -773,5 +800,57 @@ mod tests {
         );
         let err = drive(&[sse.as_bytes()], 16).unwrap_err();
         assert!(matches!(err, HttpError::Protocol(_)), "{err:?}");
+    }
+
+    fn image_attachment() -> crate::attach::Attachment {
+        crate::attach::Attachment {
+            id: "abc".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            data_base64: "/9j/4AAQ".to_owned(),
+            name: None,
+            size_bytes: 6,
+        }
+    }
+
+    #[test]
+    fn user_content_text_override_matches_legacy_body() {
+        let base = req(vec![json!({"role": "user", "content": "hi"})], vec![], None);
+        let with_text = ChatRequest {
+            user_content: Some(UserContent::Text("hi".to_owned())),
+            ..base.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&build_body(&base).unwrap()).unwrap(),
+            serde_json::to_string(&build_body(&with_text).unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn user_content_parts_override_serializes_inline_data() {
+        let base = req(vec![json!({"role": "user", "content": "hi"})], vec![], None);
+        let request = ChatRequest {
+            user_content: Some(UserContent::Parts(vec![
+                ContentPart::Text {
+                    text: "look".to_owned(),
+                },
+                ContentPart::Image {
+                    attachment: image_attachment(),
+                },
+            ])),
+            ..base
+        };
+        let body = build_body(&request).unwrap();
+        assert_eq!(
+            body["contents"][0]["parts"],
+            json!([
+                {"text": "look"},
+                {
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": "/9j/4AAQ"
+                    }
+                }
+            ])
+        );
     }
 }

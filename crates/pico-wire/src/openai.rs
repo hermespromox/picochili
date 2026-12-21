@@ -4,6 +4,7 @@ mod parse;
 
 use serde_json::{Map, Value};
 
+use crate::attach::{openai_user_content, UserContent};
 use crate::client::{error_for_status, HttpClient};
 use crate::error::HttpError;
 use crate::sse::SseDecoder;
@@ -35,6 +36,9 @@ pub struct ChatRequest {
     pub messages: Vec<serde_json::Value>,
     pub tools: Vec<serde_json::Value>,
     pub max_tokens: Option<u32>,
+    /// Optional multimodal override for the last user message's content.
+    /// `None` (or `Some(UserContent::Text)`) keeps legacy serialization.
+    pub user_content: Option<UserContent>,
 }
 
 /// Streaming OpenAI-compatible client.
@@ -67,7 +71,10 @@ impl OpenAiClient {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = Map::new();
         body.insert("model".to_owned(), Value::String(req.model));
-        body.insert("messages".to_owned(), Value::Array(req.messages));
+        body.insert(
+            "messages".to_owned(),
+            Value::Array(apply_user_content(req.messages, req.user_content.as_ref())),
+        );
         body.insert("stream".to_owned(), Value::Bool(true));
         if !req.tools.is_empty() {
             body.insert("tools".to_owned(), Value::Array(req.tools));
@@ -129,6 +136,27 @@ impl OpenAiClient {
     }
 }
 
+/// Replace the last user message's content with the OpenAI serialization of
+/// `content`, or append a user message when none exists.
+fn apply_user_content(mut messages: Vec<Value>, content: Option<&UserContent>) -> Vec<Value> {
+    let Some(content) = content else {
+        return messages;
+    };
+    let serialized = openai_user_content(content);
+    let last_user = messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    match last_user {
+        Some(idx) => {
+            if let Some(object) = messages[idx].as_object_mut() {
+                object.insert("content".to_owned(), serialized);
+            }
+        }
+        None => messages.push(serde_json::json!({"role": "user", "content": serialized})),
+    }
+    messages
+}
+
 async fn read_snippet(stream: &mut HttpStream, max: usize) -> Vec<u8> {
     let mut out = Vec::new();
     while out.len() < max {
@@ -144,4 +172,67 @@ async fn read_snippet(stream: &mut HttpStream, max: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attach::{Attachment, ContentPart};
+    use serde_json::json;
+
+    #[test]
+    fn apply_user_content_none_and_text_keep_messages_identical() {
+        let messages = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "old"}),
+            json!({"role": "assistant", "content": "ok"}),
+            json!({"role": "user", "content": "hi"}),
+        ];
+        assert_eq!(apply_user_content(messages.clone(), None), messages);
+        assert_eq!(
+            apply_user_content(messages.clone(), Some(&UserContent::Text("hi".to_owned()))),
+            messages
+        );
+    }
+
+    #[test]
+    fn apply_user_content_serializes_image_parts() {
+        let messages = vec![json!({"role": "user", "content": "hi"})];
+        let content = UserContent::Parts(vec![
+            ContentPart::Text {
+                text: "look".to_owned(),
+            },
+            ContentPart::Image {
+                attachment: Attachment {
+                    id: "abc".to_owned(),
+                    media_type: "image/png".to_owned(),
+                    data_base64: "iVBORw0KGgo=".to_owned(),
+                    name: None,
+                    size_bytes: 8,
+                },
+            },
+        ]);
+        let out = apply_user_content(messages, Some(&content));
+        assert_eq!(
+            out,
+            vec![json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}
+                    }
+                ]
+            })]
+        );
+    }
+
+    #[test]
+    fn apply_user_content_appends_when_no_user_message() {
+        let messages = vec![json!({"role": "system", "content": "sys"})];
+        let out = apply_user_content(messages, Some(&UserContent::Text("hi".to_owned())));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1], json!({"role": "user", "content": "hi"}));
+    }
 }

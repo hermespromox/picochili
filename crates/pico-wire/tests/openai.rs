@@ -29,6 +29,7 @@ fn request() -> ChatRequest {
             "function": {"name": "read_file", "parameters": {"type": "object"}}
         })],
         max_tokens: Some(64),
+        user_content: None,
     }
 }
 
