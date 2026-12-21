@@ -21,6 +21,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
 use crate::http::{HttpError, HttpReader, ResponseHead};
@@ -246,6 +247,56 @@ impl TlsClient {
             .await
             .map_err(|_| TlsError::Timeout)?
     }
+}
+
+/// Connect a raw TCP stream with a bounded connect timeout.
+///
+/// This is a minimal helper for line-oriented protocols (IRC, IMAP, SMTP)
+/// that use the same verified TLS configuration as the HTTPS client.
+pub async fn connect_raw_tcp(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<TcpStream, TlsError> {
+    tokio::time::timeout(timeout, async {
+        let tcp = connect_tcp(host, port).await?;
+        tcp.set_nodelay(true)?;
+        Ok(tcp)
+    })
+    .await
+    .map_err(|_| TlsError::Timeout)?
+}
+
+/// Perform a verified TLS handshake over an established TCP stream.
+pub async fn handshake_raw_tls(
+    host: &str,
+    tcp: TcpStream,
+    config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> Result<TlsStream<TcpStream>, TlsError> {
+    let connector = TlsConnector::from(config);
+    let handshake = async {
+        let server_name = ServerName::try_from(host.to_owned())
+            .map_err(|_| TlsError::Config("invalid server name".to_owned()))?;
+        connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| TlsError::Handshake(e.to_string()))
+    };
+    tokio::time::timeout(timeout, handshake)
+        .await
+        .map_err(|_| TlsError::Timeout)?
+}
+
+/// Connect TCP and perform a verified TLS handshake.
+pub async fn connect_raw_tls(
+    host: &str,
+    port: u16,
+    config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> Result<TlsStream<TcpStream>, TlsError> {
+    let tcp = connect_raw_tcp(host, port, timeout).await?;
+    handshake_raw_tls(host, tcp, config, timeout).await
 }
 
 async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, TlsError> {
