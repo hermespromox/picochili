@@ -511,3 +511,86 @@ webhook server wiring per incoming channel (bind/path/secret_file), daemon tasks
 output, adapters. Out of scope and documented as such: WhatsApp (bridge), Signal,
 Simplex, BlueBubbles (macOS bridge), Buzz, Photon, Raft — they need external bridges
 or proprietary runtimes and cannot be strict pure-Rust on-device.
+
+---
+
+# Addendum v6 — M1 P0 slice: pure-Rust TLS default, web tools, sandboxed terminal (2026-12-21)
+
+Roadmap: `docs/ROADMAP.md`. Core stays ≤ 100 MB; new tools are opt-in Cargo features,
+approval/allowlist gated, output-bounded.
+
+## `pico-wire` — pure-Rust TLS default (owner: tls-rust)
+
+- Make the pure-Rust `rustcrypto` provider the **default** feature set of `pico-wire`
+  (e.g. default = ["rustcrypto"], ring kept as an optional feature), provided the
+  whole workspace builds and the existing TLS/e2e tests pass with it. No verification
+  is ever disabled. If any test fails because the pure provider lacks an algorithm
+  needed by the fixtures, report the exact failure and do NOT flip the default.
+- Keep `tls.rs` public API unchanged. Update `docs/decisions/0001-tls-provider.md`
+  with the measured outcome (tests, binary size, any latency note). Report the
+  dependency inventory (`cargo tree -p pico-wire`, note any C/asm left — there must be
+  none in the pure default).
+- Also remove the "ring" mention from the default build path in docs/STATUS.
+
+## `pico-tools` — web tools (owner: web-tools)
+
+New `crates/pico-tools/src/web.rs` (exported as `pub mod web;`), sync, no new deps:
+```rust
+pub struct WebConfig { pub search: SearchBackend, pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64 /*10*/, pub max_bytes: usize /*262144*/, pub max_text_bytes: usize /*16384*/, pub allow_private: bool /*false*/ }
+pub enum SearchBackend { None, Searxng { base_url: String }, Brave { api_key: String } }
+pub struct WebTools { /* … */ }
+impl WebTools { pub fn new(config: WebConfig) -> Self; }
+impl pico_agent::ToolExecutor for WebTools { /* specs + execute */ }
+```
+- `web_fetch` args `{"url": "..."}`: GET (https only, or http for loopback when
+  `allow_private`), bounded: reject non-http(s) scheme, refuse private/loopback/
+  link-local literal IPs unless `allow_private` (no DNS rebinding deep check — resolve
+  not required; document), follow at most 3 redirects same-scheme, cap response at
+  `max_bytes`, strip HTML to text (simple tag/script/style/entity stripper, no deps),
+  truncate to `max_text_bytes` with a truncation marker. Output JSON
+  `{"status":200,"url":"...","text":"...","truncated":bool}`.
+- `web_search` args `{"query": "..."}` (max 512 bytes): SearxNG GET
+  `{base}/search?q=...&format=json` parse `results[{title,url,content}]` top 8; Brave
+  GET `https://api.search.brave.com/res/v1/web/search?q=...&count=8` header
+  `X-Subscription-Token`, parse `web.results`. Backend `None` → ToolOutcome denial
+  "web search not configured". Output bounded text list.
+- Blocking HTTP: implement over `std::net::TcpStream` + `pico_wire::tls` raw connector
+  (pure Rust, bounded read/write timeouts, HTTP/1.1, Content-Length + chunked +
+  Connection: close, single request, no pool). Validate TLS hostname. Never log URLs
+  with credentials.
+- Tests: loopback std TcpListener HTTP server (plain, `allow_private=true`) for
+  fetch/chunked/redirect/oversize/truncation; HTML strip; private-IP refusal;
+  search parse with canned JSON; disabled backend denial.
+
+## `pico-tools` — sandboxed terminal tool (owner: terminal-tool)
+
+New `crates/pico-tools/src/terminal.rs` (exported `pub mod terminal;`), sync, no new deps:
+```rust
+pub struct TerminalConfig { pub enabled: bool /*false*/, pub allow_commands: Vec<String> /*empty = deny all*/,
+    pub timeout_secs: u64 /*30*/, pub max_output_bytes: usize /*16384*/, pub cwd_subdir: Option<String> }
+pub struct TerminalTool { /* root: PathBuf, config */ }
+impl TerminalTool { pub fn new(workspace_root: PathBuf, config: TerminalConfig) -> Self; }
+impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ }
+```
+- Spec name `terminal`, args `{"command": "...", "cwd": "optional/relative"}`.
+- Parsing: split argv without a shell (simple quote-aware tokenizer; no pipes, no
+  redirects, no env expansion). First token must be in `allow_commands` (exact name, or
+  basename match). If `enabled == false` or allowlist empty → denial outcome.
+- Execution: `std::process::Command::new(argv[0])` with args, `current_dir` resolved
+  inside workspace (reject `..`/absolute/symlink escape via `canonicalize` check),
+  `env_clear()` then set only `PATH=/usr/bin:/bin`, `HOME`=workspace, `LANG=C.UTF-8`,
+  `stdin(Stdio::null())`, piped stdout/stderr, `kill()` + wait on timeout (poll with
+  short sleeps; capture in reader threads bounded to `max_output_bytes + 1` so a
+  chatty child cannot exhaust memory; on timeout report `timed_out: true`).
+- Output JSON: `{"exit_code": Option<i32>, "stdout": "...", "stderr": "...",
+  "timed_out": bool, "truncated": bool}`; both streams truncated to
+  `max_output_bytes` total-ish with marker.
+- Tests: `echo hi` allowed → exit 0/stdout; command not in allowlist denied; `enabled=false`
+  denied; `..` cwd rejected; timeout kills `sleep 5` with timeout 1; output cap with
+  `yes`/`seq` bounded; argv tokenizer quotes; no shell metachar interpretation
+  (`echo a; rm -rf /` runs `echo` with literal arg).
+
+`picohermes` integration (config sections `[tools.web]`, `[tools.terminal]`, doctor,
+AgentTools wiring, approval requirement for terminal when configured) is done by the
+lead after merge.

@@ -1,10 +1,14 @@
 # PicoHermes
 
-Single-user Rust agent that mirrors Hermes in a tiny memory footprint. Target device:
-Linux with **100,000,000 bytes of physical RAM** (reference guest 95 MiB, agent
-cgroup `memory.max = 32 MiB`, swap disabled). One process, current-thread Tokio
-runtime, bounded storage worker, single state writer. All shipped logic is Rust.
+**A full-featured, ultra-lightweight AI agent framework written entirely in Rust,
+designed to run on devices with as little as 100 MB of RAM.**
 
+General-purpose agent (CLI, TUI, channels, tools, MCP, providers) — not tied to one
+use case. The core stays within 100 MB of physical RAM (reference guest 95 MiB,
+agent cgroup `memory.max = 32 MiB`, swap disabled); heavier capabilities are opt-in
+Cargo features and may run remotely. Proxmox supervision is one optional extension.
+
+- Roadmap & architecture: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Specification: [`docs/spec/PicoHermes-Spec.md`](docs/spec/PicoHermes-Spec.md) (rev 0.1)
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
 - Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
