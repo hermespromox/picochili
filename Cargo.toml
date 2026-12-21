@@ -32,6 +32,11 @@ rustls-pki-types = "1"
 webpki-roots = "0.26"
 clap = { version = "4", features = ["derive"] }
 
+[profile.dev]
+# No DWARF in dev/test builds: keeps the shared target dir small (was ~10 GiB
+# across worktrees on the 71 GiB reference-host disk) and speeds up test compilation.
+debug = 0
+
 [profile.release]
 opt-level = "z"
 lto = true
