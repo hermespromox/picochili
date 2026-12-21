@@ -1157,6 +1157,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "ratatui",
+ "tempfile",
+]
+
+[[package]]
 name = "pico-wire"
 version = "0.1.0"
 dependencies = [
