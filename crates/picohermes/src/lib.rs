@@ -4,10 +4,20 @@
 //! 6 storage/recovery fault.
 #![forbid(unsafe_code)]
 
+pub mod adapters;
 pub mod cli;
 pub mod config;
+pub mod daemon;
 pub mod exit;
+pub mod import_cli;
+pub mod memory_cli;
+pub mod paths;
+pub mod probe_cli;
 pub mod redact;
+pub mod run;
+pub mod sessions;
+pub mod skills_cli;
+pub mod status;
 
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{

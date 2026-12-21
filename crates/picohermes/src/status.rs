@@ -1,0 +1,163 @@
+//! Durable JSON status snapshot written by the daemon and read by `status`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::config::{Config, ConfigError};
+use crate::paths::{default_data_dir, now_unix, resolve_config_path};
+
+pub const STATUS_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusSnapshot {
+    pub version: u32,
+    pub running: bool,
+    pub pid: u32,
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub config_path: String,
+    pub data_dir: String,
+    pub model_turns_enabled: bool,
+    pub telegram_configured: bool,
+    pub telegram_polling: bool,
+    pub hosts: Vec<String>,
+    pub active_turn: bool,
+    pub queued_turns: usize,
+    pub queue_depth: usize,
+    pub last_error: Option<String>,
+}
+
+impl StatusSnapshot {
+    pub fn new(config: &Config, config_path: &Path) -> Self {
+        let now = now_unix();
+        Self {
+            version: STATUS_VERSION,
+            running: true,
+            pid: std::process::id(),
+            started_at: now,
+            updated_at: now,
+            config_path: config_path.display().to_string(),
+            data_dir: config.data_dir.display().to_string(),
+            model_turns_enabled: config.model_turns_enabled(),
+            telegram_configured: config.telegram.token_file.is_file(),
+            telegram_polling: false,
+            hosts: config.hosts.iter().map(|h| h.alias.clone()).collect(),
+            active_turn: false,
+            queued_turns: 0,
+            queue_depth: config.limits.queue_depth,
+            last_error: None,
+        }
+    }
+}
+
+pub fn write_status(path: &Path, snapshot: &StatusSnapshot) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
+    pico_store::fsutil::atomic_write(path, &bytes).map_err(|e| e.to_string())
+}
+
+pub fn read_status(path: &Path) -> Result<Option<StatusSnapshot>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("invalid status snapshot {}: {e}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("cannot read status {}: {err}", path.display())),
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[derive(Debug)]
+pub enum StatusError {
+    Config(ConfigError),
+    Storage(String),
+}
+
+pub fn status_lines(
+    explicit_config: Option<&Path>,
+    json_output: bool,
+) -> Result<Vec<String>, StatusError> {
+    let (config_path, data_dir) = match explicit_config {
+        Some(path) => {
+            let config = Config::load(path).map_err(StatusError::Config)?;
+            (path.to_path_buf(), config.data_dir)
+        }
+        None => {
+            let path = resolve_config_path(None);
+            if path.exists() {
+                let config = Config::load(&path).map_err(StatusError::Config)?;
+                (path, config.data_dir)
+            } else {
+                (path, default_data_dir())
+            }
+        }
+    };
+    let status_path: PathBuf = data_dir.join("status.json");
+    let snapshot = read_status(&status_path).map_err(StatusError::Storage)?;
+    let (effective_running, stale_pid) = match &snapshot {
+        Some(snap) => {
+            let alive = snap.running && pid_alive(snap.pid);
+            (alive, snap.running && !alive)
+        }
+        None => (false, false),
+    };
+    let state_label = if effective_running {
+        "running"
+    } else if stale_pid {
+        "daemon_not_running (stale pid)"
+    } else {
+        "daemon_not_running"
+    };
+    if json_output {
+        let mut value = snapshot
+            .as_ref()
+            .map(|s| serde_json::to_value(s).unwrap_or_else(|_| json!({})))
+            .unwrap_or_else(|| json!({}));
+        value["ok"] = json!(true);
+        value["running"] = json!(effective_running);
+        value["state"] = json!(state_label);
+        value["status_path"] = json!(status_path.display().to_string());
+        return Ok(vec![value.to_string()]);
+    }
+    let mut lines = vec![format!("state: {state_label}")];
+    match snapshot {
+        Some(snap) => {
+            lines.push(format!("pid: {}", snap.pid));
+            lines.push(format!("config: {}", snap.config_path));
+            lines.push(format!("data_dir: {}", snap.data_dir));
+            lines.push(format!(
+                "model_turns: {}",
+                if snap.model_turns_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ));
+            lines.push(format!(
+                "telegram: configured={} polling={}",
+                snap.telegram_configured, snap.telegram_polling
+            ));
+            lines.push(format!("hosts: {}", snap.hosts.join(", ")));
+            lines.push(format!(
+                "turns: active={} queued={}/{}",
+                snap.active_turn, snap.queued_turns, snap.queue_depth
+            ));
+            if let Some(err) = &snap.last_error {
+                lines.push(format!("last_error: {err}"));
+            }
+        }
+        None => {
+            lines.push(format!("config: {}", config_path.display()));
+            lines.push(format!("data_dir: {}", data_dir.display()));
+            lines.push("daemon has not written a status snapshot".to_string());
+        }
+    }
+    Ok(lines)
+}

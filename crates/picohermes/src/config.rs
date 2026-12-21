@@ -21,6 +21,10 @@ pub struct Config {
     pub limits: LimitsConfig,
     #[serde(default)]
     pub hosts: Vec<HostConfig>,
+    /// Optional owner-enabled UTC-daily model job prompt. When absent the
+    /// scheduler keeps the daily model job disabled; probes still run.
+    #[serde(default)]
+    pub daily_model_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +36,9 @@ pub struct ProviderConfig {
     pub key_file: PathBuf,
     pub context_tokens: usize,
     pub reserve_output_tokens: usize,
+    /// Optional extra PEM trust root for a private provider endpoint.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +47,12 @@ pub struct TelegramConfig {
     pub token_file: PathBuf,
     pub owner_id: i64,
     pub chat_id: i64,
+    /// Optional Bot API base URL override (private proxy or local tests).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Optional extra PEM trust root for a private Bot API proxy.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

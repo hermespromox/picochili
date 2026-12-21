@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ConfigError};
 use crate::exit::ExitCode;
+use crate::paths::RuntimePaths;
 use crate::redact::Redactor;
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -28,15 +29,17 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// One-shot text request (not implemented yet).
+    /// One-shot text request.
     Run {
         #[arg(long)]
         prompt: String,
-        /// Optional config path for future use (validated when provided).
+        /// Persist this turn under an existing or new session id.
+        #[arg(long)]
+        session: Option<String>,
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Run the daemon (not implemented yet).
+    /// Run the daemon until ctrl-c or SIGTERM.
     Daemon {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -44,10 +47,14 @@ pub enum Command {
     /// Machine-readable local status.
     Status {
         #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
         json: bool,
     },
     /// Session operations.
     Sessions {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
         #[command(subcommand)]
         command: SessionsCommand,
     },
@@ -56,14 +63,27 @@ pub enum Command {
         #[arg(long = "from")]
         from: PathBuf,
         #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
         dry_run: bool,
         #[arg(long)]
         apply: bool,
+        #[arg(long)]
+        rollback: bool,
     },
     /// Skill pending-diff operations.
     Skills {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
         #[command(subcommand)]
         command: SkillsCommand,
+    },
+    /// Revision-checked memory operations.
+    Memory {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: MemoryCommand,
     },
     /// Read-only Proxmox probe.
     Probe {
@@ -71,18 +91,76 @@ pub enum Command {
         host: String,
         #[arg(long)]
         once: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsCommand {
     List,
+    Show { id: String },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
-    Diff { id: String },
-    Approve { id: String },
+    List,
+    Diff {
+        id: String,
+    },
+    Approve {
+        id: String,
+    },
+    Rollback {
+        name: String,
+    },
+    Propose {
+        name: String,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MemoryCommand {
+    Show {
+        #[arg(long, default_value = "memory")]
+        target: String,
+    },
+    Add {
+        text: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        /// Explicit confirmation flag; the explicit subcommand is also an
+        /// owner confirmation, so this is accepted for scripts.
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    Replace {
+        old: String,
+        new: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    Remove {
+        text: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +168,8 @@ pub struct CliError {
     pub exit: ExitCode,
     pub kind: &'static str,
     pub message: String,
+    /// Optional final text printed to stdout before the diagnostic.
+    pub stdout: Option<String>,
 }
 
 impl CliError {
@@ -98,7 +178,25 @@ impl CliError {
             exit: ExitCode::UsageConfig,
             kind,
             message: message.into(),
+            stdout: None,
         }
+    }
+
+    pub fn new(exit: ExitCode, kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            exit,
+            kind,
+            message: message.into(),
+            stdout: None,
+        }
+    }
+
+    pub fn with_stdout(mut self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        if !text.is_empty() {
+            self.stdout = Some(text);
+        }
+        self
     }
 
     pub fn not_implemented(command: &str) -> Self {
@@ -111,6 +209,7 @@ impl CliError {
     pub fn redacted(self, redactor: &Redactor) -> Self {
         Self {
             message: redactor.redact(&self.message),
+            stdout: self.stdout.map(|s| redactor.redact(&s)),
             ..self
         }
     }
@@ -124,7 +223,7 @@ fn wants_machine_output(cli: &Cli) -> bool {
     cli.json_errors
         || matches!(
             &cli.command,
-            Command::Status { json: true } | Command::Doctor { json: true, .. }
+            Command::Status { json: true, .. } | Command::Doctor { json: true, .. }
         )
 }
 
@@ -149,70 +248,228 @@ fn emit_error(error: &CliError, machine: bool) {
     }
 }
 
+fn config_and_paths(config: Option<&Path>) -> Result<(Config, RuntimePaths), CliError> {
+    let path = crate::paths::resolve_config_path(config);
+    let cfg = Config::load(&path).map_err(config_cli_error)?;
+    let paths = RuntimePaths::from_config(&cfg);
+    Ok((cfg, paths))
+}
+
+fn store_cli_error(error: pico_store::StoreError) -> CliError {
+    use pico_store::StoreError;
+    match error {
+        StoreError::InvalidInput(message) => CliError::usage("usage", message),
+        StoreError::Locked { path } => CliError::new(
+            ExitCode::StorageRecovery,
+            "storage",
+            format!("store is locked by another writer: {}", path.display()),
+        ),
+        StoreError::QuotaExceeded { .. }
+        | StoreError::StorageFull { .. }
+        | StoreError::Cancelled => {
+            CliError::new(ExitCode::ResourceLimit, "resource_limit", error.to_string())
+        }
+        other => CliError::new(ExitCode::StorageRecovery, "storage", other.to_string()),
+    }
+}
+
+fn run_error(error: crate::run::RunError) -> CliError {
+    let mut cli = CliError::new(error.exit, error.kind, error.message);
+    if let Some(stdout) = error.final_text {
+        cli = cli.with_stdout(stdout);
+    }
+    cli
+}
+
+fn current_thread_runtime() -> Result<tokio::runtime::Runtime, CliError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CliError::new(ExitCode::StorageRecovery, "runtime", e.to_string()))
+}
+
 /// Execute one parsed CLI invocation, returning stdout lines or a typed error.
 pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
     match &cli.command {
         Command::Doctor { config, json } => doctor(config.as_deref(), *json, cli.json_errors),
-        Command::Run { prompt, .. } => {
+        Command::Run {
+            prompt,
+            session,
+            config,
+        } => {
             if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
-                return Err(CliError {
-                    exit: ExitCode::ResourceLimit,
-                    kind: "resource_limit",
-                    message: format!(
+                return Err(CliError::new(
+                    ExitCode::ResourceLimit,
+                    "resource_limit",
+                    format!(
                         "prompt is {} bytes, exceeds user input limit of {} bytes",
                         prompt.len(),
                         pico_agent::context::MAX_USER_INPUT_BYTES
                     ),
-                });
+                ));
             }
-            Err(CliError::not_implemented("run"))
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let runtime = current_thread_runtime()?;
+            let result = runtime.block_on(crate::run::execute_turn(
+                &cfg,
+                &paths,
+                session.as_deref(),
+                prompt,
+                None,
+            ));
+            match result {
+                Ok(report) => Ok(vec![report.final_text]),
+                Err(error) => Err(run_error(error)),
+            }
         }
-        Command::Daemon { .. } => Err(CliError::not_implemented("daemon")),
-        Command::Status { .. } => Err(CliError::not_implemented("status")),
-        Command::Sessions { command } => match command {
-            SessionsCommand::List => Err(CliError::not_implemented("sessions list")),
-        },
+        Command::Daemon { config } => {
+            let path = crate::paths::resolve_config_path(config.as_deref());
+            let cfg = Config::load(&path).map_err(config_cli_error)?;
+            crate::daemon::run(cfg, &path)
+                .map_err(|error| CliError::new(error.exit, error.kind, error.message))
+        }
+        Command::Status { config, json } => crate::status::status_lines(config.as_deref(), *json)
+            .map_err(|error| match error {
+                crate::status::StatusError::Config(error) => config_cli_error(error),
+                crate::status::StatusError::Storage(message) => {
+                    CliError::new(ExitCode::StorageRecovery, "storage", message)
+                }
+            }),
+        Command::Sessions { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                SessionsCommand::List => {
+                    crate::sessions::list_sessions(&cfg, &paths).map_err(store_cli_error)
+                }
+                SessionsCommand::Show { id } => {
+                    crate::paths::validate_session_id(id)
+                        .map_err(|(exit, kind, message)| CliError::new(exit, kind, message))?;
+                    crate::sessions::show_session(&cfg, &paths, id).map_err(store_cli_error)
+                }
+            }
+        }
         Command::ImportHermes {
             from,
+            config,
             dry_run,
             apply,
+            rollback,
         } => {
-            if *dry_run && *apply {
+            let modes = usize::from(*dry_run) + usize::from(*apply) + usize::from(*rollback);
+            if modes > 1 {
                 return Err(CliError::usage(
                     "usage",
-                    "`--dry-run` and `--apply` are mutually exclusive",
+                    "`--dry-run`, `--apply` and `--rollback` are mutually exclusive",
                 ));
             }
             if from.as_os_str().is_empty() {
                 return Err(CliError::usage("usage", "`--from` path must not be empty"));
             }
-            Err(CliError::not_implemented("import-hermes"))
+            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            crate::import_cli::run(&paths, from, *apply, *rollback).map_err(store_cli_error)
         }
-        Command::Skills { command } => match command {
-            SkillsCommand::Diff { id } => {
-                if id.trim().is_empty() {
-                    return Err(CliError::usage(
-                        "usage",
-                        "skill change id must not be empty",
-                    ));
+        Command::Skills { config, command } => {
+            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                SkillsCommand::List => crate::skills_cli::list(&paths).map_err(store_cli_error),
+                SkillsCommand::Diff { id } => {
+                    if id.trim().is_empty() {
+                        return Err(CliError::usage(
+                            "usage",
+                            "skill change id must not be empty",
+                        ));
+                    }
+                    crate::skills_cli::diff(&paths, id).map_err(store_cli_error)
                 }
-                Err(CliError::not_implemented("skills diff"))
-            }
-            SkillsCommand::Approve { id } => {
-                if id.trim().is_empty() {
-                    return Err(CliError::usage(
-                        "usage",
-                        "skill change id must not be empty",
-                    ));
+                SkillsCommand::Approve { id } => {
+                    if id.trim().is_empty() {
+                        return Err(CliError::usage(
+                            "usage",
+                            "skill change id must not be empty",
+                        ));
+                    }
+                    crate::skills_cli::approve(&paths, id).map_err(store_cli_error)
                 }
-                Err(CliError::not_implemented("skills approve"))
+                SkillsCommand::Rollback { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::rollback(&paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Propose { name, body, file } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::propose(&paths, name, body.as_deref(), file.as_deref())
+                        .map_err(store_cli_error)
+                }
             }
-        },
-        Command::Probe { host, .. } => {
+        }
+        Command::Memory { config, command } => {
+            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                MemoryCommand::Show { target } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::show(&paths, target).map_err(store_cli_error)
+                }
+                MemoryCommand::Add {
+                    text,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::add(&paths, target, text, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Replace {
+                    old,
+                    new,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::replace(&paths, target, old, new, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Remove {
+                    text,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::remove(&paths, target, text, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+            }
+        }
+        Command::Probe {
+            host,
+            once: _,
+            json,
+            config,
+        } => {
             if host.trim().is_empty() {
                 return Err(CliError::usage("usage", "`--host` alias must not be empty"));
             }
-            Err(CliError::not_implemented("probe"))
+            let (cfg, _paths) = config_and_paths(config.as_deref())?;
+            let runtime = current_thread_runtime()?;
+            runtime
+                .block_on(crate::probe_cli::run_probe_command(&cfg, host, *json))
+                .map_err(|message| {
+                    let exit = if message.contains("not found") {
+                        ExitCode::UsageConfig
+                    } else {
+                        ExitCode::Upstream
+                    };
+                    CliError::new(exit, "probe", message)
+                })
         }
     }
 }
@@ -335,6 +592,10 @@ where
             ExitCode::Ok.as_i32()
         }
         Err(error) => {
+            if let Some(stdout) = &error.stdout {
+                let redactor = Redactor::new();
+                println!("{}", redactor.redact(stdout));
+            }
             emit_error(&error, machine);
             error.exit.as_i32()
         }
@@ -358,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_commands_parse_and_stubs_report_not_implemented_with_exit_2() {
+    fn spec_commands_parse_and_report_config_errors_with_exit_2() {
         let cases: &[&[&str]] = &[
             &[
                 "picohermes",
@@ -372,7 +633,6 @@ mod tests {
                 "--config",
                 "/etc/picohermes/config.toml",
             ],
-            &["picohermes", "status", "--json"],
             &["picohermes", "sessions", "list"],
             &[
                 "picohermes",
@@ -389,9 +649,13 @@ mod tests {
             let cli = parse(args);
             let err = dispatch(&cli).unwrap_err();
             assert_eq!(err.exit, ExitCode::UsageConfig, "args: {args:?}");
-            assert_eq!(err.kind, "not_implemented", "args: {args:?}");
-            assert!(err.message.contains("not implemented"), "args: {args:?}");
+            assert_eq!(err.kind, "config", "args: {args:?}");
         }
+        // Status without a config is honest about a missing daemon snapshot.
+        let status = parse(&["picohermes", "status", "--json"]);
+        let lines = dispatch(&status).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(value["running"], false);
     }
 
     #[test]
