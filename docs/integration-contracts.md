@@ -698,3 +698,52 @@ New `crates/pico-wire/src/oauth.rs` (exported `pub mod oauth;`), pure HTTPS thro
 - Timeline: token expiry helper `is_expired(&OAuthTokens, now_epoch)` with 60 s skew.
 - Tests: pure parsing of device-code/token JSON, error mapping for authorization_pending/slow_down/access_denied/expired_token, refresh keeping refresh_token, TokenStore round-trip/0600/atomic; no network (factor response parsing functions).
 - Do not wire into provider config (lead does). Push feat/oauth. Summary under 20 lines.
+
+---
+
+# Addendum v8 — P1: plugin/hook system, native SSH client (2026-12-21)
+
+## `pico-ext` — plugins + hooks (owner: hooks)
+
+Crate skeleton `crates/pico-ext` (serde, serde_json, toml; no new external deps).
+`#![forbid(unsafe_code)]`.
+- `HookEvent` enum (serde tag `event`, snake_case): `TurnStart{channel,session_id}`,
+  `TurnEnd{channel,session_id,ok}`, `ToolBefore{tool,arguments_json}`,
+  `ToolAfter{tool,result_json}`, `MessageReceived{channel,sender,text}`.
+- Manifest TOML: `[[hook]] name=..., command=[argv...] (no shell), events=["turn_start",...], timeout_secs=5 (default), cwd: Option<String>`.
+  `HooksConfig::parse(toml_str) -> Result<Vec<Hook>, String>` with validation (non-empty
+  name/command/events, known event names, timeout 1..=60). `HookRegistry::new(hooks, max_output_bytes=16384)`.
+- `HookRegistry::run(&self, event: &HookEvent) -> HookDecision` where
+  `HookDecision::{Allow, Block{reason}, Modify{arguments_json: Option<String>, text: Option<String>}}`:
+  runs hooks subscribed to that event in order; child process spawned with
+  `std::process::Command` (env_clear + minimal env, stdin = JSON event, stdout captured
+  bounded, stderr null or bounded-inherit), timeout kill; stdout parsed as JSON object
+  `{"action":"allow"|"block"|"modify","reason":optional,"arguments_json":optional,"text":optional}`.
+  Malformed/hook error/timeout → fail-open (Allow) and record error string in
+  `HookOutcome{decision, ran, errors}` returned by `run_detailed`. First Block/Modify
+  stops the chain (subsequent hooks skipped, counted).
+- `detect_plugins(dir) -> Vec<PluginInfo{name, version, description, kind}>` scanning
+  `dir/*/plugin.toml` (name, version, description, optional `type = "hook"|"mcp"|"skill"`),
+  bounded (max 64 plugins, 4 KiB per manifest), errors skipped with a warning list.
+- Tests: manifest parse/validation, event filtering, decision chain with echo-based
+  hooks (`/bin/echo '{"action":"block","reason":"nope"}'` etc.), timeout hook (`/bin/sleep 5`,
+  timeout 1 → fail-open + error recorded), malformed JSON fail-open, output cap,
+  plugin scan on tempdir. No network. Push feat/hooks. Summary under 20 lines.
+
+## `pico-tools` — native SSH client (owner: ssh)
+
+Evaluate then implement `crates/pico-tools/src/ssh.rs` (features: add `ssh` optional
+feature in pico-tools Cargo.toml; pure-Rust crate `russh` + `russh-keys`/`ssh-key`
+allowed ONLY if a pure-Rust crypto backend (no ring/aws-lc/openssl/cc) can be selected;
+check `cargo info russh` / crate features first — if the only option compiles C code,
+STOP and report the blocker without adding the dependency).
+API: `SshConfig{ known_hosts_file: PathBuf, key_file: Option<PathBuf>, password_env? (no),
+timeout_secs=15, max_output_bytes=16384 }`, `SshTool` implementing `ToolExecutor` spec
+`ssh_exec` with args `{"host":"user@host:22","command":"..."}`: host key must be present
+in known_hosts (reject unknown/mismatch, never auto-accept), key auth from key_file
+(0600), no shell expansion beyond remote command string as-is? Bound: single exec
+channel, capture stdout+stderr bounded, timeout closes channel. Tests without network:
+known_hosts parsing/matching pure functions, host spec parsing, refusal of unknown key.
+If the backend requires C, do not change Cargo.toml; write the pure parsers in ssh.rs
+with a feature-off stub returning Denied("ssh feature not built") and document. Push
+feat/ssh. Summary under 20 lines.
