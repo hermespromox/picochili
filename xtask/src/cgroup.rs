@@ -55,14 +55,14 @@ pub(crate) fn parse_meminfo_kb(content: &str, key: &str) -> Option<u64> {
     })
 }
 
-fn parse_vmrss_kb(content: &str) -> Option<u64> {
+pub(crate) fn parse_vmrss_kb(content: &str) -> Option<u64> {
     content.lines().find_map(|line| {
         let rest = line.trim_start().strip_prefix("VmRSS:")?;
         rest.split_whitespace().next()?.parse::<u64>().ok()
     })
 }
 
-fn parse_kv(content: &str) -> Result<BTreeMap<String, u64>, String> {
+pub(crate) fn parse_kv(content: &str) -> Result<BTreeMap<String, u64>, String> {
     let mut map = BTreeMap::new();
     for line in content.lines() {
         let line = line.trim();
@@ -176,7 +176,7 @@ pub struct Sample {
     rss_error: Option<String>,
 }
 
-fn read_u64_metric(
+pub(crate) fn read_u64_metric(
     path: &Path,
     label: &str,
     required: bool,
@@ -431,7 +431,7 @@ pub struct RunMeasurement {
     pub cleanup_error: Option<String>,
 }
 
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -439,7 +439,7 @@ fn unique_suffix() -> String {
     format!("{}-{nanos}", std::process::id())
 }
 
-fn socket_path() -> PathBuf {
+pub(crate) fn socket_path() -> PathBuf {
     let name = format!("picohermes-xtask-{}.sock", unique_suffix());
     let mut dir = std::env::temp_dir();
     if dir.as_os_str().len() > 60 {
@@ -452,7 +452,12 @@ fn write_metric(path: &Path, value: &str) -> Result<(), String> {
     fs::write(path, format!("{value}\n")).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn create_group(base: &Path, max_bytes: u64, swap_max: u64, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn create_group(
+    base: &Path,
+    max_bytes: u64,
+    swap_max: u64,
+    name: &str,
+) -> Result<PathBuf, String> {
     if let Ok(controllers) = fs::read_to_string(base.join("cgroup.controllers")) {
         if !controllers.split_whitespace().any(|c| c == "memory") {
             return Err(format!(
@@ -494,7 +499,7 @@ fn create_group(base: &Path, max_bytes: u64, swap_max: u64, name: &str) -> Resul
     Ok(path)
 }
 
-fn remove_group(cgroup: &Path) -> (bool, Option<String>) {
+pub(crate) fn remove_group(cgroup: &Path) -> (bool, Option<String>) {
     let mut last_error = None;
     for _ in 0..20 {
         match fs::remove_dir(cgroup) {
@@ -519,6 +524,26 @@ fn fail_child(child: &mut Child, sock: &Path, msg: String) -> String {
 }
 
 fn spawn_in_cgroup(cgroup: &Path, command: &[String], sock: &Path) -> Result<(Child, u32), String> {
+    spawn_in_cgroup_io(cgroup, command, sock, false)
+}
+
+/// Spawn the shim in `cgroup`. When `piped` is true the child's stdout and
+/// stderr are captured as pipes; otherwise stdout is suppressed and stderr is
+/// inherited (the historical behavior for `xtask cgroup`).
+pub(crate) fn spawn_in_cgroup_piped(
+    cgroup: &Path,
+    command: &[String],
+    sock: &Path,
+) -> Result<(Child, u32), String> {
+    spawn_in_cgroup_io(cgroup, command, sock, true)
+}
+
+fn spawn_in_cgroup_io(
+    cgroup: &Path,
+    command: &[String],
+    sock: &Path,
+    piped: bool,
+) -> Result<(Child, u32), String> {
     let _ = fs::remove_file(sock);
     let listener = UnixListener::bind(sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
     listener
@@ -529,10 +554,15 @@ fn spawn_in_cgroup(cgroup: &Path, command: &[String], sock: &Path) -> Result<(Ch
     let mut cmd = Command::new(exe);
     cmd.arg("__shim").arg("--").args(command);
     cmd.stdin(Stdio::null());
-    // Keep stdout of this harness clean for the JSON report; workload stderr
-    // stays attached for diagnostics.
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::inherit());
+    if piped {
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+    } else {
+        // Keep stdout of this harness clean for the JSON report; workload stderr
+        // stays attached for diagnostics.
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::inherit());
+    }
     cmd.env("PICO_XTASK_READY_SOCK", sock);
 
     let mut child = cmd.spawn().map_err(|e| format!("spawn shim: {e}"))?;
