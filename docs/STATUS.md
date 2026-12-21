@@ -1,13 +1,14 @@
 # Status
 
-_Last update: 2026-12-21 (spec rev 0.1). Host/container measurements only — no 95 MiB
-reference VM, no physical board, no 7-day soak. Nothing below is a hardware claim._
+_Last update: 2026-12-21 (spec rev 0.1). Host container + reference VM (`picohermes-dev`,
+95 MiB configured, MemTotal 59.6 MiB) measurements — no physical board, no 7-day soak.
+Nothing below is a hardware support claim for other targets._
 
 | Area | State |
 |---|---|
 | P0.1 pinned upstream refs | **DONE** — Nous `4d7a63f2cf6ccba9cb480e1274bfb8dc1fad29f8`, Lumio `9a145877cacfde43efa07115536b71c51344de75` (`docs/pinned-references.md`, `docs/compatibility-matrix.md`) |
 | P0.2 golden fixtures | **DONE** — 9 sanitized fixtures (`fixtures/golden/`), replay via `xtask replay` and `scripts/q02-smoke.sh` |
-| P0.3 95 MiB VM image | blocked — needs target infrastructure |
+| P0.3 95 MiB VM image | **partial DONE** — reference VM (Debian 12, 1 vCPU, 95 MiB configured, serial logs, cgroup v2, persistent disk); boot × 3 clean boots and recorded image not done; host-side `qm` automation absent |
 | P0.4 baselines + negative control | **negative control DONE** (`xtask negative-control`): cgroup v2, 32 MiB limit, child OOM-killed (signal 9, `oom_kill=1`, `memory.peak=33554432`). Empty-OS/guest baselines not run |
 | P1.1 CLI + doctor + one-shot | **DONE** — `run --prompt` works end-to-end against a mock OpenAI TLS server (e2e test) |
 | P1.2 bounded HTTPS + SSE | **DONE** — `pico-wire` HttpClient + SSE decoder + OpenAI adapter + Telegram + Proxmox; rejected certs/hostname mismatch, oversized head/line/response, early EOF covered |
@@ -16,9 +17,9 @@ reference VM, no physical board, no 7-day soak. Nothing below is a hardware clai
 | P2 sessions/context | **DONE (host)** — segmented JSONL store, recovery, index rebuild, search, summaries, bounded context with omission notice, MEMORY.md/USER.md, skills; 1 GiB fixture not tested |
 | P3 agent loop + tools | **DONE (host)** — turn runner (retries/cancel/rounds/calls/repeat), 6 workspace tools, policy intersection, approvals; model-agnostic, one provider endpoint only |
 | P4 memory/skills/migration | **DONE (host)** — revision-checked memory, SkillStore propose/approve/rollback, `import-hermes` dry-run/apply/rollback |
-| P5 Telegram/scheduler/outbox | **DONE (host logic)** — long poll service with dedupe/owner filter, durable outbox with retry, interval+UTC scheduler, missed-run cap, spend cap; tested with in-memory fakes, not a live bot |
-| P6 Proxmox supervision | **logic DONE, live probe not run** — classification, incident engine (open 3, resolve 2), templated model-free alerts, degraded mode; one real read-only probe against a host is still required by the spec |
-| P7 qualification | **preview only** — release binary + docs; no VM/board matrix, no soak, no signed release |
+| P5 Telegram/scheduler/outbox | **DONE (live on reference VM)** — long poll service with dedupe/owner filter (replayed update IDs ignored across reboot), durable outbox, interval+UTC scheduler, missed-run cap, spend cap; exercised against a scripted Telegram mock, not the real Bot API |
+| P6 Proxmox supervision | **DONE against a Proxmox API mock on reference VM** — classification, incident engine (open 3, resolve 2), templated model-free alerts (0 model calls during outage), degraded mode; one real read-only probe against a real host is still required by the spec |
+| P7 qualification | **preview only** — release binary + docs + reference VM live run; no physical board, no 7-day soak, no signed release |
 
 ## Memory (reference-host, host container — 4 vCPU, 32 GiB host)
 
@@ -32,6 +33,19 @@ cgroup v2 per run (`memory.max=33554432`, `memory.swap.max=0`):
 Details and raw JSON: `docs/reports/memory-ct124.md`. (RSS includes shared file-backed
 pages; cgroup charge counts anon + per-cgroup cache, hence the gap.)
 
+## Memory (reference VM `picohermes-dev`, 95 MiB configured, MemTotal 59.6 MiB, no swap)
+
+Fresh cgroup per run (`memory.max=33554432`, `memory.swap.max=0`), same mocks over
+TLS from reference-host, live 2026-12-21 (`docs/reports/vm144-live.md`):
+
+- `run --prompt` one-shot: cgroup peak **3,887,104 bytes** (~3.71 MiB), exit 0, 0 OOM
+- `daemon` idle 5 min (Telegram polling + 30 s Proxmox probe): VmRSS max **2,928 KiB**
+  (~2.86 MiB), cgroup peak **4,022,272 bytes** (~3.84 MiB), MemAvailable min
+  **12,092 kB** (~11.8 MiB), 0 OOM, SIGTERM clean in 5 s
+- binary release size **2,769,480 bytes**
+- full live scenario suite: 19/20 PASS (the 1 FAIL was the harness stopping the
+  `runuser` wrapper; direct daemon SIGTERM verified green)
+
 ## Strict Rust / TLS provider
 
 **OPEN.** Default build uses `ring` (native C/assembly, rustls 0.23). Opt-in
@@ -41,8 +55,17 @@ never disabled. See `docs/decisions/0001-tls-provider.md` and `docs/reports/p1-t
 
 ## Not done / known gaps
 
-- 95 MiB reference VM, physical board, 5-minute idle window, 7-day soak (Q07), 64 MiB repeat (Q08)
-- Live Telegram bot test, real OpenAI-compatible endpoint smoke, second provider endpoint
-- One real read-only Proxmox probe (P6 exit) and live incident story on a host/simulator
-- Summaries wired in `run` (deterministic, persisted, reused), host thresholds wired in daemon monitor, Telegram `/approve`/`/deny` write approvals wired (`--approve-writes` for one-shot CLI), outbox timeline coalescing
-- Tool result replay in replayed context depends on what `picohermes run` stores (tool-role messages are persisted; local windows replay them) — no vector search; no SSH actions/MCP (out of v1)
+- Physical board, 7-day soak (Q07), 64 MiB repeat (Q08), three clean boots from a recorded image, 1 GiB history on a separate disk, empty-OS baseline
+- Real Telegram Bot API test, real OpenAI-compatible endpoint smoke, second provider endpoint, incorrect-clock/expired-roots tests, connection pool
+- One real read-only Proxmox probe (P6 exit) against an actual host; incident story so far proven against a Proxmox API mock on reference VM
+- `release-fast` profile benchmark; summaries wired in `run`; outbox timeline coalescing (summary/provider/policy gates otherwise done in preview)
+- No vector search; no SSH actions/MCP (out of v1)
+
+## Live reference VM run (2026-12-21)
+
+See `docs/reports/vm144-live.md` and `docs/reports/vm144-e2e.md`: 5-minute idle
+daemon RSS 2.86 MiB / cgroup peak 3.84 MiB / MemAvailable min 11.8 MiB, one-shot
+peak 3.71 MiB, 19/20 scenario checks (harness-only SIGTERM failure, verified
+clean when signalling the daemon pid directly). Notes: after a guest kernel panic
+(caused by earlier `sshd` OOM kills when staging binaries in `/tmp` tmpfs), durable
+state survived and `telegram-state.json` dedupe correctly ignored replayed updates.
