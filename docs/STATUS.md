@@ -69,6 +69,24 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
   simplex, buzz, photon, raft, whatsapp_cloud — most need an inbound HTTP webhook
   server or an external bridge, which is the next wave.
 
+## Full integration wave (v5)
+
+- Providers: 34 OpenAI-compatible presets (all Hermes OpenAI-compatible plugins),
+  `preset_requires_native_auth` flags anthropic/azure-foundry/bedrock/vertex/openai-codex
+  (non-Bearer auth not implemented yet).
+- Channels added: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework
+  token), ntfy, IRC, Email (IMAP/SMTP) — new bounded webhook HTTP server in `pico-wire`
+  (shared-secret auth, 413/400/405/503, timeouts, concurrency cap) + generic
+  `WebhookChannel` in `pico-gateway`; wired in daemon config `[channels.*]`.
+- Tests: workspace **573 passed / 0 failed / 1 ignored**; fmt + clippy `-D warnings`
+  clean; release binary **3,230,776 bytes**. `doctor` verified on a config with
+  `preset=openrouter`, whatsapp_cloud, ntfy and irc (`channels: telegram, whatsapp_cloud,
+  ntfy, irc`). All v5 channels are unit/config tested only — no live endpoint run.
+- Not integrable in strict pure Rust (need external bridge/runtime): WhatsApp (whatsapp
+  bridge), Signal (signal-cli), Simplex, BlueBubbles (macOS), Buzz, Photon, Raft.
+  LINE HMAC signature verification, Teams JWT validation and attachment/thread handling
+  are not implemented (shared-secret path auth only, behind a TLS reverse proxy).
+
 ## Strict Rust / TLS provider
 
 **OPEN.** Default build uses `ring` (native C/assembly, rustls 0.23). Opt-in

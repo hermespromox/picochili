@@ -26,7 +26,8 @@ runtime, bounded storage worker, single state writer. All shipped logic is Rust.
 | Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
 | Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
 | Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
-| Providers (v4) | `kind = "openai-compatible"` (+ `preset = "openrouter"|"deepseek"|"xai"|"groq"|"mistral"|"together"|"ollama"|"lmstudio"`), `kind = "anthropic"` (Messages API), `kind = "gemini"` (streamGenerateContent) |
+| Channels (v5) | Webhook-driven: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework) — bounded loopback HTTP webhook server with shared secret; polling/TCP: ntfy, IRC, Email (IMAP 993 + SMTP 465/587) |
+| Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; native-auth names detected (bedrock, vertex, azure-foundry, openai-codex) |
 | Proxmox | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
 | Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
 | Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
