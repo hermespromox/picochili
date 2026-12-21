@@ -5,6 +5,7 @@
 //! in-memory implementations.
 #![forbid(unsafe_code)]
 
+pub mod chat;
 pub mod clock;
 pub mod incident;
 pub mod monitor;
