@@ -5,6 +5,7 @@ pub mod context;
 pub mod memory;
 pub mod repeat;
 pub mod stream;
+pub mod subagent;
 pub mod tool_calls;
 pub mod turn;
 
