@@ -36,6 +36,9 @@ pub enum Command {
         /// Persist this turn under an existing or new session id.
         #[arg(long)]
         session: Option<String>,
+        /// Auto-approve write_file/patch_file within the workspace (one-shot CLI).
+        #[arg(long)]
+        approve_writes: bool,
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -295,6 +298,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
         Command::Run {
             prompt,
             session,
+            approve_writes,
             config,
         } => {
             if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
@@ -310,16 +314,32 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
             let (cfg, paths) = config_and_paths(config.as_deref())?;
             let runtime = current_thread_runtime()?;
-            let result = runtime.block_on(crate::run::execute_turn(
+            let gate = if *approve_writes {
+                crate::approvals::WriteGate::AutoApprove
+            } else {
+                crate::approvals::WriteGate::Denied
+            };
+            let result = runtime.block_on(crate::run::execute_turn_with(
                 &cfg,
                 &paths,
                 session.as_deref(),
                 prompt,
                 None,
+                gate,
             ));
             match result {
-                Ok(report) => Ok(vec![report.final_text]),
-                Err(error) => Err(run_error(error)),
+                Ok(report) => {
+                    for notice in &report.notices {
+                        eprintln!("notice: {notice}");
+                    }
+                    Ok(vec![report.final_text])
+                }
+                Err(error) => {
+                    for notice in &error.notices {
+                        eprintln!("notice: {notice}");
+                    }
+                    Err(run_error(error))
+                }
             }
         }
         Command::Daemon { config } => {

@@ -722,3 +722,216 @@ async fn daemon_wires_mock_servers_and_shuts_down_on_sigterm() {
     assert!(list.status.success());
     assert!(String::from_utf8_lossy(&list.stdout).contains("telegram"));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn run_uses_summary_when_history_exceeds_context_window() {
+    use pico_store::{RecordKind, Store, TerminalState};
+
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests_h = requests.clone();
+    let server = TestServer::start(move |req| {
+        if req.path.ends_with("/chat/completions") {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            requests_h.lock().unwrap().push(body);
+            MockResponse::text(200, "text/event-stream", sse_text("summary answer"))
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    let text = write_config(&fx, &server, false);
+    fs::write(
+        &fx.config,
+        text.replace("context_tokens = 8192", "context_tokens = 4096"),
+    )
+    .unwrap();
+
+    let cfg = picohermes::config::Config::load(&fx.config).unwrap();
+    let paths = picohermes::paths::RuntimePaths::from_config(&cfg);
+    {
+        let mut store =
+            Store::open(&paths.sessions_dir, picohermes::paths::store_config(&cfg)).unwrap();
+        for turn in 1..=60u64 {
+            let padding = "x".repeat(240);
+            store
+                .append(
+                    "sess-summary",
+                    turn,
+                    RecordKind::User,
+                    json!({"role": "user", "content": format!("history turn {turn} question {padding}")}),
+                )
+                .unwrap();
+            store
+                .append(
+                    "sess-summary",
+                    turn,
+                    RecordKind::Assistant,
+                    json!({"role": "assistant", "content": format!("history turn {turn} answer {padding}")}),
+                )
+                .unwrap();
+            store
+                .commit_turn("sess-summary", turn, TerminalState::Completed)
+                .unwrap();
+        }
+    }
+
+    let cfg_path = fx.config.display().to_string();
+    let out = run_bin(&args(&[
+        "run",
+        "--prompt",
+        "Continue the conversation",
+        "--session",
+        "sess-summary",
+        "--config",
+        &cfg_path,
+    ]))
+    .await;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("summary answer"), "{stdout}");
+    assert!(
+        !stdout.contains("notice:"),
+        "notices must not pollute stdout: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("summary"),
+        "expected summary notice on stderr: {stderr}"
+    );
+
+    let captured = requests.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1);
+    let system = captured[0]["messages"][0]["content"].as_str().unwrap_or("");
+    assert!(
+        system.contains("## Summary"),
+        "summary missing from system context"
+    );
+    assert!(
+        system.contains("history turn"),
+        "summary should mention dropped turns"
+    );
+
+    let store = Store::open(&paths.sessions_dir, picohermes::paths::store_config(&cfg)).unwrap();
+    let latest = store
+        .latest_summary("sess-summary")
+        .unwrap()
+        .expect("summary record persisted");
+    assert_eq!(latest.version, 1);
+    assert!(latest.source_seq_start > 0);
+    assert!(latest.source_seq_end >= latest.source_seq_start);
+    assert!(!latest.text.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn run_write_file_is_denied_without_approve_writes_flag() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_h = calls.clone();
+    let second_body = Arc::new(Mutex::new(String::new()));
+    let second_h = second_body.clone();
+    let write_args = json!({"path": "denied.txt", "content": "should not exist\n"}).to_string();
+    let server = TestServer::start(move |req| {
+        if !req.path.ends_with("/chat/completions") {
+            return MockResponse::json(404, b"{}".to_vec());
+        }
+        if calls_h.fetch_add(1, Ordering::SeqCst) == 1 {
+            *second_h.lock().unwrap() = String::from_utf8_lossy(&req.body).to_string();
+        }
+        let body = if calls_h.load(Ordering::SeqCst) == 1 {
+            sse(&[
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_write_1", "type": "function", "function": {"name": "write_file", "arguments": write_args}}]}}]}),
+                json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+            ])
+        } else {
+            sse_text("write denied answer")
+        };
+        MockResponse::text(200, "text/event-stream", body)
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    write_config(&fx, &server, false);
+    let cfg = fx.config.display().to_string();
+
+    let out = run_bin(&args(&[
+        "run",
+        "--prompt",
+        "Write denied.txt",
+        "--session",
+        "sess-write-deny",
+        "--config",
+        &cfg,
+    ]))
+    .await;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!fx.workspace.join("denied.txt").exists());
+    let body = second_body.lock().unwrap().clone();
+    assert!(body.contains("denied:"), "{body}");
+    assert!(body.contains("approve-writes"), "{body}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn run_approve_writes_allows_write_in_one_shot() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_h = calls.clone();
+    let second_body = Arc::new(Mutex::new(String::new()));
+    let second_h = second_body.clone();
+    let write_args = json!({"path": "allowed.txt", "content": "approved write\n"}).to_string();
+    let server = TestServer::start(move |req| {
+        if !req.path.ends_with("/chat/completions") {
+            return MockResponse::json(404, b"{}".to_vec());
+        }
+        if calls_h.fetch_add(1, Ordering::SeqCst) == 1 {
+            *second_h.lock().unwrap() = String::from_utf8_lossy(&req.body).to_string();
+        }
+        let body = if calls_h.load(Ordering::SeqCst) == 1 {
+            sse(&[
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_write_2", "type": "function", "function": {"name": "write_file", "arguments": write_args}}]}}]}),
+                json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+            ])
+        } else {
+            sse_text("write allowed answer")
+        };
+        MockResponse::text(200, "text/event-stream", body)
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    write_config(&fx, &server, false);
+    let cfg = fx.config.display().to_string();
+
+    let out = run_bin(&args(&[
+        "run",
+        "--prompt",
+        "Write allowed.txt",
+        "--session",
+        "sess-write-allow",
+        "--approve-writes",
+        "--config",
+        &cfg,
+    ]))
+    .await;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fx.workspace.join("allowed.txt")).unwrap(),
+        "approved write\n"
+    );
+    let body = second_body.lock().unwrap().clone();
+    assert!(body.contains("bytes_written"), "{body}");
+}

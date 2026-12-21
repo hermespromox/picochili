@@ -1,0 +1,452 @@
+//! Owner approval gate for side-effecting tools.
+//!
+//! Read-only tools pass straight through to the workspace. `write_file` and
+//! `patch_file` are gated according to the active mode:
+//!
+//! * `Denied` (one-shot CLI without `--approve-writes`): return `Denied`.
+//! * `AutoApprove` (one-shot CLI with `--approve-writes`): mint a single-use
+//!   local approval bound to the validated arguments and execute the write.
+//! * `Broker` (daemon/Telegram): register a pending approval nonce, notify the
+//!   owner with a bounded description, and refuse to execute until the owner
+//!   sends `/approve <nonce>` (or `/deny <nonce>`).
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
+use pico_tools::approval::Approval;
+use pico_tools::schema::{validate_raw_arguments, ToolName, ValidatedArgs};
+use pico_tools::workspace::Workspace;
+
+use crate::config::Config;
+use crate::paths::{now_unix, RuntimePaths};
+
+/// Lifetime of a pending write approval.
+pub const APPROVAL_TTL_SECS: u64 = 300;
+/// Upper bound on the approval description exposed to the owner.
+pub const MAX_DESCRIPTION_BYTES: usize = 240;
+
+/// How mutating tool calls are handled for one turn.
+#[derive(Clone, Default)]
+pub enum WriteGate {
+    #[default]
+    Denied,
+    AutoApprove,
+    Broker(Arc<ApprovalBroker>),
+}
+
+struct PendingWrite {
+    name: String,
+    arguments: String,
+}
+
+struct ApprovalState {
+    pending: pico_tools::PendingApprovals,
+    writes: BTreeMap<String, PendingWrite>,
+}
+
+/// Shared approval broker between the turn worker and the Telegram handler.
+pub struct ApprovalBroker {
+    owner: String,
+    chat_id: i64,
+    config: Config,
+    paths: RuntimePaths,
+    state: Mutex<ApprovalState>,
+    notices: Mutex<Vec<(i64, String)>>,
+}
+
+impl ApprovalBroker {
+    pub fn new(config: &Config, paths: &RuntimePaths) -> Self {
+        Self {
+            owner: config.telegram.owner_id.to_string(),
+            chat_id: config.telegram.chat_id,
+            config: config.clone(),
+            paths: paths.clone(),
+            state: Mutex::new(ApprovalState {
+                pending: pico_tools::PendingApprovals::new(),
+                writes: BTreeMap::new(),
+            }),
+            notices: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Register a pending approval for a validated mutating tool call and
+    /// queue an owner notice containing the nonce.
+    fn request(&self, tool: ToolName, args: &ValidatedArgs) -> Result<String, String> {
+        let now = now_unix();
+        let description = describe_write(tool, args);
+        let (nonce, text) = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "approval state is unavailable".to_string())?;
+            let expired = state.pending.poll_expired(now);
+            for expired_nonce in expired {
+                state.writes.remove(&expired_nonce);
+            }
+            let approval = Approval {
+                operation: tool.as_str().to_string(),
+                args_digest: args.digest_hex(),
+                owner: self.owner.clone(),
+                expires_at_unix: now.saturating_add(APPROVAL_TTL_SECS),
+                nonce: "01234567".to_string(),
+            };
+            let nonce = state
+                .pending
+                .request(approval)
+                .map_err(|e| format!("approval request failed: {e}"))?;
+            state.writes.insert(
+                nonce.clone(),
+                PendingWrite {
+                    name: tool.as_str().to_string(),
+                    arguments: args.canonical_json(),
+                },
+            );
+            let text = format!(
+                "approval required: {description}\nreply /approve {nonce} to execute or /deny {nonce} to reject (expires in {APPROVAL_TTL_SECS}s)"
+            );
+            (nonce, text)
+        };
+        if let Ok(mut notices) = self.notices.lock() {
+            notices.push((self.chat_id, text));
+        }
+        Ok(nonce)
+    }
+
+    /// Approve a pending nonce and execute its stored write. Returns the
+    /// confirmation text for the owner.
+    pub fn approve(&self, owner: &str, nonce: &str, now: u64) -> Result<String, String> {
+        let (write, approval) = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "approval state is unavailable".to_string())?;
+            let approval = state
+                .pending
+                .approve(owner, nonce, now)
+                .map_err(|e| e.to_string())?;
+            let write = state
+                .writes
+                .remove(nonce)
+                .ok_or_else(|| "approval request details are unavailable".to_string())?;
+            (write, approval)
+        };
+        let mut workspace = crate::run::build_tool_workspace(&self.config, &self.paths)
+            .map_err(|e| format!("workspace unavailable: {}", e.message))?;
+        workspace.queue_approval(approval);
+        let outcome = workspace.execute(&write.name, &write.arguments);
+        let rendered = match outcome {
+            ToolOutcome::Ok(output) => format!("executed: {}", bound_text(&output, 512)),
+            ToolOutcome::Err(message) => format!("failed: {}", bound_text(&message, 512)),
+            ToolOutcome::Denied(reason) => format!("denied: {}", bound_text(&reason, 512)),
+        };
+        Ok(format!(
+            "approval {nonce} approved for {}; {rendered}",
+            write.name
+        ))
+    }
+
+    /// Deny a pending nonce without executing anything.
+    pub fn deny(&self, owner: &str, nonce: &str, now: u64) -> Result<String, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "approval state is unavailable".to_string())?;
+        let expired = state.pending.poll_expired(now);
+        for expired_nonce in expired {
+            state.writes.remove(&expired_nonce);
+        }
+        state
+            .pending
+            .deny(owner, nonce)
+            .map_err(|e| e.to_string())?;
+        state.writes.remove(nonce);
+        Ok(format!("approval {nonce} denied; no write was executed"))
+    }
+
+    /// Take all queued owner notices (chat_id, text).
+    pub fn drain_notices(&self) -> Vec<(i64, String)> {
+        match self.notices.lock() {
+            Ok(mut notices) => std::mem::take(&mut *notices),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn bound_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    if max_bytes <= 1 {
+        return String::new();
+    }
+    let mut out = truncate_utf8(text, max_bytes - 1).to_string();
+    out.push('…');
+    out
+}
+
+fn describe_write(tool: ToolName, args: &ValidatedArgs) -> String {
+    let description = match args {
+        ValidatedArgs::WriteFile(a) => format!(
+            "write_file path={} content={}B",
+            truncate_utf8(&a.path, 120),
+            a.content.len()
+        ),
+        ValidatedArgs::PatchFile(a) => format!(
+            "patch_file path={} old={}B new={}B",
+            truncate_utf8(&a.path, 120),
+            a.old.len(),
+            a.new.len()
+        ),
+        _ => tool.as_str().to_string(),
+    };
+    bound_text(&description, MAX_DESCRIPTION_BYTES)
+}
+
+static AUTO_NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn auto_nonce(now: u64) -> String {
+    format!(
+        "auto-{now}-{}",
+        AUTO_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Workspace wrapper that gates mutating tools before execution.
+pub struct GatedWorkspace {
+    inner: Workspace,
+    gate: WriteGate,
+    owner: String,
+}
+
+impl GatedWorkspace {
+    pub fn new(inner: Workspace, gate: WriteGate, owner: impl Into<String>) -> Self {
+        Self {
+            inner,
+            gate,
+            owner: owner.into(),
+        }
+    }
+}
+
+impl ToolExecutor for GatedWorkspace {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        let Some(tool) = ToolName::parse(name) else {
+            return self.inner.execute(name, arguments_json);
+        };
+        if !tool.is_mutating() {
+            return self.inner.execute(name, arguments_json);
+        }
+        match &self.gate {
+            WriteGate::Denied => ToolOutcome::Denied(format!(
+                "{name} is a write tool and requires owner approval; rerun `picohermes run` with --approve-writes to allow writes within the workspace"
+            )),
+            WriteGate::AutoApprove => {
+                let args = match validate_raw_arguments(tool, arguments_json) {
+                    Ok(args) => args,
+                    Err(err) => return ToolOutcome::Err(err.to_string()),
+                };
+                let now = now_unix();
+                let approval = Approval::for_call(
+                    name,
+                    &args,
+                    &self.owner,
+                    now,
+                    APPROVAL_TTL_SECS,
+                    auto_nonce(now),
+                );
+                self.inner.queue_approval(approval);
+                self.inner.execute(name, arguments_json)
+            }
+            WriteGate::Broker(broker) => {
+                let args = match validate_raw_arguments(tool, arguments_json) {
+                    Ok(args) => args,
+                    Err(err) => return ToolOutcome::Err(err.to_string()),
+                };
+                match broker.request(tool, &args) {
+                    Ok(nonce) => ToolOutcome::Denied(format!(
+                        "owner approval required for {name}: nonce={nonce}; the owner has been notified and the write will not execute until /approve {nonce} is received"
+                    )),
+                    Err(err) => ToolOutcome::Denied(format!("approval request failed: {err}")),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::paths::RuntimePaths;
+    use pico_agent::ToolExecutor;
+    use pico_tools::schema::validate_raw_arguments;
+    use tempfile::TempDir;
+
+    fn test_setup() -> (TempDir, Config, RuntimePaths) {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let data = root.join("data");
+        let work = root.join("work");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let key = root.join("key");
+        let token = root.join("token");
+        std::fs::write(&key, "k\n").unwrap();
+        std::fs::write(&token, "t\n").unwrap();
+        let text = format!(
+            r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "test-model"
+key_file = "{}"
+context_tokens = 8192
+reserve_output_tokens = 1024
+
+[telegram]
+token_file = "{}"
+owner_id = 42
+chat_id = 77
+
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+            data.display(),
+            work.display(),
+            key.display(),
+            token.display()
+        );
+        let config = Config::parse_str(&text).unwrap();
+        let paths = RuntimePaths::from_config(&config);
+        (tmp, config, paths)
+    }
+
+    fn write_request(path: &str, content: &str) -> (ToolName, ValidatedArgs, String) {
+        let args = serde_json::json!({"path": path, "content": content}).to_string();
+        let validated = validate_raw_arguments(ToolName::WriteFile, &args).unwrap();
+        (ToolName::WriteFile, validated, args)
+    }
+
+    #[test]
+    fn deny_path_does_not_write_file() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("a.txt", "secret body\n");
+        let nonce = broker.request(tool, &args).unwrap();
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].1.contains(&nonce));
+        assert!(!notices[0].1.contains("secret body"));
+
+        // Owner mismatch is rejected and leaves the request pending.
+        assert!(broker
+            .deny("999", &nonce, now_unix())
+            .unwrap_err()
+            .contains("owner"));
+        broker.deny("42", &nonce, now_unix()).unwrap();
+        assert!(!tmp.path().join("work/a.txt").exists());
+    }
+
+    #[test]
+    fn approve_path_writes_and_confirms() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("b.txt", "approved body\n");
+        let nonce = broker.request(tool, &args).unwrap();
+        let _ = broker.drain_notices();
+        let confirmation = broker.approve("42", &nonce, now_unix()).unwrap();
+        assert!(confirmation.contains(&nonce));
+        assert!(confirmation.contains("executed"));
+        let written = std::fs::read_to_string(tmp.path().join("work/b.txt")).unwrap();
+        assert_eq!(written, "approved body\n");
+        // Nonce is single-use.
+        assert!(broker.approve("42", &nonce, now_unix()).is_err());
+    }
+
+    #[test]
+    fn expired_approval_is_rejected_without_writing() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("c.txt", "late\n");
+        let nonce = broker.request(tool, &args).unwrap();
+        let _ = broker.drain_notices();
+        let err = broker
+            .approve("42", &nonce, now_unix() + APPROVAL_TTL_SECS + 1)
+            .unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        assert!(!tmp.path().join("work/c.txt").exists());
+    }
+
+    #[test]
+    fn gated_workspace_denies_without_flag_and_auto_approves_with_flag() {
+        let (tmp, config, paths) = test_setup();
+        let workspace = crate::run::build_tool_workspace(&config, &paths).unwrap();
+        let mut denied = GatedWorkspace::new(workspace, WriteGate::Denied, "42");
+        let outcome = denied.execute(
+            "write_file",
+            &serde_json::json!({"path": "d.txt", "content": "no"}).to_string(),
+        );
+        assert!(matches!(outcome, ToolOutcome::Denied(_)));
+        assert!(!tmp.path().join("work/d.txt").exists());
+
+        let workspace = crate::run::build_tool_workspace(&config, &paths).unwrap();
+        let mut auto = GatedWorkspace::new(workspace, WriteGate::AutoApprove, "42");
+        let outcome = auto.execute(
+            "write_file",
+            &serde_json::json!({"path": "e.txt", "content": "yes"}).to_string(),
+        );
+        assert!(matches!(outcome, ToolOutcome::Ok(_)), "{outcome:?}");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("work/e.txt")).unwrap(),
+            "yes"
+        );
+    }
+
+    #[test]
+    fn gated_workspace_broker_denies_and_queues_pending_nonce() {
+        let (_tmp, config, paths) = test_setup();
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let workspace = crate::run::build_tool_workspace(&config, &paths).unwrap();
+        let mut gated = GatedWorkspace::new(workspace, WriteGate::Broker(broker.clone()), "42");
+        let outcome = gated.execute(
+            "write_file",
+            &serde_json::json!({"path": "f.txt", "content": "later"}).to_string(),
+        );
+        match outcome {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("nonce="), "{reason}");
+                assert!(reason.contains("/approve "), "{reason}");
+            }
+            other => panic!("expected Denied, got {other:?}"),
+        }
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, 77);
+        assert!(notices[0].1.contains("/approve "));
+    }
+}

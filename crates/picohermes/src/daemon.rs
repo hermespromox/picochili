@@ -19,13 +19,14 @@ use serde_json::Value;
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::adapters::http_client_with_ca;
+use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::{Config, HostConfig};
 use crate::exit::ExitCode;
 use crate::paths::{
     generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
 };
 use crate::probe_cli::{gateway_outcome, run_host_probe};
-use crate::run::execute_turn;
+use crate::run::execute_turn_with;
 use crate::status::{write_status, StatusSnapshot};
 
 #[derive(Debug)]
@@ -233,6 +234,7 @@ struct DaemonTelegramHandler {
     session: Arc<Mutex<String>>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
+    broker: Arc<ApprovalBroker>,
 }
 
 impl DaemonTelegramHandler {
@@ -373,6 +375,50 @@ impl TelegramHandler for DaemonTelegramHandler {
             Ok(None)
         })
     }
+
+    fn on_approve(&mut self, nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let broker = self.broker.clone();
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        let nonce = nonce.to_string();
+        Box::pin(async move {
+            let text = match broker.approve(broker.owner(), &nonce, now_unix()) {
+                Ok(confirmation) => confirmation,
+                Err(err) => format!("approval failed: {err}"),
+            };
+            let _ = enqueue_outbox(
+                &outbox_tx,
+                chat_id,
+                format!("approval:{nonce}"),
+                text,
+                false,
+            )
+            .await;
+            Ok(None)
+        })
+    }
+
+    fn on_deny(&mut self, nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let broker = self.broker.clone();
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        let nonce = nonce.to_string();
+        Box::pin(async move {
+            let text = match broker.deny(broker.owner(), &nonce, now_unix()) {
+                Ok(confirmation) => confirmation,
+                Err(err) => format!("deny failed: {err}"),
+            };
+            let _ = enqueue_outbox(
+                &outbox_tx,
+                chat_id,
+                format!("approval:{nonce}"),
+                text,
+                false,
+            )
+            .await;
+            Ok(None)
+        })
+    }
 }
 
 async fn sleep_or_stop(secs: u64, stop: &mut StopToken) {
@@ -391,6 +437,7 @@ struct TelegramTaskArgs {
     session: Arc<Mutex<String>>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
+    broker: Arc<ApprovalBroker>,
     stop: StopToken,
 }
 
@@ -404,6 +451,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         session,
         active_cancel,
         status,
+        broker,
         stop,
     } = args;
     let mut stop = stop;
@@ -428,6 +476,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         session,
         active_cancel,
         status: status.clone(),
+        broker,
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -495,6 +544,29 @@ async fn process_outbox_command(
     Ok(())
 }
 
+/// Merge stale undelivered transitions per incident into one combined timeline
+/// message before delivery. Returns the number of incidents coalesced.
+fn coalesce_stale_timelines(outbox: &mut DurableOutbox) -> Result<usize, String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for record in outbox.records() {
+        if !record.delivered && !record.superseded {
+            *counts.entry(record.incident_id.clone()).or_default() += 1;
+        }
+    }
+    let mut merged = 0usize;
+    for (incident_id, count) in counts {
+        if count > 1
+            && outbox
+                .coalesce_timeline(&incident_id)
+                .map_err(|e| format!("outbox coalesce_timeline failed: {e:?}"))?
+                .is_some()
+        {
+            merged += 1;
+        }
+    }
+    Ok(merged)
+}
+
 async fn deliver_due(
     outbox: &mut DurableOutbox,
     bot: Option<&Bot>,
@@ -503,6 +575,9 @@ async fn deliver_due(
     let Some(bot) = bot else {
         return;
     };
+    if let Err(err) = coalesce_stale_timelines(outbox) {
+        status_update(status, |s| s.last_error = Some(err));
+    }
     let now = now_unix();
     let due: Vec<DurableRecord> = outbox.due(now).into_iter().cloned().collect();
     for record in due {
@@ -696,6 +771,20 @@ fn save_scheduler_state(path: &Path, state: &SchedulerState) -> Result<(), Strin
     pico_store::fsutil::atomic_write(path, &bytes).map_err(|e| e.to_string())
 }
 
+/// Build a host monitor honoring the configured incident thresholds.
+fn build_monitor(
+    host: &HostConfig,
+    paths: &RuntimePaths,
+    clock: Arc<dyn Clock + Send + Sync>,
+) -> MonitorService {
+    MonitorService::new(host.node.clone(), clock)
+        .with_alias(host.alias.clone())
+        .with_probe_interval(host.interval_secs)
+        .with_probe_timeout(5)
+        .with_thresholds(host.failures_to_open, host.successes_to_close)
+        .with_state_path(paths.monitor_state_path(&host.alias))
+}
+
 async fn run_scheduler_task(
     config: Config,
     paths: RuntimePaths,
@@ -714,11 +803,7 @@ async fn run_scheduler_task(
             format!("probe:{}", host.alias),
             Schedule::interval(host.interval_secs, 0),
         ));
-        let monitor = MonitorService::new(host.node.clone(), clock.clone())
-            .with_alias(host.alias.clone())
-            .with_probe_interval(host.interval_secs)
-            .with_probe_timeout(5)
-            .with_state_path(paths.monitor_state_path(&host.alias));
+        let monitor = build_monitor(host, &paths, clock.clone());
         monitors.insert(host.alias.clone(), monitor);
         probes.insert(
             host.alias.clone(),
@@ -779,6 +864,7 @@ async fn run_turn_worker(
     outbox_tx: mpsc::Sender<OutboxCommand>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
+    broker: Arc<ApprovalBroker>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -789,16 +875,39 @@ async fn run_turn_worker(
             s.active_turn = true;
             s.queued_turns = rx.len();
         });
-        let result = execute_turn(
+        let result = execute_turn_with(
             &config,
             &paths,
             request.session.as_deref(),
             &request.prompt,
             Some(cancel),
+            WriteGate::Broker(broker.clone()),
         )
         .await;
         if let Ok(mut guard) = active_cancel.lock() {
             *guard = None;
+        }
+        for (chat_id, notice) in broker.drain_notices() {
+            let _ = enqueue_outbox(
+                &outbox_tx,
+                chat_id,
+                format!("approval:{}", now_unix()),
+                notice,
+                false,
+            )
+            .await;
+        }
+        match &result {
+            Ok(report) => {
+                for notice in &report.notices {
+                    eprintln!("notice: {notice}");
+                }
+            }
+            Err(err) => {
+                for notice in &err.notices {
+                    eprintln!("notice: {notice}");
+                }
+            }
         }
         status_update(&status, |s| {
             s.active_turn = false;
@@ -906,6 +1015,7 @@ async fn run_daemon_async(
     let (turn_tx, turn_rx) = mpsc::channel::<TurnRequest>(config.limits.queue_depth);
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+    let broker = Arc::new(ApprovalBroker::new(&config, &paths));
 
     let mut handles = Vec::new();
 
@@ -927,6 +1037,7 @@ async fn run_daemon_async(
         let paths_for_worker = paths.clone();
         let status = status.clone();
         let active_cancel = active_cancel.clone();
+        let worker_broker = broker.clone();
         handles.push(tokio::task::spawn_local(run_turn_worker(
             cfg,
             paths_for_worker,
@@ -934,6 +1045,7 @@ async fn run_daemon_async(
             outbox_tx.clone(),
             active_cancel,
             status,
+            worker_broker,
         )));
     }
     {
@@ -961,6 +1073,7 @@ async fn run_daemon_async(
         let turn = turn_tx.clone();
         let session = session.clone();
         let active_cancel = active_cancel.clone();
+        let telegram_broker = broker.clone();
         handles.push(tokio::task::spawn_local(run_telegram_task(
             TelegramTaskArgs {
                 config: cfg,
@@ -971,6 +1084,7 @@ async fn run_daemon_async(
                 session,
                 active_cancel,
                 status,
+                broker: telegram_broker,
                 stop,
             },
         )));
@@ -1015,4 +1129,91 @@ pub fn run(config: Config, config_path: &Path) -> Result<Vec<String>, DaemonErro
         .map_err(|e| DaemonError::storage(format!("cannot build runtime: {e}")))?;
     let local = tokio::task::LocalSet::new();
     runtime.block_on(local.run_until(run_daemon_async(config, config_path.to_path_buf())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    struct FixedTestClock;
+    impl Clock for FixedTestClock {
+        fn now_secs(&self) -> u64 {
+            1_000
+        }
+    }
+
+    fn test_config(root: &Path) -> Config {
+        let text = format!(
+            r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/key"
+context_tokens = 8192
+reserve_output_tokens = 1024
+
+[telegram]
+token_file = "/nonexistent/token"
+owner_id = 42
+chat_id = 77
+
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+
+[[hosts]]
+alias = "lab"
+url = "https://pve.internalhost.net:8006"
+node = "pve"
+ca_file = "/etc/pve-ca.pem"
+token_file = "/nonexistent/pve-token"
+interval_secs = 30
+failures_to_open = 5
+successes_to_close = 4
+"#,
+            root.join("data").display(),
+            root.join("work").display(),
+        );
+        Config::parse_str(&text).unwrap()
+    }
+
+    #[test]
+    fn monitor_builder_honors_host_thresholds() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let host = &config.hosts[0];
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedTestClock);
+        let monitor = build_monitor(host, &paths, clock);
+        assert_eq!(monitor.tracker().failures_to_open(), 5);
+        assert_eq!(monitor.tracker().successes_to_resolve(), 4);
+    }
+
+    #[test]
+    fn stale_incident_transitions_are_coalesced_before_delivery() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("outbox.jsonl");
+        let mut outbox = DurableOutbox::open(&path).unwrap();
+        outbox.enqueue(77, "incident:1", "down at 1", 10).unwrap();
+        outbox.enqueue(77, "incident:1", "up at 2", 20).unwrap();
+        outbox.enqueue(77, "incident:1", "down at 3", 30).unwrap();
+        let merged = coalesce_stale_timelines(&mut outbox).unwrap();
+        assert_eq!(merged, 1);
+        let active: Vec<_> = outbox
+            .records()
+            .iter()
+            .filter(|r| !r.delivered && !r.superseded)
+            .collect();
+        assert_eq!(active.len(), 1);
+        assert!(active[0].text.contains("down at 1"));
+        assert!(active[0].text.contains("down at 3"));
+    }
 }
