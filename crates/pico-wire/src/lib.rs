@@ -20,6 +20,7 @@ pub mod sse;
 pub mod stream;
 pub mod telegram;
 pub mod tls;
+pub mod webhook;
 
 pub use client::{HttpClient, HttpResponse};
 pub use error::{HttpError, HttpLimits};
