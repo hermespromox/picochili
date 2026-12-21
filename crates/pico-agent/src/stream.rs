@@ -218,6 +218,16 @@ impl ToolCallAssembler {
     /// any further event is rejected.
     pub fn apply(&mut self, event: StreamEvent) -> Result<(), AssemblyError> {
         if self.completion.is_some() || !self.errors.is_empty() {
+            // Real OpenAI-compatible providers may emit a trailing usage chunk
+            // after the finish_reason chunk (stream_options.include_usage).
+            // Usage carries no content and is safe to accept; anything else
+            // after completion stays a protocol error.
+            if self.errors.is_empty() {
+                if let StreamEvent::Usage(usage) = event {
+                    self.usage = Some(usage);
+                    return Ok(());
+                }
+            }
             return Err(AssemblyError::EventAfterCompletion);
         }
         match event {
@@ -481,5 +491,36 @@ mod tests {
             .apply(delta(0, Some("id"), Some("tool"), "{\"a\":\"123\"}"))
             .unwrap_err();
         assert!(matches!(err, AssemblyError::AssembledEventTooLarge { .. }));
+    }
+
+    #[test]
+    fn trailing_usage_after_completion_is_accepted_but_content_is_not() {
+        // OpenAI stream_options.include_usage sends a final usage chunk after
+        // the finish_reason chunk; it must not fail an otherwise valid turn.
+        let mut asm = ToolCallAssembler::new();
+        asm.apply(StreamEvent::TextDelta("done".into())).unwrap();
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: Some("stop".into()),
+        }))
+        .unwrap();
+        asm.apply(StreamEvent::Usage(Usage {
+            input_tokens: 8,
+            output_tokens: 2,
+        }))
+        .unwrap();
+        let done = asm.finish().unwrap();
+        assert_eq!(done.text, "done");
+        assert_eq!(done.usage.unwrap().output_tokens, 2);
+
+        let mut asm = ToolCallAssembler::new();
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: None,
+        }))
+        .unwrap();
+        assert_eq!(
+            asm.apply(StreamEvent::TextDelta("late".into()))
+                .unwrap_err(),
+            AssemblyError::EventAfterCompletion
+        );
     }
 }
