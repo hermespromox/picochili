@@ -25,6 +25,9 @@ pub struct Config {
     /// scheduler keeps the daily model job disabled; probes still run.
     #[serde(default)]
     pub daily_model_prompt: Option<String>,
+    /// Optional additional chat channels (Discord, Slack, Mattermost, Matrix).
+    #[serde(default)]
+    pub channels: ChannelsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +39,36 @@ pub struct ProviderConfig {
     pub key_file: PathBuf,
     pub context_tokens: usize,
     pub reserve_output_tokens: usize,
+    /// Optional base-URL preset for openai-compatible providers (`deepseek`,
+    /// `openrouter`, ...). Fills `base_url` when it is empty or `"preset"`.
+    #[serde(default)]
+    pub preset: Option<String>,
     /// Optional extra PEM trust root for a private provider endpoint.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelsConfig {
+    #[serde(default)]
+    pub discord: Option<ChannelConfig>,
+    #[serde(default)]
+    pub slack: Option<ChannelConfig>,
+    #[serde(default)]
+    pub mattermost: Option<ChannelConfig>,
+    #[serde(default)]
+    pub matrix: Option<ChannelConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelConfig {
+    pub token_file: PathBuf,
+    pub owner_id: String,
+    pub chat_id: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
 }
@@ -220,6 +252,141 @@ fn is_placeholder_model(model: &str) -> bool {
         || model.is_empty()
 }
 
+/// Normalize a provider kind to its canonical lowercase form.
+pub fn normalize_provider_kind(kind: &str) -> String {
+    kind.trim().to_ascii_lowercase()
+}
+
+/// Validate an HTTP(S) URL, allowing plain HTTP only for loopback endpoints
+/// (local model servers such as Ollama/LM Studio).
+fn validate_provider_url(url: &str, context: &str) -> Result<(), ConfigError> {
+    if let Some(rest) = url.strip_prefix("http://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let loopback = authority == "127.0.0.1"
+            || authority.starts_with("127.0.0.1:")
+            || authority == "localhost"
+            || authority.starts_with("localhost:")
+            || authority == "[::1]"
+            || authority.starts_with("[::1]:");
+        if loopback {
+            return Ok(());
+        }
+        return Err(validation(format!("{context} must use https://")));
+    }
+    https_host(url).map_err(|reason| validation(format!("{context} {reason}")))?;
+    Ok(())
+}
+
+impl ProviderConfig {
+    /// Resolve the effective provider base URL, applying presets.
+    pub fn effective_base_url(&self) -> Result<String, ConfigError> {
+        let kind = normalize_provider_kind(&self.kind);
+        if !matches!(kind.as_str(), "openai-compatible" | "anthropic" | "gemini") {
+            return Err(validation(format!(
+                "provider.kind must be `openai-compatible`, `anthropic` or `gemini`, got `{}`",
+                self.kind
+            )));
+        }
+        let base = self.base_url.trim();
+        let use_preset = base.is_empty() || base.eq_ignore_ascii_case("preset");
+        let preset = self
+            .preset
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if preset.is_some() && kind != "openai-compatible" {
+            return Err(validation(
+                "provider.preset is only valid for provider.kind `openai-compatible`",
+            ));
+        }
+        if use_preset {
+            let Some(name) = preset else {
+                return Err(validation(
+                    "provider.base_url is required unless provider.preset is set",
+                ));
+            };
+            let url = pico_wire::presets::openai_compatible_preset(name)
+                .ok_or_else(|| validation(format!("unknown provider.preset `{name}`")))?;
+            return Ok(url.to_string());
+        }
+        Ok(self.base_url.clone())
+    }
+}
+
+impl ChannelConfig {
+    /// Resolve the channel base URL, filling known defaults at wiring time.
+    pub fn effective_base_url(&self, channel: &str) -> Result<String, ConfigError> {
+        let explicit = self
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+        match channel {
+            "discord" => Ok(explicit.unwrap_or("https://discord.com").to_string()),
+            "slack" => Ok(explicit.unwrap_or("https://slack.com/api").to_string()),
+            "mattermost" => explicit
+                .map(str::to_string)
+                .ok_or_else(|| validation("channels.mattermost.base_url is required")),
+            "matrix" => explicit
+                .map(str::to_string)
+                .ok_or_else(|| validation("channels.matrix.base_url is required")),
+            other => Err(validation(format!("unknown channel `{other}`"))),
+        }
+    }
+}
+
+impl ChannelsConfig {
+    /// Names of the configured optional chat channels in stable order.
+    pub fn enabled_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.discord.is_some() {
+            names.push("discord");
+        }
+        if self.slack.is_some() {
+            names.push("slack");
+        }
+        if self.mattermost.is_some() {
+            names.push("mattermost");
+        }
+        if self.matrix.is_some() {
+            names.push("matrix");
+        }
+        names
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let entries: [(&str, &Option<ChannelConfig>); 4] = [
+            ("discord", &self.discord),
+            ("slack", &self.slack),
+            ("mattermost", &self.mattermost),
+            ("matrix", &self.matrix),
+        ];
+        for (name, channel) in entries {
+            let Some(channel) = channel else {
+                continue;
+            };
+            if channel.token_file.as_os_str().is_empty() {
+                return Err(validation(format!(
+                    "channels.{name}.token_file must not be empty"
+                )));
+            }
+            if channel.owner_id.trim().is_empty() {
+                return Err(validation(format!(
+                    "channels.{name}.owner_id must not be empty"
+                )));
+            }
+            if channel.chat_id.trim().is_empty() {
+                return Err(validation(format!(
+                    "channels.{name}.chat_id must not be empty"
+                )));
+            }
+            let base = channel.effective_base_url(name)?;
+            validate_provider_url(&base, &format!("channels.{name}.base_url"))?;
+        }
+        Ok(())
+    }
+}
+
 impl Config {
     /// Parse and semantically validate a TOML configuration string.
     /// Placeholder endpoint rejection is a separate production check so the
@@ -253,20 +420,15 @@ impl Config {
         if self.workspace.as_os_str().is_empty() {
             return Err(validation("workspace must not be empty"));
         }
-        if self.provider.kind != "openai-compatible" {
-            return Err(validation(format!(
-                "provider.kind must be `openai-compatible`, got `{}`",
-                self.provider.kind
-            )));
-        }
-        https_host(&self.provider.base_url)
-            .map_err(|reason| validation(format!("provider.base_url {reason}")))?;
+        let base_url = self.provider.effective_base_url()?;
+        validate_provider_url(&base_url, "provider.base_url")?;
         if self.provider.model.trim().is_empty() {
             return Err(validation("provider.model must not be empty"));
         }
         if self.provider.key_file.as_os_str().is_empty() {
             return Err(validation("provider.key_file must not be empty"));
         }
+        self.channels.validate()?;
         if self.provider.context_tokens == 0
             || self.provider.reserve_output_tokens == 0
             || self.provider.context_tokens <= self.provider.reserve_output_tokens
@@ -344,10 +506,10 @@ impl Config {
     /// Reject example/placeholder endpoints and model names for a production
     /// load. The spec example uses `.invalid` hosts and a placeholder model.
     pub fn validate_production(&self) -> Result<(), ConfigError> {
-        let base_host =
-            https_host(&self.provider.base_url).map_err(|reason| ConfigError::Validation {
-                message: format!("provider.base_url {reason}"),
-            })?;
+        let effective = self.provider.effective_base_url()?;
+        let base_host = https_host(&effective).map_err(|reason| ConfigError::Validation {
+            message: format!("provider.base_url {reason}"),
+        })?;
         if is_placeholder_host(&base_host) {
             return Err(ConfigError::Placeholder {
                 field: "provider.base_url",
@@ -628,5 +790,137 @@ successes_to_close = 2
         let err = Config::load(missing).unwrap_err();
         assert!(matches!(err, ConfigError::Io { .. }));
         assert!(err.to_string().contains("config.toml"));
+    }
+
+    #[test]
+    fn preset_fills_base_url_for_openai_compatible() {
+        let text = VALID_EXAMPLE.replace(
+            "base_url = \"https://llm.example.invalid/v1\"",
+            "base_url = \"\"\npreset = \"deepseek\"",
+        );
+        let config = Config::parse_str(&text).unwrap();
+        assert_eq!(config.provider.preset.as_deref(), Some("deepseek"));
+        assert_eq!(
+            config.provider.effective_base_url().unwrap(),
+            "https://api.deepseek.com/v1"
+        );
+
+        // base_url = "preset" is also accepted and fills from the preset.
+        let text = VALID_EXAMPLE.replace(
+            "base_url = \"https://llm.example.invalid/v1\"",
+            "base_url = \"preset\"\npreset = \"DEEPSEEK\"",
+        );
+        let config = Config::parse_str(&text).unwrap();
+        assert_eq!(
+            config.provider.effective_base_url().unwrap(),
+            "https://api.deepseek.com/v1"
+        );
+    }
+
+    #[test]
+    fn anthropic_and_gemini_kinds_are_accepted() {
+        for kind in ["anthropic", "Gemini", "ANTHROPIC"] {
+            let text = VALID_EXAMPLE.replace(
+                "kind = \"openai-compatible\"",
+                &format!("kind = \"{kind}\""),
+            );
+            let config = Config::parse_str(&text).unwrap();
+            assert_eq!(config.provider.kind, kind);
+            assert_eq!(
+                config.provider.effective_base_url().unwrap(),
+                "https://llm.example.invalid/v1"
+            );
+        }
+
+        // Preset is rejected for non-openai-compatible kinds.
+        let text = VALID_EXAMPLE
+            .replace("kind = \"openai-compatible\"", "kind = \"anthropic\"")
+            .replace(
+                "base_url = \"https://llm.example.invalid/v1\"",
+                "base_url = \"preset\"\npreset = \"deepseek\"",
+            );
+        let err = Config::parse_str(&text).unwrap_err();
+        assert!(err.to_string().contains("preset"), "{err}");
+    }
+
+    #[test]
+    fn unknown_preset_is_rejected() {
+        let text = VALID_EXAMPLE.replace(
+            "base_url = \"https://llm.example.invalid/v1\"",
+            "base_url = \"\"\npreset = \"not-a-real-preset\"",
+        );
+        let err = Config::parse_str(&text).unwrap_err();
+        assert!(err.to_string().contains("unknown provider.preset"), "{err}");
+
+        // Empty base_url without a preset is rejected.
+        let text = VALID_EXAMPLE.replace(
+            "base_url = \"https://llm.example.invalid/v1\"",
+            "base_url = \"\"",
+        );
+        let err = Config::parse_str(&text).unwrap_err();
+        assert!(err.to_string().contains("provider.base_url"), "{err}");
+    }
+
+    #[test]
+    fn channels_section_parses_and_validates() {
+        let text = format!(
+            "{VALID_EXAMPLE}\n[channels.slack]\ntoken_file = \"/etc/slack\"\nowner_id = \"U1\"\nchat_id = \"C1\"\n\n[channels.discord]\ntoken_file = \"/etc/discord\"\nowner_id = \"1\"\nchat_id = \"2\"\n"
+        );
+        let config = Config::parse_str(&text).unwrap();
+        assert_eq!(config.channels.enabled_names(), vec!["discord", "slack"]);
+        assert_eq!(
+            config
+                .channels
+                .slack
+                .as_ref()
+                .unwrap()
+                .effective_base_url("slack")
+                .unwrap(),
+            "https://slack.com/api"
+        );
+        assert_eq!(
+            config
+                .channels
+                .discord
+                .as_ref()
+                .unwrap()
+                .effective_base_url("discord")
+                .unwrap(),
+            "https://discord.com"
+        );
+        assert_eq!(config.channels.slack.as_ref().unwrap().owner_id, "U1");
+
+        // Mattermost and Matrix require an explicit base_url.
+        let mattermost = format!(
+            "{VALID_EXAMPLE}\n[channels.mattermost]\ntoken_file = \"/etc/mm\"\nowner_id = \"u\"\nchat_id = \"c\"\n"
+        );
+        let err = Config::parse_str(&mattermost).unwrap_err();
+        assert!(
+            err.to_string().contains("channels.mattermost.base_url"),
+            "{err}"
+        );
+
+        let matrix = format!(
+            "{VALID_EXAMPLE}\n[channels.matrix]\ntoken_file = \"/etc/mx\"\nowner_id = \"@u:ex\"\nchat_id = \"!r:ex\"\nbase_url = \"https://matrix.internalhost.net\"\n"
+        );
+        let config = Config::parse_str(&matrix).unwrap();
+        assert_eq!(config.channels.enabled_names(), vec!["matrix"]);
+        assert_eq!(
+            config.channels.matrix.as_ref().unwrap().base_url.as_deref(),
+            Some("https://matrix.internalhost.net")
+        );
+
+        // Unknown channel keys still fail closed.
+        let bad = format!(
+            "{VALID_EXAMPLE}\n[channels.telegram]\ntoken_file = \"/etc/t\"\nowner_id = \"1\"\nchat_id = \"2\"\n"
+        );
+        let err = Config::parse_str(&bad).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_field = format!(
+            "{VALID_EXAMPLE}\n[channels.slack]\ntoken_file = \"/etc/s\"\nowner_id = \"U\"\nchat_id = \"C\"\nextra = true\n"
+        );
+        let err = Config::parse_str(&bad_field).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 }

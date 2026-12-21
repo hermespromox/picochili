@@ -22,6 +22,9 @@ pub struct StatusSnapshot {
     pub model_turns_enabled: bool,
     pub telegram_configured: bool,
     pub telegram_polling: bool,
+    /// Optional chat channels configured alongside Telegram.
+    #[serde(default)]
+    pub channels: Vec<String>,
     pub hosts: Vec<String>,
     pub active_turn: bool,
     pub queued_turns: usize,
@@ -43,6 +46,12 @@ impl StatusSnapshot {
             model_turns_enabled: config.model_turns_enabled(),
             telegram_configured: config.telegram.token_file.is_file(),
             telegram_polling: false,
+            channels: config
+                .channels
+                .enabled_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
             hosts: config.hosts.iter().map(|h| h.alias.clone()).collect(),
             active_turn: false,
             queued_turns: 0,
@@ -144,6 +153,9 @@ pub fn status_lines(
                 "telegram: configured={} polling={}",
                 snap.telegram_configured, snap.telegram_polling
             ));
+            if !snap.channels.is_empty() {
+                lines.push(format!("channels: {}", snap.channels.join(", ")));
+            }
             lines.push(format!("hosts: {}", snap.hosts.join(", ")));
             lines.push(format!(
                 "turns: active={} queued={}/{}",

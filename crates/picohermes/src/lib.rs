@@ -25,7 +25,8 @@ pub mod status;
 
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{
-    Config, ConfigError, HostConfig, LimitsConfig, ModelTurnsStatus, ProviderConfig, TelegramConfig,
+    ChannelConfig, ChannelsConfig, Config, ConfigError, HostConfig, LimitsConfig, ModelTurnsStatus,
+    ProviderConfig, TelegramConfig,
 };
 pub use exit::ExitCode;
 pub use redact::{redact_secrets, Redactor, REDACTED};

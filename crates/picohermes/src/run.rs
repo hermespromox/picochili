@@ -20,7 +20,7 @@ use pico_tools::schema::{ToolName, ToolRegistry};
 use pico_tools::Workspace;
 use serde_json::{json, Value};
 
-use crate::adapters::{http_client_with_ca, OpenAiModelClient, StoreSearch};
+use crate::adapters::{build_model_client, http_client_with_ca, StoreSearch};
 use crate::agent_tools::build_agent_tools;
 use crate::approvals::WriteGate;
 use crate::config::Config;
@@ -587,10 +587,8 @@ pub async fn execute_turn_with(
 
     let http =
         http_client_with_ca(config.provider.ca_file.as_deref()).map_err(RunError::upstream)?;
-    let wire_client =
-        pico_wire::openai::OpenAiClient::new(http, config.provider.base_url.clone(), api_key);
-    let max_tokens = u32::try_from(config.provider.reserve_output_tokens).ok();
-    let model = OpenAiModelClient::new(wire_client, config.provider.model.clone(), max_tokens);
+    let model =
+        build_model_client(&http, &config.provider, Some(api_key)).map_err(RunError::upstream)?;
 
     let mut input = TurnInput::new(prompt)
         .with_messages(messages)
@@ -603,7 +601,7 @@ pub async fn execute_turn_with(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(&model, &mut tools, input, &mut |_event| {}).await;
+    let outcome = run_turn(model.as_ref(), &mut tools, input, &mut |_event| {}).await;
     // Owner notices for pending memory/skill proposals raised during the turn.
     notices.extend(tools.drain_owner_notices());
 

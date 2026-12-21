@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::CancelToken;
+use pico_gateway::chat::{ChatHandler, ChatService};
 use pico_gateway::{
     chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
     DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
@@ -17,10 +18,11 @@ use pico_wire::telegram::Bot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::oneshot;
 
-use crate::adapters::http_client_with_ca;
+use crate::adapters::{build_chat_api, http_client_with_ca, FileChatState};
 use crate::approvals::{ApprovalBroker, WriteGate};
-use crate::config::{Config, HostConfig};
+use crate::config::{ChannelConfig, Config, HostConfig};
 use crate::exit::ExitCode;
 use crate::paths::{
     generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
@@ -64,7 +66,13 @@ impl Clock for SystemClock {
 
 enum TurnNotify {
     None,
-    TelegramOutbox { chat_id: i64 },
+    TelegramOutbox {
+        chat_id: i64,
+    },
+    /// Reply text is delivered back to the originating generic chat channel.
+    ChatReply {
+        reply: oneshot::Sender<String>,
+    },
 }
 
 struct TurnRequest {
@@ -417,6 +425,169 @@ impl TelegramHandler for DaemonTelegramHandler {
             )
             .await;
             Ok(None)
+        })
+    }
+}
+
+/// Command/turn/approval handler shared by generic chat channels. Unlike the
+/// Telegram handler, replies are returned to `ChatService` (sent on the
+/// originating channel) rather than queued through Telegram's outbox.
+struct DaemonChatHandler {
+    turn_tx: mpsc::Sender<TurnRequest>,
+    session: Arc<Mutex<String>>,
+    active_cancel: Arc<Mutex<Option<CancelToken>>>,
+    status: Arc<Mutex<StatusSnapshot>>,
+    broker: Arc<ApprovalBroker>,
+    channel_name: String,
+    reply_timeout_secs: u64,
+}
+
+impl DaemonChatHandler {
+    fn current_session(&self) -> String {
+        self.session
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| self.channel_name.clone())
+    }
+
+    fn status_summary(&self) -> String {
+        let Ok(snapshot) = self.status.lock() else {
+            return "PicoHermes status unavailable".to_string();
+        };
+        format!(
+            "PicoHermes state={} model_turns={} telegram={} hosts={} active_turn={} queued={}/{}",
+            if snapshot.running {
+                "running"
+            } else {
+                "stopped"
+            },
+            if snapshot.model_turns_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            if snapshot.telegram_configured {
+                "configured"
+            } else {
+                "disabled"
+            },
+            snapshot.hosts.join(","),
+            snapshot.active_turn,
+            snapshot.queued_turns,
+            snapshot.queue_depth
+        )
+    }
+}
+
+impl ChatHandler for DaemonChatHandler {
+    fn on_text(&mut self, text: &str) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let request = TurnRequest {
+            prompt: text.to_string(),
+            session: Some(self.current_session()),
+            notify: TurnNotify::ChatReply { reply: reply_tx },
+        };
+        let turn_tx = self.turn_tx.clone();
+        let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
+        Box::pin(async move {
+            match turn_tx.try_send(request) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    return Ok(vec![
+                        "PicoHermes is busy: the turn queue is full. Health checks continue."
+                            .to_string(),
+                    ]);
+                }
+                Err(TrySendError::Closed(_)) => {
+                    return Ok(vec!["error: turn worker is unavailable".to_string()]);
+                }
+            }
+            match tokio::time::timeout(timeout, reply_rx).await {
+                Ok(Ok(text)) => Ok(vec![text]),
+                Ok(Err(_)) => Ok(vec!["error: turn worker dropped the reply".to_string()]),
+                Err(_) => Ok(vec![
+                    "error: timed out waiting for the model turn".to_string()
+                ]),
+            }
+        })
+    }
+
+    fn on_command(&mut self, command: Command) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let session_handle = self.session.clone();
+        let cancel_handle = self.active_cancel.clone();
+        let summary = self.status_summary();
+        let current = self.current_session();
+        let channel_name = self.channel_name.clone();
+        Box::pin(async move {
+            let reply = match command {
+                Command::Status => summary,
+                Command::Cancel => {
+                    let cancelled = match cancel_handle.lock() {
+                        Ok(guard) => {
+                            if let Some(token) = guard.as_ref() {
+                                token.cancel();
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Err(_) => false,
+                    };
+                    if cancelled {
+                        "cancel requested for the active turn".to_string()
+                    } else {
+                        "no active model turn to cancel".to_string()
+                    }
+                }
+                Command::New => {
+                    let fresh = generate_session_id(&channel_name);
+                    if let Ok(mut guard) = session_handle.lock() {
+                        *guard = fresh.clone();
+                    }
+                    format!("new session: {fresh}")
+                }
+                Command::Resume { session } => match session {
+                    Some(id) => match validate_session_id(&id) {
+                        Ok(()) => {
+                            if let Ok(mut guard) = session_handle.lock() {
+                                *guard = id.clone();
+                            }
+                            format!("resumed session: {id}")
+                        }
+                        Err((_, _, message)) => format!("error: {message}"),
+                    },
+                    None => format!("current session: {current}"),
+                },
+                Command::Help => {
+                    "PicoHermes commands: /status /cancel /new /resume [id] /help".to_string()
+                }
+                Command::Unknown(name) => format!("unknown command /{name}; try /help"),
+            };
+            Ok(Some(reply))
+        })
+    }
+
+    fn on_approve(&mut self, nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let broker = self.broker.clone();
+        let nonce = nonce.to_string();
+        Box::pin(async move {
+            let text = match broker.approve(broker.owner(), &nonce, now_unix()) {
+                Ok(confirmation) => confirmation,
+                Err(err) => format!("approval failed: {err}"),
+            };
+            Ok(Some(text))
+        })
+    }
+
+    fn on_deny(&mut self, nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let broker = self.broker.clone();
+        let nonce = nonce.to_string();
+        Box::pin(async move {
+            let text = match broker.deny(broker.owner(), &nonce, now_unix()) {
+                Ok(confirmation) => confirmation,
+                Err(err) => format!("deny failed: {err}"),
+            };
+            Ok(Some(text))
         })
     }
 }
@@ -945,8 +1116,66 @@ async fn run_turn_worker(
                 )
                 .await;
             }
+            TurnNotify::ChatReply { reply } => {
+                let mut text = match result {
+                    Ok(report) => report.final_text,
+                    Err(err) => err
+                        .final_text
+                        .unwrap_or_else(|| format!("error: {}", err.message)),
+                };
+                for notice in &notices {
+                    if notice.starts_with("pending memory proposal")
+                        || notice.starts_with("pending skill proposal")
+                    {
+                        text.push_str("\n\n");
+                        text.push_str(notice);
+                    }
+                }
+                let _ = reply.send(text);
+            }
         }
     }
+}
+
+async fn run_channel_task(mut service: ChatService, stop: StopToken) {
+    let mut stop = stop;
+    loop {
+        if stop.is_stopped() {
+            break;
+        }
+        match service.poll_once().await {
+            Ok(report) => {
+                if report.messages == 0 && !stop.is_stopped() {
+                    sleep_or_stop(3, &mut stop).await;
+                }
+            }
+            Err(err) => {
+                if stop.is_stopped() {
+                    break;
+                }
+                let delay = parse_retry_after(&err).unwrap_or(5).min(60);
+                sleep_or_stop(delay, &mut stop).await;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+fn configured_channels(config: &Config) -> Vec<(&'static str, &ChannelConfig)> {
+    let mut channels = Vec::new();
+    if let Some(channel) = &config.channels.discord {
+        channels.push(("discord", channel));
+    }
+    if let Some(channel) = &config.channels.slack {
+        channels.push(("slack", channel));
+    }
+    if let Some(channel) = &config.channels.mattermost {
+        channels.push(("mattermost", channel));
+    }
+    if let Some(channel) = &config.channels.matrix {
+        channels.push(("matrix", channel));
+    }
+    channels
 }
 
 async fn run_status_task(path: PathBuf, status: Arc<Mutex<StatusSnapshot>>, stop: StopToken) {
@@ -1099,6 +1328,90 @@ async fn run_daemon_async(
                 stop,
             },
         )));
+    }
+    let mut active_channel_names: Vec<String> = Vec::new();
+    for (name, channel_cfg) in configured_channels(&config) {
+        let token = match read_secret_file(&channel_cfg.token_file) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel {name}: token file is missing or empty"))
+                });
+                continue;
+            }
+            Err(err) => {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel {name}: {err}"))
+                });
+                continue;
+            }
+        };
+        let api = match build_chat_api(name, channel_cfg, token) {
+            Ok(api) => api,
+            Err(err) => {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel {name}: {err}"))
+                });
+                continue;
+            }
+        };
+        let state_path = paths
+            .data_dir
+            .join("channels")
+            .join(format!("{name}-state.json"));
+        let state = match FileChatState::open(state_path) {
+            Ok(state) => state,
+            Err(err) => {
+                status_update(&status, |s| {
+                    s.last_error = Some(format!("channel {name}: {err}"))
+                });
+                continue;
+            }
+        };
+        let handler = DaemonChatHandler {
+            turn_tx: turn_tx.clone(),
+            session: Arc::new(Mutex::new(name.to_string())),
+            active_cancel: active_cancel.clone(),
+            status: status.clone(),
+            broker: broker.clone(),
+            channel_name: name.to_string(),
+            reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        };
+        let service = ChatService::new(
+            name.to_string(),
+            api,
+            Box::new(state),
+            Box::new(handler),
+            channel_cfg.owner_id.clone(),
+            channel_cfg.chat_id.clone(),
+        );
+        active_channel_names.push(name.to_string());
+        let stop = stop_token.clone();
+        handles.push(tokio::task::spawn_local(run_channel_task(service, stop)));
+    }
+    status_update(&status, |s| {
+        s.channels = active_channel_names.clone();
+    });
+    {
+        let mut startup_channels = Vec::new();
+        if status
+            .lock()
+            .map(|s| s.telegram_configured)
+            .unwrap_or(false)
+        {
+            startup_channels.push("telegram".to_string());
+        }
+        startup_channels.extend(active_channel_names.iter().cloned());
+        println!(
+            "daemon: channels={} (provider kind={} model={})",
+            if startup_channels.is_empty() {
+                "none".to_string()
+            } else {
+                startup_channels.join(",")
+            },
+            config.provider.kind,
+            config.provider.model
+        );
     }
     {
         let path = paths.status_path.clone();

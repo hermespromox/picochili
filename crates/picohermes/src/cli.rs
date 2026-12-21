@@ -532,9 +532,23 @@ fn crate_markers() -> [&'static str; 6] {
     ]
 }
 
+fn enabled_channel_names(config: &Config) -> Vec<String> {
+    let mut names = vec!["telegram".to_string()];
+    for name in config.channels.enabled_names() {
+        names.push(name.to_string());
+    }
+    names
+}
+
 fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String> {
     let status = config.model_turns_status();
     let host_aliases: Vec<&str> = config.hosts.iter().map(|h| h.alias.as_str()).collect();
+    let effective_base_url = config
+        .provider
+        .effective_base_url()
+        .unwrap_or_else(|_| config.provider.base_url.clone());
+    let preset = config.provider.preset.as_deref().unwrap_or("none");
+    let channels = enabled_channel_names(config);
     if json_output {
         let value = json!({
             "ok": true,
@@ -543,10 +557,14 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "config_path": path.display().to_string(),
             "data_dir": config.data_dir.display().to_string(),
             "workspace": config.workspace.display().to_string(),
+            "provider_kind": config.provider.kind,
+            "provider_preset": config.provider.preset,
+            "provider_base_url": effective_base_url,
             "provider_model": config.provider.model,
             "model_turns_enabled": status.is_enabled(),
             "model_turns_status": status.as_str(),
             "telegram_configured": true,
+            "channels": channels,
             "hosts": host_aliases,
         });
         return vec![value.to_string()];
@@ -557,12 +575,15 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         format!("data_dir: {}", config.data_dir.display()),
         format!("workspace: {}", config.workspace.display()),
         format!(
-            "provider: kind={} model={} model_turns={}",
+            "provider: kind={} preset={} base_url={} model={} model_turns={}",
             config.provider.kind,
+            preset,
+            effective_base_url,
             config.provider.model,
             status.as_str()
         ),
         "telegram: configured (owner identity present)".to_string(),
+        format!("channels: {}", channels.join(", ")),
         format!(
             "hosts: {} ({})",
             config.hosts.len(),
@@ -800,6 +821,65 @@ successes_to_close = 2
         assert_eq!(value["ok"], true);
         assert_eq!(value["model_turns_enabled"], false);
         assert_eq!(value["hosts"][0], "lab");
+    }
+
+    #[test]
+    fn doctor_lists_provider_preset_and_enabled_channels() {
+        let example = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = ""
+preset = "deepseek"
+model = "deepseek-chat"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[channels.slack]
+token_file = "/nonexistent/picohermes/secrets/slack"
+owner_id = "U1"
+chat_id = "C1"
+[channels.discord]
+token_file = "/nonexistent/picohermes/secrets/discord"
+owner_id = "1"
+chat_id = "2"
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+"#;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("kind=openai-compatible"), "{joined}");
+        assert!(joined.contains("preset=deepseek"), "{joined}");
+        assert!(
+            joined.contains("base_url=https://api.deepseek.com/v1"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("channels: telegram, discord, slack"),
+            "{joined}"
+        );
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["provider_preset"], "deepseek");
+        assert_eq!(value["provider_base_url"], "https://api.deepseek.com/v1");
+        assert_eq!(value["channels"][0], "telegram");
+        assert!(value["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "slack"));
     }
 
     #[test]
