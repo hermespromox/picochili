@@ -42,11 +42,12 @@ use crate::config::{
     LineConfig, NtfyConfig, SmsConfig, TeamsConfig, WhatsAppCloudConfig,
 };
 use crate::exit::ExitCode;
+use crate::mcp::McpRuntime;
 use crate::paths::{
     generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
 };
 use crate::probe_cli::{gateway_outcome, run_host_probe};
-use crate::run::execute_turn_with;
+use crate::run::{execute_turn_streaming, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
 
 #[derive(Debug)]
@@ -1046,6 +1047,7 @@ async fn run_scheduler_task(
     let _ = save_scheduler_state(&paths.scheduler_state_path, service.state());
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_turn_worker(
     config: Config,
     paths: RuntimePaths,
@@ -1054,6 +1056,7 @@ async fn run_turn_worker(
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    mcp: Option<McpRuntime>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1064,13 +1067,21 @@ async fn run_turn_worker(
             s.active_turn = true;
             s.queued_turns = rx.len();
         });
-        let result = execute_turn_with(
+        let extras = TurnExtras {
+            attachments: None,
+            mcp: mcp.clone(),
+            preconnected_mcp: true,
+            channel: "daemon".to_string(),
+        };
+        let result = execute_turn_streaming(
             &config,
             &paths,
             request.session.as_deref(),
             &request.prompt,
             Some(cancel),
             WriteGate::Broker(broker.clone()),
+            extras,
+            &mut |_| {},
         )
         .await;
         if let Ok(mut guard) = active_cancel.lock() {
@@ -1751,6 +1762,12 @@ async fn run_daemon_async(
         let status = status.clone();
         let active_cancel = active_cancel.clone();
         let worker_broker = broker.clone();
+        let mcp = crate::mcp::McpRuntime::connect(&config);
+        if let Some(runtime) = &mcp {
+            for error in runtime.errors() {
+                eprintln!("notice: {error}");
+            }
+        }
         handles.push(tokio::task::spawn_local(run_turn_worker(
             cfg,
             paths_for_worker,
@@ -1759,6 +1776,7 @@ async fn run_daemon_async(
             active_cancel,
             status,
             worker_broker,
+            mcp,
         )));
     }
     {

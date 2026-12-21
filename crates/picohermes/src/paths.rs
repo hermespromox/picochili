@@ -28,6 +28,8 @@ pub struct RuntimePaths {
     pub telegram_state_path: PathBuf,
     pub scheduler_state_path: PathBuf,
     pub imported_dir: PathBuf,
+    pub attachments_dir: PathBuf,
+    pub oauth_dir: PathBuf,
 }
 
 impl RuntimePaths {
@@ -45,6 +47,8 @@ impl RuntimePaths {
             telegram_state_path: data_dir.join("telegram-state.json"),
             scheduler_state_path: data_dir.join("scheduler-state.json"),
             imported_dir: data_dir.join("imported"),
+            attachments_dir: data_dir.join("attachments"),
+            oauth_dir: data_dir.join("oauth"),
             data_dir,
         }
     }

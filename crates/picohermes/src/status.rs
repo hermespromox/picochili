@@ -30,6 +30,9 @@ pub struct StatusSnapshot {
     pub queued_turns: usize,
     pub queue_depth: usize,
     pub last_error: Option<String>,
+    /// Active provider label `kind:model` (no secrets).
+    #[serde(default)]
+    pub active_provider: String,
 }
 
 impl StatusSnapshot {
@@ -57,6 +60,7 @@ impl StatusSnapshot {
             queued_turns: 0,
             queue_depth: config.limits.queue_depth,
             last_error: None,
+            active_provider: format!("{}:{}", config.provider.kind, config.provider.model),
         }
     }
 }
@@ -93,18 +97,20 @@ pub fn status_lines(
     explicit_config: Option<&Path>,
     json_output: bool,
 ) -> Result<Vec<String>, StatusError> {
-    let (config_path, data_dir) = match explicit_config {
+    let (config_path, data_dir, provider_label) = match explicit_config {
         Some(path) => {
             let config = Config::load(path).map_err(StatusError::Config)?;
-            (path.to_path_buf(), config.data_dir)
+            let label = format!("{}:{}", config.provider.kind, config.provider.model);
+            (path.to_path_buf(), config.data_dir, Some(label))
         }
         None => {
             let path = resolve_config_path(None);
             if path.exists() {
                 let config = Config::load(&path).map_err(StatusError::Config)?;
-                (path, config.data_dir)
+                let label = format!("{}:{}", config.provider.kind, config.provider.model);
+                (path, config.data_dir, Some(label))
             } else {
-                (path, default_data_dir())
+                (path, default_data_dir(), None)
             }
         }
     };
@@ -133,9 +139,21 @@ pub fn status_lines(
         value["running"] = json!(effective_running);
         value["state"] = json!(state_label);
         value["status_path"] = json!(status_path.display().to_string());
+        if let Some(label) = &provider_label {
+            if value
+                .get("active_provider")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                value["active_provider"] = json!(label);
+            }
+        }
         return Ok(vec![value.to_string()]);
     }
     let mut lines = vec![format!("state: {state_label}")];
+    if let Some(label) = &provider_label {
+        lines.push(format!("provider: {label}"));
+    }
     match snapshot {
         Some(snap) => {
             lines.push(format!("pid: {}", snap.pid));
@@ -157,6 +175,9 @@ pub fn status_lines(
                 lines.push(format!("channels: {}", snap.channels.join(", ")));
             }
             lines.push(format!("hosts: {}", snap.hosts.join(", ")));
+            if !snap.active_provider.is_empty() {
+                lines.push(format!("active_provider: {}", snap.active_provider));
+            }
             lines.push(format!(
                 "turns: active={} queued={}/{}",
                 snap.active_turn, snap.queued_turns, snap.queue_depth

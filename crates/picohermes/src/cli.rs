@@ -39,8 +39,26 @@ pub enum Command {
         /// Auto-approve write_file/patch_file and terminal tool calls (one-shot CLI).
         #[arg(long)]
         approve_writes: bool,
+        /// Attach an image (PNG/JPEG/WebP/GIF, <=5 MiB); repeatable up to 3.
+        #[arg(long = "attach", value_name = "PATH")]
+        attach: Vec<PathBuf>,
         #[arg(long)]
         config: Option<PathBuf>,
+    },
+    /// Interactive terminal UI.
+    Tui {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Resume an existing session id.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// OAuth device-code login/status/logout.
+    Auth {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: AuthCommand,
     },
     /// Run the daemon until ctrl-c or SIGTERM.
     Daemon {
@@ -99,6 +117,16 @@ pub enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuthCommand {
+    /// Sign in with an OAuth device-code flow.
+    Login { provider: String },
+    /// Show whether stored OAuth tokens exist (never prints tokens).
+    Status,
+    /// Remove a stored OAuth token.
+    Logout { provider: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -305,6 +333,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             prompt,
             session,
             approve_writes,
+            attach,
             config,
         } => {
             if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
@@ -319,19 +348,37 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 ));
             }
             let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let attachments =
+                crate::attachments_cli::load_attachments(&paths.attachments_dir, attach)
+                    .map_err(|message| CliError::usage("attachment", message))?;
+            let user_content = crate::attachments_cli::build_user_content(prompt, &attachments);
             let runtime = current_thread_runtime()?;
             let gate = if *approve_writes {
                 crate::approvals::WriteGate::AutoApprove
             } else {
                 crate::approvals::WriteGate::Denied
             };
-            let result = runtime.block_on(crate::run::execute_turn_with(
+            let mcp = crate::mcp::McpRuntime::connect(&cfg);
+            if let Some(mcp) = &mcp {
+                for error in mcp.errors() {
+                    eprintln!("notice: {error}");
+                }
+            }
+            let extras = crate::run::TurnExtras {
+                attachments: user_content,
+                mcp,
+                preconnected_mcp: true,
+                channel: "cli".to_string(),
+            };
+            let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,
                 &paths,
                 session.as_deref(),
                 prompt,
                 None,
                 gate,
+                extras,
+                &mut |_| {},
             ));
             match result {
                 Ok(report) => {
@@ -347,6 +394,32 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     Err(run_error(error))
                 }
             }
+        }
+        Command::Tui { config, session } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            crate::tui_cmd::run(cfg, paths, session.clone())
+                .map(|()| Vec::new())
+                .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+        }
+        Command::Auth { config, command } => {
+            let cfg = match config.as_deref() {
+                Some(path) => Config::load(path).map_err(config_cli_error)?,
+                None => {
+                    let path = crate::paths::resolve_config_path(None);
+                    if path.exists() {
+                        Config::load(&path).map_err(config_cli_error)?
+                    } else {
+                        crate::auth::default_config()
+                            .map_err(|message| CliError::usage("config", message))?
+                    }
+                }
+            };
+            let result = match command {
+                AuthCommand::Login { provider } => crate::auth::login(&cfg, provider),
+                AuthCommand::Status => crate::auth::status(&cfg),
+                AuthCommand::Logout { provider } => crate::auth::logout(&cfg, provider),
+            };
+            result.map_err(|message| CliError::new(ExitCode::UsageConfig, "auth", message))
         }
         Command::Daemon { config } => {
             let path = crate::paths::resolve_config_path(config.as_deref());
@@ -565,6 +638,32 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
     } else {
         "tools.terminal: disabled".to_string()
     };
+    let mcp_servers: Vec<serde_json::Value> = config
+        .mcp
+        .servers
+        .iter()
+        .map(|server| {
+            json!({
+                "name": server.name,
+                "transport": server.normalized_transport(),
+                "enabled": server.enabled,
+            })
+        })
+        .collect();
+    let mcp_summary: Vec<String> = config
+        .mcp
+        .servers
+        .iter()
+        .filter(|server| server.enabled)
+        .map(|server| format!("{}:{}", server.name, server.normalized_transport()))
+        .collect();
+    let hook_count = config.hooks.hooks.len();
+    let oauth_present = crate::auth::token_present(config, "xai-oauth");
+    let failover_chain: Vec<String> = std::iter::once(&config.provider)
+        .chain(config.provider.fallbacks.iter())
+        .map(|provider| format!("{}:{}", provider.kind, provider.model))
+        .collect();
+    let attachments_dir = config.data_dir.join("attachments");
     if json_output {
         let value = json!({
             "ok": true,
@@ -591,7 +690,15 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                     "enabled": config.tools.terminal.enabled,
                     "commands": config.tools.terminal.allow_commands.len(),
                 },
+                "subagent_enabled": config.tools.subagent.enabled,
             },
+            "tui_available": true,
+            "mcp_servers": mcp_servers,
+            "hooks": hook_count,
+            "oauth_tokens": {"xai-oauth": oauth_present},
+            "failover_chain": failover_chain,
+            "subagent_enabled": config.tools.subagent.enabled,
+            "attachments_dir": attachments_dir.display().to_string(),
         });
         return vec![value.to_string()];
     }
@@ -617,6 +724,31 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         web_tools_line,
         terminal_tools_line,
+        "tui: available".to_string(),
+        if mcp_summary.is_empty() {
+            "mcp: 0 enabled servers".to_string()
+        } else {
+            format!(
+                "mcp: {} enabled server(s) ({})",
+                mcp_summary.len(),
+                mcp_summary.join(", ")
+            )
+        },
+        format!("hooks: {hook_count}"),
+        format!(
+            "oauth: xai-oauth stored={}",
+            if oauth_present { "true" } else { "false" }
+        ),
+        format!("failover: {}", failover_chain.join(" -> ")),
+        format!(
+            "subagent: {}",
+            if config.tools.subagent.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ),
+        format!("attachments_dir: {}", attachments_dir.display()),
     ];
     for marker in crate_markers() {
         lines.push(format!("crate: {marker}"));
@@ -1179,5 +1311,166 @@ storage_mib = 4
         assert_eq!(err.exit, ExitCode::UsageConfig);
         assert_eq!(err.kind, "config");
         assert_eq!(err.exit.as_u8(), 2);
+    }
+
+    #[test]
+    fn doctor_v10_shows_tui_mcp_hooks_oauth_failover_subagent_and_attachments() {
+        let example = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "primary-model"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[[provider.fallback]]
+kind = "openai-compatible"
+base_url = "https://backup.internalhost.net/v1"
+model = "backup-model"
+key_file = "/nonexistent/picohermes/secrets/backup"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+[[mcp.server]]
+name = "files"
+transport = "stdio"
+command = "/usr/bin/mcp-files"
+[[mcp.server]]
+name = "remote"
+transport = "http"
+url = "https://mcp.internalhost.net/mcp"
+enabled = false
+[hooks]
+hooks = [{ name = "audit", command = ["/bin/echo", '{"action":"allow"}'], events = ["turn_start"] }]
+[tools.subagent]
+enabled = true
+max_turns = 4
+"#;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("tui: available"), "{joined}");
+        assert!(
+            joined.contains("mcp: 1 enabled server(s) (files:stdio)"),
+            "{joined}"
+        );
+        assert!(joined.contains("hooks: 1"), "{joined}");
+        assert!(joined.contains("oauth: xai-oauth stored=false"), "{joined}");
+        assert!(
+            joined.contains(
+                "failover: openai-compatible:primary-model -> openai-compatible:backup-model"
+            ),
+            "{joined}"
+        );
+        assert!(joined.contains("subagent: enabled"), "{joined}");
+        assert!(
+            joined.contains("attachments_dir: /var/lib/picohermes/attachments"),
+            "{joined}"
+        );
+        assert!(!joined.contains("secrets/model"));
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["tui_available"], true);
+        assert_eq!(value["mcp_servers"].as_array().unwrap().len(), 2);
+        assert_eq!(value["hooks"], 1);
+        assert_eq!(value["oauth_tokens"]["xai-oauth"], false);
+        assert_eq!(value["subagent_enabled"], true);
+        assert_eq!(value["failover_chain"].as_array().unwrap().len(), 2);
+        assert!(value["attachments_dir"]
+            .as_str()
+            .unwrap()
+            .ends_with("attachments"));
+    }
+
+    #[test]
+    fn status_shows_active_provider_from_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = tmp.path().join("config.toml");
+        std::fs::write(
+            &cfg,
+            format!(
+                r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "status-model"
+key_file = "/nonexistent/key"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/token"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+                tmp.path().join("data").display(),
+                tmp.path().join("work").display()
+            ),
+        )
+        .unwrap();
+        let lines = crate::status::status_lines(Some(&cfg), false).unwrap();
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("provider: openai-compatible:status-model"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn tui_auth_and_attach_arguments_parse() {
+        let tui = parse(&["picohermes", "tui", "--session", "s1"]);
+        match tui.command {
+            Command::Tui { session, .. } => assert_eq!(session.as_deref(), Some("s1")),
+            other => panic!("unexpected: {other:?}"),
+        }
+        let auth = parse(&["picohermes", "auth", "login", "xai-oauth"]);
+        match auth.command {
+            Command::Auth {
+                command: AuthCommand::Login { provider },
+                ..
+            } => assert_eq!(provider, "xai-oauth"),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(matches!(
+            parse(&["picohermes", "auth", "status"]).command,
+            Command::Auth {
+                command: AuthCommand::Status,
+                ..
+            }
+        ));
+        let run = parse(&[
+            "picohermes",
+            "run",
+            "--prompt",
+            "look",
+            "--attach",
+            "a.png",
+            "--attach",
+            "b.jpg",
+        ]);
+        match run.command {
+            Command::Run { attach, .. } => assert_eq!(attach.len(), 2),
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

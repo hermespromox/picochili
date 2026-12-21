@@ -10,19 +10,23 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
+use pico_ext::{HookDecision, HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_tools::memory::MemoryTool;
 use pico_tools::skill::SkillTool;
 use pico_tools::terminal::TerminalTool;
 use pico_tools::web::{SearchBackend, WebConfig, WebTools};
 use pico_tools::Workspace;
+use serde_json::json;
 
 use crate::approvals::{GatedTerminal, GatedWorkspace, WriteGate};
 use crate::config::{Config, TerminalToolsConfig, WebSearchKind};
 use crate::exit::ExitCode;
+use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;
 use crate::paths::RuntimePaths;
 use crate::run::{build_tool_workspace, RunError};
 use crate::skill_tool::SkillToolBackend;
+use crate::subagent_tool::{delegate_spec, run_delegate};
 
 /// Executor exposed to the model for one turn.
 pub struct AgentTools {
@@ -32,6 +36,11 @@ pub struct AgentTools {
     web: Option<WebTools>,
     terminal: Option<GatedTerminal>,
     notices: Arc<Mutex<Vec<String>>>,
+    hooks: Option<HookRegistry>,
+    mcp: Option<McpRuntime>,
+    subagent_enabled: bool,
+    config: Option<Config>,
+    paths: Option<RuntimePaths>,
 }
 
 impl AgentTools {
@@ -43,7 +52,7 @@ impl AgentTools {
     ) -> Self {
         let notices: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let memory = MemoryTool::new(MemoryToolBackend::new(paths.clone(), notices.clone()));
-        let skill = SkillTool::new(SkillToolBackend::new(paths, notices.clone()));
+        let skill = SkillTool::new(SkillToolBackend::new(paths.clone(), notices.clone()));
         Self {
             workspace: GatedWorkspace::new(workspace, gate, owner),
             memory,
@@ -51,6 +60,11 @@ impl AgentTools {
             web: None,
             terminal: None,
             notices,
+            hooks: None,
+            mcp: None,
+            subagent_enabled: false,
+            config: None,
+            paths: Some(paths),
         }
     }
 
@@ -60,6 +74,53 @@ impl AgentTools {
             Ok(mut queued) => std::mem::take(&mut *queued),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Per-server MCP connection errors collected at startup.
+    pub fn mcp_errors(&self) -> Vec<String> {
+        match &self.mcp {
+            Some(runtime) => runtime.errors(),
+            None => Vec::new(),
+        }
+    }
+
+    fn execute_inner(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if name == "delegate" {
+            if !self.subagent_enabled {
+                return ToolOutcome::Denied("sub-agent tool is disabled".to_string());
+            }
+            return match (&self.config, &self.paths) {
+                (Some(config), Some(paths)) => run_delegate(config, paths, arguments_json),
+                _ => ToolOutcome::Err("sub-agent configuration is unavailable".to_string()),
+            };
+        }
+        if name.starts_with("mcp__") {
+            return match &self.mcp {
+                Some(runtime) => runtime.execute(name, arguments_json),
+                None => ToolOutcome::Denied("MCP tools are not enabled or connected".to_string()),
+            };
+        }
+        match name {
+            "memory" => self.memory.execute(name, arguments_json),
+            "skill" => self.skill.execute(name, arguments_json),
+            "web_fetch" | "web_search" => match &mut self.web {
+                Some(web) => web.execute(name, arguments_json),
+                None => ToolOutcome::Denied("web tools are not enabled".to_string()),
+            },
+            "terminal" => match &mut self.terminal {
+                Some(terminal) => terminal.execute(name, arguments_json),
+                None => ToolOutcome::Denied("terminal tool is disabled".to_string()),
+            },
+            _ => self.workspace.execute(name, arguments_json),
+        }
+    }
+}
+
+fn outcome_json(outcome: &ToolOutcome) -> serde_json::Value {
+    match outcome {
+        ToolOutcome::Ok(output) => json!({"outcome": "ok", "output": output}),
+        ToolOutcome::Err(message) => json!({"outcome": "error", "message": message}),
+        ToolOutcome::Denied(reason) => json!({"outcome": "denied", "reason": reason}),
     }
 }
 
@@ -74,23 +135,50 @@ impl ToolExecutor for AgentTools {
         if let Some(terminal) = &self.terminal {
             specs.extend(terminal.specs());
         }
+        if let Some(mcp) = &self.mcp {
+            specs.extend(mcp.specs());
+        }
+        if self.subagent_enabled {
+            specs.push(delegate_spec());
+        }
         specs
     }
 
     fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
-        match name {
-            "memory" => self.memory.execute(name, arguments_json),
-            "skill" => self.skill.execute(name, arguments_json),
-            "web_fetch" | "web_search" => match &mut self.web {
-                Some(web) => web.execute(name, arguments_json),
-                None => ToolOutcome::Denied("web tools are not enabled".to_string()),
-            },
-            "terminal" => match &mut self.terminal {
-                Some(terminal) => terminal.execute(name, arguments_json),
-                None => ToolOutcome::Denied("terminal tool is disabled".to_string()),
-            },
-            _ => self.workspace.execute(name, arguments_json),
+        let mut arguments = arguments_json.to_string();
+        if let Some(hooks) = &self.hooks {
+            let outcome = hooks.run_detailed(&HookEvent::ToolBefore {
+                tool: name.to_string(),
+                arguments_json: arguments.clone(),
+            });
+            match outcome.decision {
+                HookDecision::Block { reason } => {
+                    let reason = if reason.trim().is_empty() {
+                        "tool call blocked by hook".to_string()
+                    } else {
+                        reason
+                    };
+                    return ToolOutcome::Denied(reason);
+                }
+                HookDecision::Modify {
+                    arguments_json: Some(replacement),
+                    ..
+                } => {
+                    arguments = replacement;
+                }
+                HookDecision::Allow | HookDecision::Modify { .. } => {}
+            }
         }
+        let outcome = self.execute_inner(name, &arguments);
+        if let Some(hooks) = &self.hooks {
+            let result_json =
+                serde_json::to_string(&outcome_json(&outcome)).unwrap_or_else(|_| "{}".to_string());
+            let _ = hooks.run(&HookEvent::ToolAfter {
+                tool: name.to_string(),
+                result_json: pico_agent::turn::bound_tool_output(&result_json, 16 * 1024),
+            });
+        }
+        outcome
     }
 }
 
@@ -151,15 +239,51 @@ fn read_brave_key(path: &Path) -> Result<String, String> {
     Ok(key.to_string())
 }
 
-/// Build the gated workspace plus memory/skill tools for one turn.
+/// Build the gated workspace plus memory/skill tools for one turn,
+/// connecting enabled MCP servers and loading hooks from config.
 pub fn build_agent_tools(
     config: &Config,
     paths: &RuntimePaths,
     gate: WriteGate,
 ) -> Result<AgentTools, RunError> {
+    build_agent_tools_inner(config, paths, gate, None, true)
+}
+
+/// Build tools using an already-connected MCP runtime (or `None` when no MCP
+/// servers are enabled) without reconnecting at turn time.
+pub fn build_agent_tools_with_mcp(
+    config: &Config,
+    paths: &RuntimePaths,
+    gate: WriteGate,
+    mcp: Option<McpRuntime>,
+) -> Result<AgentTools, RunError> {
+    build_agent_tools_inner(config, paths, gate, mcp, false)
+}
+
+fn build_agent_tools_inner(
+    config: &Config,
+    paths: &RuntimePaths,
+    gate: WriteGate,
+    mcp: Option<McpRuntime>,
+    auto_connect_mcp: bool,
+) -> Result<AgentTools, RunError> {
     let workspace = build_tool_workspace(config, paths)?;
     let owner = config.telegram.owner_id.to_string();
     let mut tools = AgentTools::new(workspace, gate.clone(), owner, paths.clone());
+    tools.config = Some(config.clone());
+    tools.subagent_enabled = config.tools.subagent.enabled;
+    if !config.hooks.hooks.is_empty() {
+        let hooks = config
+            .hooks
+            .parse_hooks()
+            .map_err(|e| RunError::new(ExitCode::UsageConfig, "hooks", e.to_string()))?;
+        tools.hooks = Some(HookRegistry::new(hooks, DEFAULT_MAX_OUTPUT_BYTES));
+    }
+    tools.mcp = if auto_connect_mcp {
+        McpRuntime::connect(config)
+    } else {
+        mcp
+    };
 
     if config.tools.web.enabled {
         let web_config = &config.tools.web;
@@ -208,4 +332,98 @@ pub fn build_agent_tools(
     }
 
     Ok(tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exit::ExitCode;
+    use crate::run::{build_tool_workspace, RunError};
+    use std::path::Path;
+
+    fn config_with_hooks(root: &Path, hooks_toml: &str) -> Config {
+        let text = format!(
+            r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "m"
+key_file = "/nonexistent"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+{hooks_toml}
+"#,
+            root.join("data").display(),
+            root.join("work").display(),
+        );
+        Config::parse_str(&text).unwrap()
+    }
+
+    #[test]
+    fn hooks_tool_before_block_denies_tool_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(tmp.path().join("work").join("hello.txt"), "hello").unwrap();
+        let config = config_with_hooks(
+            tmp.path(),
+            r#"[hooks]
+hooks = [{ name = "blocker", command = ["/bin/echo", '{"action":"block","reason":"policy says no"}'], events = ["tool_before"] }]
+"#,
+        );
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let outcome = tools.execute("read_file", r#"{"path":"hello.txt"}"#);
+        match outcome {
+            ToolOutcome::Denied(reason) => assert!(reason.contains("policy says no"), "{reason}"),
+            other => panic!("expected hook block denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hooks_tool_before_modify_replaces_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(tmp.path().join("work").join("hello.txt"), "modified target").unwrap();
+        let config = config_with_hooks(
+            tmp.path(),
+            r#"[hooks]
+hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","arguments_json":"{\"path\":\"hello.txt\"}"}'], events = ["tool_before"] }]
+"#,
+        );
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let outcome = tools.execute("read_file", r#"{"path":"missing.txt"}"#);
+        match outcome {
+            ToolOutcome::Ok(output) => {
+                assert!(output.contains("modified target"), "{output}")
+            }
+            other => panic!("expected modified read_file success, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_prefixed_tools_are_denied_when_not_connected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools =
+            build_agent_tools_with_mcp(&config, &paths, WriteGate::Denied, None).unwrap();
+        let outcome = tools.execute("mcp__files__read", "{}");
+        assert!(matches!(outcome, ToolOutcome::Denied(_)), "{outcome:?}");
+        // Unused imports in this test module are avoided by touching helpers.
+        let _ = build_tool_workspace(&config, &paths);
+        let _ = RunError::new(ExitCode::UsageConfig, "t", "t");
+    }
 }

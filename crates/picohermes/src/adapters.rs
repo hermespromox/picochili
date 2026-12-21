@@ -11,6 +11,7 @@ use pico_gateway::BoxFuture;
 use pico_store::{CancelFlag, SearchQuery, Store, StoreConfig};
 use pico_tools::{SearchHit, SearchSource};
 use pico_wire::anthropic::AnthropicClient;
+use pico_wire::attach::UserContent;
 use pico_wire::channel::ChannelMessage;
 use pico_wire::discord::DiscordClient;
 use pico_wire::email::EmailClient;
@@ -54,6 +55,7 @@ pub struct OpenAiModelClient {
     model: String,
     max_tokens: Option<u32>,
     max_text_bytes: usize,
+    user_content: Option<UserContent>,
 }
 
 impl OpenAiModelClient {
@@ -63,7 +65,13 @@ impl OpenAiModelClient {
             model,
             max_tokens,
             max_text_bytes: pico_agent::stream::MAX_ASSEMBLED_TEXT_BYTES,
+            user_content: None,
         }
+    }
+
+    pub fn with_user_content(mut self, user_content: Option<UserContent>) -> Self {
+        self.user_content = user_content;
+        self
     }
 }
 
@@ -125,7 +133,7 @@ impl ModelClient for OpenAiModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
-                user_content: None,
+                user_content: self.user_content.clone(),
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -151,6 +159,7 @@ pub struct AnthropicModelClient {
     model: String,
     max_tokens: Option<u32>,
     max_text_bytes: usize,
+    user_content: Option<UserContent>,
 }
 
 impl AnthropicModelClient {
@@ -160,7 +169,13 @@ impl AnthropicModelClient {
             model,
             max_tokens,
             max_text_bytes: pico_agent::stream::MAX_ASSEMBLED_TEXT_BYTES,
+            user_content: None,
         }
+    }
+
+    pub fn with_user_content(mut self, user_content: Option<UserContent>) -> Self {
+        self.user_content = user_content;
+        self
     }
 }
 
@@ -177,7 +192,7 @@ impl ModelClient for AnthropicModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
-                user_content: None,
+                user_content: self.user_content.clone(),
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -203,6 +218,7 @@ pub struct GeminiModelClient {
     model: String,
     max_tokens: Option<u32>,
     max_text_bytes: usize,
+    user_content: Option<UserContent>,
 }
 
 impl GeminiModelClient {
@@ -212,7 +228,13 @@ impl GeminiModelClient {
             model,
             max_tokens,
             max_text_bytes: pico_agent::stream::MAX_ASSEMBLED_TEXT_BYTES,
+            user_content: None,
         }
+    }
+
+    pub fn with_user_content(mut self, user_content: Option<UserContent>) -> Self {
+        self.user_content = user_content;
+        self
     }
 }
 
@@ -229,7 +251,7 @@ impl ModelClient for GeminiModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
-                user_content: None,
+                user_content: self.user_content.clone(),
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -249,11 +271,51 @@ impl ModelClient for GeminiModelClient {
     }
 }
 
-/// Build the configured provider's model client without reading any secrets.
-pub fn build_model_client(
+/// Model client that tries each configured provider in order, failing over
+/// only on transient errors (HTTP 429/5xx, network errors, timeouts).
+pub struct FailoverModelClient {
+    providers: Vec<Box<dyn ModelClient>>,
+}
+
+impl FailoverModelClient {
+    pub fn new(providers: Vec<Box<dyn ModelClient>>) -> Self {
+        Self { providers }
+    }
+
+    pub fn provider_count(&self) -> usize {
+        self.providers.len()
+    }
+}
+
+impl ModelClient for FailoverModelClient {
+    fn stream_chat<'a>(
+        &'a self,
+        messages: &'a [serde_json::Value],
+        tools: &'a [serde_json::Value],
+        on_event: &'a mut dyn FnMut(StreamEvent),
+    ) -> ModelFuture<'a> {
+        Box::pin(async move {
+            let mut last_transient: Option<ModelError> = None;
+            for client in &self.providers {
+                match client.stream_chat(messages, tools, &mut *on_event).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) if error.is_retry_eligible() => {
+                        last_transient = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(last_transient
+                .unwrap_or_else(|| ModelError::transient("no provider configured for failover")))
+        })
+    }
+}
+
+fn build_model_client_single(
     http: &HttpClient,
     provider: &ProviderConfig,
     key: Option<String>,
+    user_content: Option<UserContent>,
 ) -> Result<Box<dyn ModelClient>, String> {
     let Some(key) = key else {
         return Err(
@@ -264,22 +326,80 @@ pub fn build_model_client(
     let max_tokens = u32::try_from(provider.reserve_output_tokens).ok();
     let model = provider.model.clone();
     match normalize_provider_kind(&provider.kind).as_str() {
-        "openai-compatible" => Ok(Box::new(OpenAiModelClient::new(
-            OpenAiClient::new(http.clone(), base_url, key),
-            model,
-            max_tokens,
-        ))),
-        "anthropic" => Ok(Box::new(AnthropicModelClient::new(
-            AnthropicClient::new(http.clone(), base_url, key),
-            model,
-            max_tokens,
-        ))),
-        "gemini" => Ok(Box::new(GeminiModelClient::new(
-            GeminiClient::new(http.clone(), base_url, key),
-            model,
-            max_tokens,
-        ))),
+        "openai-compatible" | "xai-oauth" => Ok(Box::new(
+            OpenAiModelClient::new(
+                OpenAiClient::new(http.clone(), base_url, key),
+                model,
+                max_tokens,
+            )
+            .with_user_content(user_content),
+        )),
+        "anthropic" => Ok(Box::new(
+            AnthropicModelClient::new(
+                AnthropicClient::new(http.clone(), base_url, key),
+                model,
+                max_tokens,
+            )
+            .with_user_content(user_content),
+        )),
+        "gemini" => Ok(Box::new(
+            GeminiModelClient::new(
+                GeminiClient::new(http.clone(), base_url, key),
+                model,
+                max_tokens,
+            )
+            .with_user_content(user_content),
+        )),
         other => Err(format!("unsupported provider.kind `{other}`")),
+    }
+}
+
+/// Build the configured provider's model client without reading any secrets.
+pub fn build_model_client(
+    http: &HttpClient,
+    provider: &ProviderConfig,
+    key: Option<String>,
+) -> Result<Box<dyn ModelClient>, String> {
+    build_model_client_single(http, provider, key, None)
+}
+
+/// Build the primary provider plus configured failover chain, resolving key
+/// files and OAuth tokens (refreshing expired tokens when needed).
+pub async fn build_model_client_for(
+    config: &crate::config::Config,
+    http: &HttpClient,
+    user_content: Option<UserContent>,
+) -> Result<Box<dyn ModelClient>, String> {
+    let primary_key = crate::auth::resolve_provider_key(config, &config.provider, http).await?;
+    let Some(primary_key) = primary_key else {
+        return Err(
+            "model turns are disabled: provider key file is missing or unreadable".to_string(),
+        );
+    };
+    let mut clients: Vec<Box<dyn ModelClient>> = vec![build_model_client_single(
+        http,
+        &config.provider,
+        Some(primary_key),
+        user_content.clone(),
+    )?];
+    for (index, fallback) in config.provider.fallbacks.iter().enumerate() {
+        let key = crate::auth::resolve_provider_key(config, fallback, http)
+            .await
+            .map_err(|e| format!("provider.fallback[{index}]: {e}"))?;
+        let Some(key) = key else {
+            return Err(format!(
+                "provider.fallback[{index}] key file is missing or unreadable"
+            ));
+        };
+        clients.push(
+            build_model_client_single(http, fallback, Some(key), user_content.clone())
+                .map_err(|e| format!("provider.fallback[{index}]: {e}"))?,
+        );
+    }
+    if clients.len() == 1 {
+        Ok(clients.remove(0))
+    } else {
+        Ok(Box::new(FailoverModelClient::new(clients)))
     }
 }
 
@@ -864,6 +984,8 @@ pub fn openai_client_from_ca(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tempfile::TempDir;
 
     #[tokio::test]
@@ -1065,6 +1187,7 @@ mod tests {
             reserve_output_tokens: 1024,
             preset: Some("deepseek".to_string()),
             ca_file: None,
+            fallbacks: Vec::new(),
         };
         assert!(build_model_client(&http, &provider, None).is_err());
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_ok());
@@ -1075,5 +1198,103 @@ mod tests {
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_ok());
         provider.kind = "unknown".to_string();
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_err());
+    }
+
+    struct FakeFailoverClient {
+        result: Result<&'static str, ModelError>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ModelClient for FakeFailoverClient {
+        fn stream_chat<'a>(
+            &'a self,
+            _messages: &'a [serde_json::Value],
+            _tools: &'a [serde_json::Value],
+            on_event: &'a mut dyn FnMut(StreamEvent),
+        ) -> ModelFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let result = self.result.clone();
+            Box::pin(async move {
+                match result {
+                    Ok(text) => {
+                        on_event(StreamEvent::TextDelta(text.to_string()));
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+        }
+    }
+
+    fn failover_chain(
+        results: Vec<Result<&'static str, ModelError>>,
+    ) -> (FailoverModelClient, Vec<Arc<AtomicUsize>>) {
+        let mut counters = Vec::new();
+        let mut clients: Vec<Box<dyn ModelClient>> = Vec::new();
+        for result in results {
+            let calls = Arc::new(AtomicUsize::new(0));
+            counters.push(calls.clone());
+            clients.push(Box::new(FakeFailoverClient { result, calls }));
+        }
+        (FailoverModelClient::new(clients), counters)
+    }
+
+    fn run_fake_stream(client: &FailoverModelClient) -> (Result<(), ModelError>, Vec<StreamEvent>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut events = Vec::new();
+        let result = runtime.block_on(async {
+            let mut cb = |event: StreamEvent| events.push(event);
+            client.stream_chat(&[], &[], &mut cb).await
+        });
+        (result, events)
+    }
+
+    #[test]
+    fn failover_tries_fallback_on_transient_error() {
+        let (client, counters) = failover_chain(vec![
+            Err(ModelError::transient("HTTP 500")),
+            Ok("from fallback"),
+        ]);
+        let (result, events) = run_fake_stream(&client);
+        assert!(result.is_ok());
+        assert_eq!(counters[0].load(Ordering::SeqCst), 1);
+        assert_eq!(counters[1].load(Ordering::SeqCst), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "from fallback")));
+        assert_eq!(client.provider_count(), 2);
+    }
+
+    #[test]
+    fn failover_does_not_retry_auth_or_protocol_errors() {
+        for error in [
+            ModelError::auth("HTTP 401"),
+            ModelError::protocol("HTTP 400"),
+        ] {
+            let (client, counters) = failover_chain(vec![Err(error), Ok("unused")]);
+            let (result, events) = run_fake_stream(&client);
+            assert!(result.is_err());
+            assert_eq!(counters[0].load(Ordering::SeqCst), 1);
+            assert_eq!(counters[1].load(Ordering::SeqCst), 0);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn failover_returns_last_transient_when_all_fail() {
+        let (client, counters) = failover_chain(vec![
+            Err(ModelError::transient("first")),
+            Err(ModelError::transient("second")),
+        ]);
+        let (result, _) = run_fake_stream(&client);
+        match result {
+            Err(ModelError::Transient { message, .. }) => assert_eq!(message, "second"),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(counters[0].load(Ordering::SeqCst), 1);
+        assert_eq!(counters[1].load(Ordering::SeqCst), 1);
     }
 }

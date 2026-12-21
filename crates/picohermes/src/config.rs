@@ -6,6 +6,7 @@
 //! disables model turns, while monitoring configuration continues to load.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,119 @@ pub struct Config {
     /// Optional web/terminal tools. Defaults keep both disabled.
     #[serde(default)]
     pub tools: ToolsConfig,
+    /// Optional MCP server connections (`[[mcp.server]]`).
+    #[serde(default)]
+    pub mcp: McpConfig,
+    /// Optional lifecycle hooks (`[hooks] hooks = [...]`).
+    #[serde(default)]
+    pub hooks: HooksSection,
+}
+
+/// `[mcp]` section: bounded list of stdio/HTTP MCP servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    #[serde(default, rename = "server", alias = "servers")]
+    pub servers: Vec<McpServerConfig>,
+}
+
+impl McpConfig {
+    pub fn enabled_servers(&self) -> Vec<&McpServerConfig> {
+        self.servers.iter().filter(|s| s.enabled).collect()
+    }
+}
+
+fn default_mcp_transport() -> String {
+    "stdio".to_string()
+}
+
+fn default_mcp_timeout_secs() -> u64 {
+    30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One `[[mcp.server]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    pub name: String,
+    #[serde(default = "default_mcp_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    #[serde(default = "default_mcp_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl McpServerConfig {
+    pub fn normalized_transport(&self) -> String {
+        self.transport.trim().to_ascii_lowercase()
+    }
+}
+
+/// `[hooks]` section with inline hook entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksSection {
+    #[serde(default)]
+    pub hooks: Vec<HookEntry>,
+}
+
+impl HooksSection {
+    /// Parse and validate the inline hooks through `pico_ext::HooksConfig`.
+    pub fn parse_hooks(&self) -> Result<Vec<pico_ext::Hook>, ConfigError> {
+        #[derive(Serialize)]
+        struct Manifest<'a> {
+            hook: Vec<ManifestHook<'a>>,
+        }
+        #[derive(Serialize)]
+        struct ManifestHook<'a> {
+            name: &'a str,
+            command: &'a [String],
+            events: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            timeout_secs: Option<u64>,
+        }
+        let manifest = Manifest {
+            hook: self
+                .hooks
+                .iter()
+                .map(|hook| ManifestHook {
+                    name: &hook.name,
+                    command: &hook.command,
+                    events: &hook.events,
+                    timeout_secs: hook.timeout_secs,
+                })
+                .collect(),
+        };
+        let toml_text = toml::to_string(&manifest)
+            .map_err(|e| validation(format!("hooks: cannot encode hooks: {e}")))?;
+        pico_ext::HooksConfig::parse(&toml_text).map_err(|e| validation(format!("hooks: {e}")))
+    }
+}
+
+/// One `[hooks] hooks = [{...}]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookEntry {
+    pub name: String,
+    pub command: Vec<String>,
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +163,10 @@ pub struct ProviderConfig {
     /// Optional extra PEM trust root for a private provider endpoint.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
+    /// Optional failover providers tried in order on transient failures.
+    /// Accepts both `[[provider.fallback]]` and `fallbacks = [...]`.
+    #[serde(default, rename = "fallback", alias = "fallbacks")]
+    pub fallbacks: Vec<ProviderConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +497,41 @@ pub struct ToolsConfig {
     pub web: WebToolsConfig,
     #[serde(default)]
     pub terminal: TerminalToolsConfig,
+    #[serde(default)]
+    pub subagent: SubagentConfig,
+}
+
+fn default_subagent_max_turns() -> u32 {
+    4
+}
+
+fn default_subagent_max_tool_calls() -> u32 {
+    16
+}
+
+/// `[tools.subagent]` section controlling the optional `delegate` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_subagent_max_turns")]
+    pub max_turns: u32,
+    #[serde(default = "default_subagent_max_tool_calls")]
+    pub max_total_tool_calls: u32,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+}
+
+impl Default for SubagentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_turns: default_subagent_max_turns(),
+            max_total_tool_calls: default_subagent_max_tool_calls(),
+            allowed_tools: Vec::new(),
+        }
+    }
 }
 
 /// `[tools.web]` section controlling `web_fetch` / `web_search`.
@@ -446,6 +599,90 @@ impl Default for TerminalToolsConfig {
             max_output_bytes: default_terminal_max_output_bytes(),
             cwd_subdir: None,
         }
+    }
+}
+
+impl McpConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let enabled = self.enabled_servers();
+        if enabled.len() > 4 {
+            return Err(validation(format!(
+                "mcp supports at most 4 enabled servers (got {})",
+                enabled.len()
+            )));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (index, server) in self.servers.iter().enumerate() {
+            let name = server.name.trim();
+            if name.is_empty() {
+                return Err(validation(format!(
+                    "mcp.server[{index}].name must not be empty"
+                )));
+            }
+            if !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(validation(format!(
+                    "mcp.server[{index}].name `{name}` must contain only ASCII letters, digits, `-` or `_`"
+                )));
+            }
+            if !names.insert(name.to_string()) {
+                return Err(validation(format!("duplicate mcp.server name `{name}`")));
+            }
+            if server.timeout_secs == 0 || server.timeout_secs > 300 {
+                return Err(validation(format!(
+                    "mcp.server[{index}].timeout_secs must be between 1 and 300"
+                )));
+            }
+            match server.normalized_transport().as_str() {
+                "stdio" => {
+                    let command = server
+                        .command
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .ok_or_else(|| {
+                            validation(format!(
+                                "mcp.server[{index}] transport `stdio` requires `command`"
+                            ))
+                        })?;
+                    if command.contains('\0') {
+                        return Err(validation(format!(
+                            "mcp.server[{index}].command must not contain NUL"
+                        )));
+                    }
+                }
+                "http" => {
+                    let url = server
+                        .url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                        .ok_or_else(|| {
+                            validation(format!(
+                                "mcp.server[{index}] transport `http` requires `url`"
+                            ))
+                        })?;
+                    validate_provider_url(url, &format!("mcp.server[{index}].url"))?;
+                    if server
+                        .token_file
+                        .as_ref()
+                        .is_some_and(|path| path.as_os_str().is_empty())
+                    {
+                        return Err(validation(format!(
+                            "mcp.server[{index}].token_file must not be empty"
+                        )));
+                    }
+                }
+                other => {
+                    return Err(validation(format!(
+                        "mcp.server[{index}].transport must be `stdio` or `http`, got `{other}`"
+                    )))
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -621,11 +858,30 @@ impl ProviderConfig {
     /// Resolve the effective provider base URL, applying presets.
     pub fn effective_base_url(&self) -> Result<String, ConfigError> {
         let kind = normalize_provider_kind(&self.kind);
-        if !matches!(kind.as_str(), "openai-compatible" | "anthropic" | "gemini") {
+        if !matches!(
+            kind.as_str(),
+            "openai-compatible" | "anthropic" | "gemini" | "xai-oauth"
+        ) {
             return Err(validation(format!(
-                "provider.kind must be `openai-compatible`, `anthropic` or `gemini`, got `{}`",
+                "provider.kind must be `openai-compatible`, `anthropic`, `gemini` or `xai-oauth`, got `{}`",
                 self.kind
             )));
+        }
+        if kind == "xai-oauth" {
+            let base = self.base_url.trim();
+            if base.is_empty() || base.eq_ignore_ascii_case("preset") {
+                let name = self
+                    .preset
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or("xai");
+                let url = pico_wire::presets::openai_compatible_preset(name).ok_or_else(|| {
+                    validation(format!("unknown provider.preset `{name}` for xai-oauth"))
+                })?;
+                return Ok(url.to_string());
+            }
+            return Ok(self.base_url.clone());
         }
         let base = self.base_url.trim();
         let use_preset = base.is_empty() || base.eq_ignore_ascii_case("preset");
@@ -735,6 +991,22 @@ impl ToolsConfig {
             return Err(validation(
                 "tools.terminal.max_output_bytes must be at least 1",
             ));
+        }
+        let subagent = &self.subagent;
+        if subagent.max_turns == 0 {
+            return Err(validation("tools.subagent.max_turns must be at least 1"));
+        }
+        if subagent.max_total_tool_calls == 0 {
+            return Err(validation(
+                "tools.subagent.max_total_tool_calls must be at least 1",
+            ));
+        }
+        for (index, tool) in subagent.allowed_tools.iter().enumerate() {
+            if tool.trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_tools[{index}] must not be empty"
+                )));
+            }
         }
         for (index, command) in terminal.allow_commands.iter().enumerate() {
             if command.trim().is_empty() {
@@ -1070,6 +1342,11 @@ impl Config {
         Ok(config)
     }
 
+    /// OAuth token store path under `data_dir/oauth/tokens.json`.
+    pub fn oauth_token_store_path(&self) -> PathBuf {
+        self.data_dir.join("oauth").join("tokens.json")
+    }
+
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let input = std::fs::read_to_string(path).map_err(|error| ConfigError::Io {
             path: path.to_path_buf(),
@@ -1096,11 +1373,40 @@ impl Config {
         if self.provider.model.trim().is_empty() {
             return Err(validation("provider.model must not be empty"));
         }
+        if self.provider.fallbacks.len() > 4 {
+            return Err(validation("provider.fallback supports at most 4 entries"));
+        }
+        for (index, fallback) in self.provider.fallbacks.iter().enumerate() {
+            if !fallback.fallbacks.is_empty() {
+                return Err(validation(format!(
+                    "provider.fallback[{index}] must not nest fallbacks"
+                )));
+            }
+            let url = fallback
+                .effective_base_url()
+                .map_err(|error| validation(format!("provider.fallback[{index}]: {error}")))?;
+            validate_provider_url(&url, &format!("provider.fallback[{index}].base_url"))?;
+            if fallback.model.trim().is_empty() {
+                return Err(validation(format!(
+                    "provider.fallback[{index}].model must not be empty"
+                )));
+            }
+            if fallback.context_tokens == 0
+                || fallback.reserve_output_tokens == 0
+                || fallback.context_tokens <= fallback.reserve_output_tokens
+            {
+                return Err(validation(format!(
+                    "provider.fallback[{index}] context_tokens must be greater than reserve_output_tokens"
+                )));
+            }
+        }
         if self.provider.key_file.as_os_str().is_empty() {
             return Err(validation("provider.key_file must not be empty"));
         }
         self.channels.validate()?;
         self.tools.validate()?;
+        self.mcp.validate()?;
+        self.hooks.parse_hooks()?;
         if self.provider.context_tokens == 0
             || self.provider.reserve_output_tokens == 0
             || self.provider.context_tokens <= self.provider.reserve_output_tokens
@@ -1215,6 +1521,15 @@ impl Config {
     /// exposing its contents. A missing key file disables model turns while
     /// the monitoring configuration still loads normally.
     pub fn model_turns_status(&self) -> ModelTurnsStatus {
+        if normalize_provider_kind(&self.provider.kind) == "xai-oauth" {
+            let store = pico_wire::oauth::TokenStore::new(self.oauth_token_store_path());
+            let present = matches!(store.load("xai-oauth"), Ok(Some(_)));
+            return if present {
+                ModelTurnsStatus::Enabled
+            } else {
+                ModelTurnsStatus::DisabledMissingKeyFile
+            };
+        }
         let metadata = std::fs::metadata(&self.provider.key_file);
         let usable = metadata.map(|m| m.is_file()).unwrap_or(false)
             && std::fs::File::open(&self.provider.key_file).is_ok();
@@ -1870,5 +2185,133 @@ brave_api_key_file = \"/etc/picohermes/secrets/brave\"\n"
         let parent_cwd = format!("{VALID_EXAMPLE}\n[tools.terminal]\ncwd_subdir = \"../escape\"\n");
         let err = Config::parse_str(&parent_cwd).unwrap_err();
         assert!(err.to_string().contains("cwd_subdir"), "{err}");
+    }
+
+    #[test]
+    fn v10_sections_parse_with_defaults() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(config.mcp.servers.is_empty());
+        assert!(config.hooks.hooks.is_empty());
+        assert!(!config.tools.subagent.enabled);
+        assert_eq!(config.tools.subagent.max_turns, 4);
+        assert_eq!(config.tools.subagent.max_total_tool_calls, 16);
+        assert!(config.tools.subagent.allowed_tools.is_empty());
+        assert!(config.provider.fallbacks.is_empty());
+
+        let full = format!(
+            "{VALID_EXAMPLE}\n\
+[[mcp.server]]\n\
+name = \"files\"\n\
+transport = \"stdio\"\n\
+command = \"/usr/bin/mcp-files\"\n\
+args = [\"--root\", \"/srv\"]\n\
+env = {{ DEBUG = \"1\" }}\n\
+\n\
+[[mcp.server]]\n\
+name = \"remote\"\n\
+transport = \"http\"\n\
+url = \"https://mcp.internalhost.net/mcp\"\n\
+token_file = \"/etc/picohermes/secrets/mcp\"\n\
+timeout_secs = 12\n\
+enabled = false\n\
+\n\
+[hooks]\n\
+hooks = [{{ name = \"audit\", command = [\"/bin/echo\", '{{\"action\":\"allow\"}}'], events = [\"turn_start\", \"tool_before\"], timeout_secs = 7 }}]\n\
+\n\
+[tools.subagent]\n\
+enabled = true\n\
+max_turns = 6\n\
+max_total_tool_calls = 9\n\
+allowed_tools = [\"read_file\"]\n\
+\n\
+[[provider.fallback]]\n\
+kind = \"openai-compatible\"\n\
+base_url = \"https://backup.internalhost.net/v1\"\n\
+model = \"backup-model\"\n\
+key_file = \"/etc/picohermes/secrets/backup\"\n\
+context_tokens = 8192\n\
+reserve_output_tokens = 1024\n"
+        );
+        let config = Config::parse_str(&full).unwrap();
+        assert_eq!(config.mcp.servers.len(), 2);
+        assert_eq!(config.mcp.servers[0].name, "files");
+        assert_eq!(config.mcp.servers[0].normalized_transport(), "stdio");
+        assert_eq!(config.mcp.servers[0].timeout_secs, 30);
+        assert!(config.mcp.servers[0].enabled);
+        assert_eq!(
+            config.mcp.servers[0].env.get("DEBUG").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(config.mcp.servers[1].timeout_secs, 12);
+        assert!(!config.mcp.servers[1].enabled);
+        assert_eq!(config.mcp.enabled_servers().len(), 1);
+
+        assert_eq!(config.hooks.hooks.len(), 1);
+        let hooks = config.hooks.parse_hooks().unwrap();
+        assert_eq!(hooks[0].name, "audit");
+        assert_eq!(hooks[0].timeout_secs, 7);
+
+        assert!(config.tools.subagent.enabled);
+        assert_eq!(config.tools.subagent.max_turns, 6);
+        assert_eq!(config.tools.subagent.max_total_tool_calls, 9);
+        assert_eq!(config.tools.subagent.allowed_tools, vec!["read_file"]);
+
+        assert_eq!(config.provider.fallbacks.len(), 1);
+        assert_eq!(config.provider.fallbacks[0].model, "backup-model");
+    }
+
+    #[test]
+    fn v10_sections_validation_fails_closed() {
+        let missing_cmd =
+            format!("{VALID_EXAMPLE}\n[[mcp.server]]\nname = \"x\"\ntransport = \"stdio\"\n");
+        let err = Config::parse_str(&missing_cmd).unwrap_err();
+        assert!(err.to_string().contains("requires `command`"), "{err}");
+
+        let missing_url =
+            format!("{VALID_EXAMPLE}\n[[mcp.server]]\nname = \"x\"\ntransport = \"http\"\n");
+        let err = Config::parse_str(&missing_url).unwrap_err();
+        assert!(err.to_string().contains("requires `url`"), "{err}");
+
+        let bad_transport = format!(
+            "{VALID_EXAMPLE}\n[[mcp.server]]\nname = \"x\"\ntransport = \"sse\"\ncommand = \"/bin/true\"\n"
+        );
+        let err = Config::parse_str(&bad_transport).unwrap_err();
+        assert!(err.to_string().contains("stdio"), "{err}");
+
+        let duplicate = format!(
+            "{VALID_EXAMPLE}\n[[mcp.server]]\nname = \"x\"\ncommand = \"/bin/true\"\n[[mcp.server]]\nname = \"x\"\ncommand = \"/bin/true\"\n"
+        );
+        let err = Config::parse_str(&duplicate).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+
+        let mut five = VALID_EXAMPLE.to_string();
+        for i in 0..5 {
+            five.push_str(&format!(
+                "\n[[mcp.server]]\nname = \"s{i}\"\ncommand = \"/bin/true\"\n"
+            ));
+        }
+        let err = Config::parse_str(&five).unwrap_err();
+        assert!(err.to_string().contains("at most 4"), "{err}");
+
+        let bad_hook = format!(
+            "{VALID_EXAMPLE}\n[hooks]\nhooks = [{{ name = \"h\", command = [\"/bin/true\"], events = [\"bogus\"] }}]\n"
+        );
+        let err = Config::parse_str(&bad_hook).unwrap_err();
+        assert!(err.to_string().contains("unknown event"), "{err}");
+
+        let bad_subagent =
+            format!("{VALID_EXAMPLE}\n[tools.subagent]\nenabled = true\nmax_turns = 0\n");
+        let err = Config::parse_str(&bad_subagent).unwrap_err();
+        assert!(err.to_string().contains("max_turns"), "{err}");
+
+        let nested = format!(
+            "{VALID_EXAMPLE}\n[[provider.fallback]]\nkind = \"openai-compatible\"\nbase_url = \"https://backup.internalhost.net/v1\"\nmodel = \"m2\"\nkey_file = \"/etc/key2\"\ncontext_tokens = 8192\nreserve_output_tokens = 1024\n[[provider.fallback.fallback]]\nkind = \"openai-compatible\"\nbase_url = \"https://third.internalhost.net/v1\"\nmodel = \"m3\"\nkey_file = \"/etc/key3\"\ncontext_tokens = 8192\nreserve_output_tokens = 1024\n"
+        );
+        let err = Config::parse_str(&nested).unwrap_err();
+        assert!(err.to_string().contains("nest"), "{err}");
+
+        let unknown = format!("{VALID_EXAMPLE}\n[mcp]\nmystery = 1\n");
+        let err = Config::parse_str(&unknown).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 }

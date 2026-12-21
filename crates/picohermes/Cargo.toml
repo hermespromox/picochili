@@ -17,6 +17,9 @@ pico-wire = { path = "../pico-wire" }
 pico-agent = { path = "../pico-agent" }
 pico-tools = { path = "../pico-tools" }
 pico-gateway = { path = "../pico-gateway" }
+pico-mcp = { path = "../pico-mcp" }
+pico-tui = { path = "../pico-tui" }
+pico-ext = { path = "../pico-ext" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

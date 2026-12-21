@@ -7,11 +7,14 @@
 pub mod adapters;
 pub mod agent_tools;
 pub mod approvals;
+pub mod attachments_cli;
+pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod exit;
 pub mod import_cli;
+pub mod mcp;
 pub mod memory_cli;
 pub mod memory_tool;
 pub mod paths;
@@ -22,6 +25,8 @@ pub mod sessions;
 pub mod skill_tool;
 pub mod skills_cli;
 pub mod status;
+pub mod subagent_tool;
+pub mod tui_cmd;
 
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{

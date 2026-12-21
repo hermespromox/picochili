@@ -9,7 +9,8 @@ use pico_agent::context::{
     Message, Role, StableIdentity, ToolSchema, Turn,
 };
 use pico_agent::ToolSpec;
-use pico_agent::{run_turn, CancelToken, TurnConfig, TurnInput, TurnOutcome};
+use pico_agent::{run_turn, CancelToken, StreamEvent, TurnConfig, TurnInput, TurnOutcome};
+use pico_ext::{HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_store::memory::MemoryFile;
 use pico_store::{
     CancelFlag, CompleteTurn, RecordKind, SkillStore, Store, SummaryInput, SummaryRecord,
@@ -18,13 +19,15 @@ use pico_store::{
 use pico_tools::policy::Policy;
 use pico_tools::schema::{ToolName, ToolRegistry};
 use pico_tools::Workspace;
+use pico_wire::attach::UserContent;
 use serde_json::{json, Value};
 
-use crate::adapters::{build_model_client, http_client_with_ca, StoreSearch};
-use crate::agent_tools::build_agent_tools;
+use crate::adapters::{build_model_client_for, http_client_with_ca, StoreSearch};
+use crate::agent_tools::{build_agent_tools, build_agent_tools_with_mcp};
 use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::exit::ExitCode;
+use crate::mcp::McpRuntime;
 use crate::paths::{generate_session_id, validate_session_id, RuntimePaths};
 
 pub const MAX_RECENT_TURNS: usize = 24;
@@ -498,6 +501,74 @@ pub async fn execute_turn_with(
     cancel: Option<CancelToken>,
     write_gate: WriteGate,
 ) -> Result<RunReport, RunError> {
+    execute_turn_core(
+        config,
+        paths,
+        session,
+        prompt,
+        cancel,
+        write_gate,
+        TurnExtras {
+            attachments: None,
+            mcp: None,
+            preconnected_mcp: false,
+            channel: "cli".to_string(),
+        },
+        &mut |_| {},
+    )
+    .await
+}
+
+/// Extra per-turn wiring shared by `run`, `tui` and the daemon.
+pub struct TurnExtras {
+    pub attachments: Option<UserContent>,
+    pub mcp: Option<McpRuntime>,
+    /// When true, use `mcp` as-is (even `None`) instead of connecting now.
+    pub preconnected_mcp: bool,
+    pub channel: String,
+}
+
+impl TurnExtras {
+    pub fn for_channel(channel: &str) -> Self {
+        Self {
+            attachments: None,
+            mcp: None,
+            preconnected_mcp: false,
+            channel: channel.to_string(),
+        }
+    }
+}
+
+/// Execute a turn with streaming events, attachments and a preconnected MCP
+/// runtime (used by the TUI and one-shot CLI).
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_turn_streaming(
+    config: &Config,
+    paths: &RuntimePaths,
+    session: Option<&str>,
+    prompt: &str,
+    cancel: Option<CancelToken>,
+    write_gate: WriteGate,
+    extras: TurnExtras,
+    on_event: &mut dyn FnMut(StreamEvent),
+) -> Result<RunReport, RunError> {
+    execute_turn_core(
+        config, paths, session, prompt, cancel, write_gate, extras, on_event,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_turn_core(
+    config: &Config,
+    paths: &RuntimePaths,
+    session: Option<&str>,
+    prompt: &str,
+    cancel: Option<CancelToken>,
+    write_gate: WriteGate,
+    extras: TurnExtras,
+    on_event: &mut dyn FnMut(StreamEvent),
+) -> Result<RunReport, RunError> {
     if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
         return Err(RunError::resource(format!(
             "prompt is {} bytes, exceeds user input limit of {} bytes",
@@ -512,7 +583,7 @@ pub async fn execute_turn_with(
             }
             id.to_string()
         }
-        None => generate_session_id("cli"),
+        None => generate_session_id(&extras.channel),
     };
     bundle_paths(paths).map_err(|e| RunError::storage(e.to_string()))?;
 
@@ -520,12 +591,6 @@ pub async fn execute_turn_with(
         return Err(RunError::upstream(
             "model turns are disabled: provider key file is missing or unreadable",
         ));
-    }
-    let api_key = std::fs::read_to_string(&config.provider.key_file)
-        .map(|s| s.trim().to_string())
-        .map_err(|e| RunError::upstream(format!("cannot read provider key file: {e}")))?;
-    if api_key.is_empty() {
-        return Err(RunError::upstream("provider key file is empty"));
     }
 
     let memory_md = read_optional_memory(&paths.memory_md)?;
@@ -542,7 +607,26 @@ pub async fn execute_turn_with(
     );
     let window = prepare_context_window(config, paths, &session, history, &limits)?;
 
-    let mut tools = build_agent_tools(config, paths, write_gate)?;
+    let mut tools = if extras.preconnected_mcp {
+        build_agent_tools_with_mcp(config, paths, write_gate, extras.mcp)?
+    } else {
+        build_agent_tools(config, paths, write_gate)?
+    };
+    let hooks = if config.hooks.hooks.is_empty() {
+        None
+    } else {
+        let parsed = config
+            .hooks
+            .parse_hooks()
+            .map_err(|e| RunError::new(ExitCode::UsageConfig, "hooks", e.to_string()))?;
+        Some(HookRegistry::new(parsed, DEFAULT_MAX_OUTPUT_BYTES))
+    };
+    if let Some(registry) = &hooks {
+        let _ = registry.run(&HookEvent::TurnStart {
+            channel: extras.channel.clone(),
+            session_id: session.clone(),
+        });
+    }
     let specs: Vec<ToolSpec> = pico_agent::ToolExecutor::specs(&tools);
     let tool_schemas: Vec<ToolSchema> = specs
         .into_iter()
@@ -587,8 +671,9 @@ pub async fn execute_turn_with(
 
     let http =
         http_client_with_ca(config.provider.ca_file.as_deref()).map_err(RunError::upstream)?;
-    let model =
-        build_model_client(&http, &config.provider, Some(api_key)).map_err(RunError::upstream)?;
+    let model = build_model_client_for(config, &http, extras.attachments)
+        .await
+        .map_err(RunError::upstream)?;
 
     let mut input = TurnInput::new(prompt)
         .with_messages(messages)
@@ -601,9 +686,19 @@ pub async fn execute_turn_with(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(model.as_ref(), &mut tools, input, &mut |_event| {}).await;
+    let outcome = run_turn(model.as_ref(), &mut tools, input, on_event).await;
+    if let Some(registry) = &hooks {
+        let _ = registry.run(&HookEvent::TurnEnd {
+            channel: extras.channel.clone(),
+            session_id: session.clone(),
+            ok: outcome.terminal == pico_agent::terminal::COMPLETED,
+        });
+    }
     // Owner notices for pending memory/skill proposals raised during the turn.
     notices.extend(tools.drain_owner_notices());
+    for error in tools.mcp_errors() {
+        notices.push(error);
+    }
 
     persist_outcome(config, paths, &session, turn, prior_len, &outcome)
         .map_err(|error| error.with_notices(notices.clone()))?;
