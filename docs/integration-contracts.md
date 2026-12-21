@@ -379,3 +379,135 @@ skipped, cursor persistence, command dispatch, send failure doesn't wedge cursor
   lists enabled channels and provider kind/preset.
 - Adapters: `picohermes::adapters` builds the right ModelClient (OpenAI/Anthropic/Gemini)
   and ChatApi per channel.
+
+---
+
+# Addendum v5 — full provider table + remaining channels (2026-12-21)
+
+Goal: cover every Hermes model-provider and the remaining pure-Rust-compatible
+platforms. Same rules: no new crates/deps, `#![forbid(unsafe_code)]`, all network via
+`pico_wire::HttpClient` (or the new bounded webhook server / raw TCP helpers), all
+payloads bounded. Reference behaviour lives in
+`plugins/model-providers/*` and
+`plugins/platforms/*` — read them for field names.
+
+## `pico-wire` — provider presets (owner: presets-all)
+
+Expand `presets.rs`: `openai_compatible_preset(name) -> Option<&'static str>` must cover
+the OpenAI-compatible Hermes providers (case-insensitive): openrouter, deepseek, xai,
+groq, mistral, together, ollama, lmstudio (existing) + actual, ai-gateway, alibaba,
+alibaba-coding-plan, arcee, commandcode, deepinfra, fireworks, gmi, huggingface,
+kilocode, kimi-coding, meta-ai, minimax, nebius-token-factory, nous, novita, nvidia,
+ollama-cloud, opencode-zen, router, stepfun, upstage, xiaomi, zai, qwen-oauth
+(base https://portal.qwen.ai/v1). Names requiring non-Bearer auth or custom signing
+(anthropic, azure-foundry, bedrock, vertex, openai-codex) are NOT presets; add
+`pub fn preset_requires_native_auth(name: &str) -> Option<&'static str>` returning a
+short reason for those five. Tests for every name + case-insensitivity.
+
+## `pico-wire` — bounded webhook HTTP server (owner: webhook-wire)
+
+New `webhook.rs`:
+```rust
+pub struct WebhookConfig { pub bind: String, pub path: String, pub secret: String,
+    pub max_body: usize /* default 65536 */, pub max_connections: usize /* 8 */, pub read_timeout_secs: u64 /* 5 */ }
+pub struct WebhookRequest { pub method: String, pub path: String, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+pub trait WebhookHandler { fn handle(&self, req: &WebhookRequest) -> Result<u16, String>; }
+pub async fn serve(config: WebhookConfig, handler: std::sync::Arc<dyn WebhookHandler + Send + Sync>, stop: Arc<tokio::sync::Notify> or AtomicBool) -> Result<(), String>
+```
+Rules: plain HTTP/1.1 (documented: put behind a TLS reverse proxy), one path only,
+auth = header `x-pico-secret` OR query `?secret=` compared in constant time (do not log
+secrets), wrong path/secret → 404, body > max_body → 413 without buffering, malformed
+request line/header → 400, header block > 8 KiB rejected, per-connection read timeout,
+at most max_connections concurrent (extra → 503), `Connection: close`, response JSON
+`{"ok":true}` / error. Tokio is already a dependency of pico-wire? If not, check
+Cargo.toml: use `std::net::TcpListener` + blocking pool? NO — inspect existing deps:
+if tokio isn't in pico-wire, implement with std threads capped to 1 + nonblocking poll
+or add `tokio` with `net` feature only if already present in workspace (it is, in other
+crates; adding the same workspace dep to pico-wire Cargo.toml is allowed, no new
+external crate). Tests: auth ok/bad, 413, header limit, path mismatch, concurrent cap
+via loopback TcpStream, timeout.
+
+## `pico-wire` — webhook-driven channel clients (owner: channels-webhook)
+
+New pure parsers + send clients (payloads referenced from Hermes plugins):
+- `whatsapp_cloud.rs`: `parse_webhook(&[u8]) -> Vec<ChannelMessage>` (entry[].changes[].value.messages[]:
+  id, from = sender, chat_id = from, text = text.body; ignore statuses) and
+  `WhatsAppCloudClient::send(&self, to: &str, text: &str)` POST
+  `{base}/{phone_number_id}/messages` Bearer, JSON `{messaging_product:"whatsapp",to,type:"text",text:{body}}`.
+- `sms.rs`: `parse_twilio(&[u8]) -> Vec<ChannelMessage>` (form-urlencoded: From,
+  To, Body, MessageSid; strip `whatsapp:` prefix) and `TwilioClient::send(&self, from, to, text)`
+  POST `https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json`
+  (Basic auth sid/token, form body To/From/Body).
+- `google_chat.rs`: `parse_event(&[u8]) -> Vec<ChannelMessage>` (type
+  MESSAGE, message.name as id, message.sender.name, message.space.name, message.text,
+  skip sender.type=="BOT", edited = message.lastUpdateTime != message.createTime) and
+  `send(&self, space: &str, text: &str)` POST `{base}/v1/{space}/messages` Bearer.
+- `line.rs`: `parse_events(&[u8]) -> Vec<ChannelMessage>` (events[].type=="message" and
+  message.type=="text": message.id, source.userId (fallback source.groupId/roomId),
+  chat_id = source.userId for 1:1 else groupId/roomId, text = message.text) and
+  `push(&self, to: &str, text: &str)` POST `{base}/v2/bot/message/push` Bearer
+  JSON `{to,messages:[{type:"text",text}]}`.
+- `teams.rs`: `parse_activity(&[u8]) -> Vec<ChannelMessage>` (type=="message": id,
+  from.id, conversation.id, text stripped of `<at>...</at>`; skip from.role=="bot") and
+  `TeamsClient` (tenant_id, client_id, client_secret_file): token via POST
+  `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token` scope
+  `https://api.botframework.com/.default` (cache in memory with expiry, bounded),
+  send POST `{base}/v3/conversations/{conversation_id}/activities` JSON
+  `{type:"message",text}`.
+- `ntfy.rs`: `fetch(&self, topic: &str, since: Option<&str>)` GET
+  `{base}/{topic}/json?poll=1&since={since}` Bearer optional (parse one JSON object per
+  line: event=="message", id, topic, message as text; chat_id=topic, sender_id="ntfy")
+  and `send(&self, topic: &str, text: &str)` POST `{base}/{topic}` body=text.
+- All: `ChannelMessage` from `channel.rs`; error mapping as existing clients; tests for
+  parsing each payload + malformed/empty + send rejection on 4xx/5xx using pure parsing
+  helpers (no network).
+
+## `pico-wire` — IRC + email (owner: channels-tcp)
+
+New `irc.rs` and `email.rs`:
+- IRC: `IrcClient` over std/tokio TCP: connect(host:port), optional PASS, NICK, USER,
+  JOIN #chan, read lines (bounded 1024 B, max 512 per batch), handle PING → PONG,
+  parse `:nick!user@host PRIVMSG #chan :text` → `ChannelMessage{id: synthetic
+  "{nick}:{monotonic}" or message tag, sender_id:nick, chat_id:chan, text, edited:false}`,
+  ignore own nick; `send(&self, chan, text)` sends PRIVMSG with CRLF, rejects text with
+  CR/LF. Config: host, port, nick, channels, optional password_file (SASL not required).
+- Email: `EmailConfig{ imap_host, imap_port(993), smtp_host, smtp_port(587|465),
+  username, password_file, mailbox("INBOX"), allowed_senders: Vec<String> }`.
+  `fetch_unseen()`: IMAP over TLS (implicit 993; STARTTLS for 587 only for SMTP):
+  LOGIN, SELECT INBOX, UID SEARCH UNSEEN, UID FETCH <uid> BODY.PEEK[] (bounded 64 KiB),
+  parse headers From / Message-ID / Subject and simple text/plain body (multipart:
+  first text/plain part; base64/quoted-printable decode minimal), mark \Seen via UID
+  STORE +FLAGS (\Seen), return `ChannelMessage{id=Message-ID, sender_id=From, chat_id=allowed
+  recipient, text:"Subject\n\nBody", edited:false}`; `send(&self, to, subject, body)`:
+  SMTP EHLO/STARTTLS/AUTH LOGIN/MAIL FROM/RCPT TO/DATA, CRLF-dot-stuffing, reject
+  CR/LF in header fields. If `pico_wire::tls` does not expose a raw TLS stream
+  connector, add a minimal bounded one there (no dependency change; rustls already
+  used) and keep it private-or-pub as needed. Tests: pure parsers (IMAP fetch response,
+  RFC822 headers/body/base64/QP, IRC PRIVMSG/PING lines) without network.
+
+## `pico-gateway` — webhook channel processing (owner: webhook-gw)
+
+New `crates/pico-gateway/src/webhook_channel.rs`:
+```rust
+pub trait ChatSender: Send + Sync { fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>>; }
+pub struct WebhookChannel { /* name, owner_id, chat_id, state: Box<dyn ChatState>, handler: Box<dyn ChatHandler>, sender: Arc<dyn ChatSender>, max_reply_bytes: usize */ }
+impl WebhookChannel {
+    pub fn new(name: String, owner_id: String, chat_id: String, state: Box<dyn ChatState>, handler: Box<dyn ChatHandler>, sender: Arc<dyn ChatSender>) -> Self;
+    pub async fn process(&mut self, messages: Vec<ChatMessage>) -> Result<WebhookReport, String>;
+}
+pub struct WebhookReport { pub executed: usize, pub duplicates: usize, pub ignored_edited: usize, pub rejected: usize, pub replies_sent: usize, pub send_failures: usize }
+```
+Behaviour identical to ChatService.filtering (owner+chat match, edited skip, dedupe via
+ChatState record_seen BEFORE handling, commands via Command::parse, chunked replies
+through ChatSender to the message chat_id, send failures counted not fatal). Reuse
+`chat::chunk_text` and `ChatMessage` types. Unit tests with fakes: owner reply, wrong
+sender/chat rejected without handler call, duplicate replay ignored, command dispatch,
+chunking, sender error counted. (Inbound HTTP/wiring is done by the lead.)
+
+## `picohermes` — integration (owner: lead, after merge)
+
+`[channels.whatsapp_cloud|sms|google_chat|line|teams|ntfy|irc|email]` config sections,
+webhook server wiring per incoming channel (bind/path/secret_file), daemon tasks, doctor
+output, adapters. Out of scope and documented as such: WhatsApp (bridge), Signal,
+Simplex, BlueBubbles (macOS bridge), Buzz, Photon, Raft — they need external bridges
+or proprietary runtimes and cannot be strict pure-Rust on-device.
