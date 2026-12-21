@@ -9,7 +9,8 @@ use crate::index::{
 use crate::record::{
     header_line, sha256_hex, valid_header, Record, RecordKind, TerminalState, MAX_RECORD_BYTES,
 };
-use crate::time::utc_now_rfc3339;
+use crate::summary::{SummaryInput, SummaryRecord, MAX_SUMMARY_BYTES};
+use crate::time::{unix_now, utc_now_rfc3339};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
@@ -713,6 +714,69 @@ impl Store {
             chunks,
             commit_sequence,
         })
+    }
+
+    /// Append a bounded session summary as a checksummed `summary` record.
+    /// Oversized text is rejected, never truncated.
+    pub fn append_summary(
+        &mut self,
+        input: &SummaryInput<'_>,
+    ) -> Result<SummaryRecord, StoreError> {
+        if input.session.is_empty() {
+            return Err(StoreError::invalid("session must not be empty"));
+        }
+        if input.text.len() > MAX_SUMMARY_BYTES {
+            return Err(StoreError::invalid(format!(
+                "summary text is {} bytes, exceeds cap of {MAX_SUMMARY_BYTES} bytes",
+                input.text.len()
+            )));
+        }
+        if input.source_seq_start > input.source_seq_end {
+            return Err(StoreError::invalid(
+                "summary source_seq_start must not exceed source_seq_end",
+            ));
+        }
+        let digest = sha256_hex(
+            format!(
+                "{}\0{}\0{}\0{}\0{}",
+                input.session,
+                input.version,
+                input.source_seq_start,
+                input.source_seq_end,
+                input.text
+            )
+            .as_bytes(),
+        );
+        let record = SummaryRecord {
+            id: format!("sum-{}", &digest[..16]),
+            session: input.session.to_string(),
+            version: input.version,
+            source_seq_start: input.source_seq_start,
+            source_seq_end: input.source_seq_end,
+            text: input.text.to_string(),
+            created_unix: unix_now(),
+        };
+        let payload = serde_json::to_value(&record)?;
+        self.append_internal(input.session, 0, RecordKind::Summary, payload)?;
+        Ok(record)
+    }
+
+    /// Return the most recently appended summary for `session`, if any.
+    pub fn latest_summary(&self, session: &str) -> Result<Option<SummaryRecord>, StoreError> {
+        if session.is_empty() {
+            return Ok(None);
+        }
+        let cancel = crate::query::CancelFlag::new();
+        let mut latest: Option<SummaryRecord> = None;
+        self.for_each_logical_event(&cancel, |ev| {
+            if ev.session == session && ev.kind == RecordKind::Summary {
+                if let Ok(rec) = serde_json::from_value::<SummaryRecord>(ev.payload.clone()) {
+                    latest = Some(rec);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(latest)
     }
 
     /// Rebuild every segment's index sidecar by streaming the segments.

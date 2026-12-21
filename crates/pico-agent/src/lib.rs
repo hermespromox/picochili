@@ -9,9 +9,10 @@ pub mod tool_calls;
 pub mod turn;
 
 pub use context::{
-    ActiveSkill, ApprovedMemory, AssembledContext, ContextError, ContextLimits, ContextPlanner,
-    ContextRequest, Message, Role, StableIdentity, ToolSchema, Turn, MAX_CATALOG_BYTES,
-    MAX_MEMORY_BYTES, MAX_REQUEST_BYTES, MAX_SKILL_BODY_BYTES,
+    plan_window, summarize_turns, ActiveSkill, ApprovedMemory, AssembledContext, ContextError,
+    ContextLimits, ContextPlanner, ContextRequest, Message, Role, StableIdentity, ToolCall,
+    ToolSchema, Turn, WindowPlan, MAX_CATALOG_BYTES, MAX_MEMORY_BYTES, MAX_REQUEST_BYTES,
+    MAX_SKILL_BODY_BYTES,
 };
 pub use memory::{
     MemoryAction, MemoryDocument, MemoryError, MemoryFile, MemoryStore, PendingMemoryProposal,

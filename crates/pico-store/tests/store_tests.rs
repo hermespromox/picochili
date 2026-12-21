@@ -1135,6 +1135,155 @@ fn disk_full_error_mapping_preserves_state_simulation() {
 }
 
 #[test]
+fn summary_append_and_latest_round_trip() {
+    let dir = TempDir::new().unwrap();
+    let before = pico_store::time::unix_now();
+    let first;
+    {
+        let mut store = open(&dir);
+        first = store
+            .append_summary(&pico_store::SummaryInput {
+                session: "s1",
+                version: 1,
+                source_seq_start: 1,
+                source_seq_end: 9,
+                text: "first summary",
+            })
+            .unwrap();
+        assert_eq!(first.session, "s1");
+        assert_eq!(first.version, 1);
+        assert_eq!(first.source_seq_start, 1);
+        assert_eq!(first.source_seq_end, 9);
+        assert_eq!(first.text, "first summary");
+        assert!(first.id.starts_with("sum-"));
+        assert!(first.created_unix >= before);
+        assert_eq!(store.latest_summary("s1").unwrap().as_ref(), Some(&first));
+
+        let second = store
+            .append_summary(&pico_store::SummaryInput {
+                session: "s1",
+                version: 2,
+                source_seq_start: 10,
+                source_seq_end: 20,
+                text: "second summary",
+            })
+            .unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!(store.latest_summary("s1").unwrap().as_ref(), Some(&second));
+        assert_eq!(store.latest_summary("other").unwrap(), None);
+    }
+    // Reopen: record persisted, checksummed, and latest still resolves.
+    let store = open(&dir);
+    let latest = store.latest_summary("s1").unwrap().unwrap();
+    assert_eq!(latest.version, 2);
+    assert_eq!(latest.text, "second summary");
+    assert!(latest.created_unix >= before);
+
+    let mut found = false;
+    for (_, path) in list_segments(dir.path()).unwrap() {
+        let bytes = fs::read(&path).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for (idx, line) in text.lines().enumerate() {
+            if idx == 0 {
+                continue;
+            }
+            let rec = Record::from_line(line).expect("checksummed record");
+            if rec.kind == RecordKind::Summary {
+                found = true;
+                assert!(rec.verify());
+            }
+        }
+    }
+    assert!(found, "summary record persisted as summary kind");
+}
+
+#[test]
+fn summary_text_is_bounded_and_input_validated() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(&dir);
+    let at_cap = "a".repeat(pico_store::MAX_SUMMARY_BYTES);
+    let ok = store
+        .append_summary(&pico_store::SummaryInput {
+            session: "s1",
+            version: 1,
+            source_seq_start: 1,
+            source_seq_end: 1,
+            text: &at_cap,
+        })
+        .unwrap();
+    assert_eq!(ok.text.len(), pico_store::MAX_SUMMARY_BYTES);
+
+    let over = "a".repeat(pico_store::MAX_SUMMARY_BYTES + 1);
+    let err = store
+        .append_summary(&pico_store::SummaryInput {
+            session: "s1",
+            version: 2,
+            source_seq_start: 1,
+            source_seq_end: 1,
+            text: &over,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        pico_store::StoreError::InvalidInput(ref m) if m.contains("exceeds cap")
+    ));
+    // Never truncated: latest remains the accepted, bounded summary.
+    assert_eq!(
+        store.latest_summary("s1").unwrap().unwrap().text.len(),
+        pico_store::MAX_SUMMARY_BYTES
+    );
+
+    for bad in [
+        pico_store::SummaryInput {
+            session: "",
+            version: 1,
+            source_seq_start: 1,
+            source_seq_end: 1,
+            text: "x",
+        },
+        pico_store::SummaryInput {
+            session: "s1",
+            version: 1,
+            source_seq_start: 5,
+            source_seq_end: 4,
+            text: "x",
+        },
+    ] {
+        assert!(matches!(
+            store.append_summary(&bad),
+            Err(pico_store::StoreError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn summary_latest_is_isolated_per_session() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(&dir);
+    let a = store
+        .append_summary(&pico_store::SummaryInput {
+            session: "alpha",
+            version: 1,
+            source_seq_start: 1,
+            source_seq_end: 3,
+            text: "alpha summary",
+        })
+        .unwrap();
+    let b = store
+        .append_summary(&pico_store::SummaryInput {
+            session: "beta",
+            version: 1,
+            source_seq_start: 1,
+            source_seq_end: 3,
+            text: "beta summary",
+        })
+        .unwrap();
+    assert_eq!(store.latest_summary("alpha").unwrap(), Some(a));
+    assert_eq!(store.latest_summary("beta").unwrap(), Some(b));
+    assert_eq!(store.latest_summary("gamma").unwrap(), None);
+}
+
+#[test]
 #[ignore]
 fn bench_append_throughput() {
     let dir = TempDir::new().unwrap();

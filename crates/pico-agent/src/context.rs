@@ -22,7 +22,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fmt;
+use std::ops::Range;
 
 /// Cap for each approved memory document (MEMORY.md and USER.md separately).
 pub const MAX_MEMORY_BYTES: usize = 8 * 1024;
@@ -86,6 +88,29 @@ pub enum Role {
     Tool,
 }
 
+/// One assistant tool call preserved for replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
+}
+
+impl ToolCall {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
@@ -94,6 +119,9 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// Assistant tool calls preserved for replay. Empty for other roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
 }
 
 impl Message {
@@ -103,6 +131,29 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_name: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// Assistant message carrying one or more replayable tool calls.
+    pub fn assistant_tool_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls,
+        }
+    }
+
+    /// Tool-role result bound to the originating call id.
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: Role::Tool,
+            content: content.into(),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_name: None,
+            tool_calls: Vec::new(),
         }
     }
 }
@@ -114,6 +165,35 @@ pub struct Turn {
     pub id: String,
     pub messages: Vec<Message>,
     pub completed: bool,
+}
+
+impl Turn {
+    /// Whether assistant tool calls and tool-role results in this turn form a
+    /// complete, unique one-to-one pairing replayable by a provider.
+    pub fn pairing_valid(&self) -> bool {
+        let mut calls: HashSet<&str> = HashSet::new();
+        for message in &self.messages {
+            if message.role == Role::Assistant {
+                for call in &message.tool_calls {
+                    if !calls.insert(call.id.as_str()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let mut answered: HashSet<&str> = HashSet::new();
+        for message in &self.messages {
+            if message.role == Role::Tool {
+                let Some(id) = message.tool_call_id.as_deref() else {
+                    return false;
+                };
+                if !calls.contains(id) || !answered.insert(id) {
+                    return false;
+                }
+            }
+        }
+        calls.len() == answered.len()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,8 +321,12 @@ pub struct AssembledContext {
     pub active_skill: Option<ActiveSkill>,
     pub catalog_excerpt: Option<String>,
     pub summary: Option<String>,
+    /// True when the caller-supplied summary was included in this context.
+    pub summary_used: bool,
     /// Included complete turns in chronological (oldest to newest) order.
     pub turns: Vec<Turn>,
+    /// Number of historical turns dropped from `turns`.
+    pub omitted_turns: usize,
     pub current_request: String,
     /// Identifiers omitted from `turns` (incomplete, too large, or older).
     pub omitted_turn_ids: Vec<String>,
@@ -298,6 +382,15 @@ impl AssembledContext {
             system.push_str(summary);
         }
         messages.push(Message::text(Role::System, system));
+        if self.omitted_turns > 0 {
+            messages.push(Message::text(
+                Role::System,
+                format!(
+                    "Context notice: {} earlier turn(s) were omitted to fit the context budget.",
+                    self.omitted_turns
+                ),
+            ));
+        }
         for turn in &self.turns {
             messages.extend(turn.messages.iter().cloned());
         }
@@ -501,6 +594,10 @@ impl ContextPlanner {
         }
         selected_rev.reverse();
         omitted_rev.reverse();
+        let omitted_turns = omitted_rev.len();
+        if omitted_turns > 0 {
+            omissions.push(format!("{omitted_turns} turn(s) omitted from context"));
+        }
 
         // Final accounting: prefix + all included sections + estimated
         // framing. The estimate uses conservative per-section formulas.
@@ -547,8 +644,10 @@ impl ContextPlanner {
             user_md: user_md_out,
             active_skill: active_skill_out,
             catalog_excerpt: catalog_out,
+            summary_used: summary_out.is_some(),
             summary: summary_out,
             turns: selected_rev,
+            omitted_turns,
             current_request: request.current_request.to_string(),
             omitted_turn_ids: omitted_rev,
             omissions,
@@ -558,6 +657,167 @@ impl ContextPlanner {
             bytes,
             byte_limit: limits.max_request_bytes,
         })
+    }
+}
+
+/// Planning decision for a context window over historical turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPlan {
+    /// Index of the first turn kept verbatim (`0..=turns.len()`).
+    pub keep_from: usize,
+    /// Number of leading turns that should be summarized (equals `keep_from`).
+    pub summarize_before: usize,
+    /// Index range of turns covered by the summary (`0..keep_from`).
+    pub source_range: Range<usize>,
+}
+
+impl WindowPlan {
+    /// Whether older turns need a summary before replaying the window.
+    pub fn needs_summary(&self) -> bool {
+        !self.source_range.is_empty()
+    }
+}
+
+fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+fn push_capped(out: &mut String, text: &str, cap: usize) {
+    if out.len() >= cap {
+        return;
+    }
+    let room = cap - out.len();
+    let mut end = text.len().min(room);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&text[..end]);
+}
+
+fn truncate_bytes(s: &str, max_bytes: usize) -> &str {
+    let mut end = s.len().min(max_bytes);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Deterministic, model-free summary of turns bounded to `max_bytes`.
+///
+/// Each turn becomes one line (`id: role: content | ...`); assistant tool
+/// calls and tool result ids are retained. Content is never dropped silently:
+/// a line that does not fit is truncated with an ellipsis and iteration stops.
+pub fn summarize_turns(turns: &[Turn], max_bytes: usize) -> String {
+    if max_bytes == 0 || turns.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for turn in turns {
+        let mut line = String::new();
+        push_capped(&mut line, &turn.id, max_bytes);
+        push_capped(&mut line, ": ", max_bytes);
+        for (i, message) in turn.messages.iter().enumerate() {
+            if i > 0 {
+                push_capped(&mut line, " | ", max_bytes);
+            }
+            push_capped(&mut line, role_label(message.role), max_bytes);
+            if !message.content.is_empty() {
+                push_capped(&mut line, ": ", max_bytes);
+                push_capped(
+                    &mut line,
+                    &message.content.replace(['\n', '\r'], " "),
+                    max_bytes,
+                );
+            }
+            if !message.tool_calls.is_empty() {
+                push_capped(&mut line, " tool_calls=", max_bytes);
+                for (j, call) in message.tool_calls.iter().enumerate() {
+                    if j > 0 {
+                        push_capped(&mut line, ",", max_bytes);
+                    }
+                    push_capped(&mut line, &call.name, max_bytes);
+                }
+            }
+            if message.role == Role::Tool {
+                if let Some(id) = &message.tool_call_id {
+                    push_capped(&mut line, " id=", max_bytes);
+                    push_capped(&mut line, id, max_bytes);
+                }
+            }
+        }
+        let sep = if out.is_empty() { "" } else { "\n" };
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining <= sep.len() {
+            break;
+        }
+        let avail = remaining - sep.len();
+        if line.len() <= avail {
+            out.push_str(sep);
+            out.push_str(&line);
+        } else if avail >= 1 {
+            out.push_str(sep);
+            if avail >= 4 {
+                out.push_str(truncate_bytes(&line, avail - 3));
+                out.push('…');
+            } else {
+                out.push_str(truncate_bytes(&line, avail));
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Decide how many recent complete turns fit in the context budget and which
+/// leading turns therefore need summarization. Uses the same conservative
+/// token and serialized-byte estimates as [`ContextPlanner`].
+pub fn plan_window(limits: &ContextLimits, turns: &[Turn]) -> WindowPlan {
+    let n = turns.len();
+    if n == 0 {
+        return WindowPlan {
+            keep_from: 0,
+            summarize_before: 0,
+            source_range: 0..0,
+        };
+    }
+    let input_tokens = limits
+        .context_tokens
+        .saturating_sub(limits.reserve_output_tokens);
+    if input_tokens == 0 || limits.max_request_bytes == 0 {
+        return WindowPlan {
+            keep_from: n,
+            summarize_before: n,
+            source_range: 0..n,
+        };
+    }
+    let mut bytes_left = limits.max_request_bytes;
+    let mut tokens_left = input_tokens;
+    let mut keep_from = n;
+    for (i, turn) in turns.iter().enumerate().rev() {
+        if !turn.completed {
+            continue;
+        }
+        let bytes = serde_json::to_vec(turn).map(|v| v.len()).unwrap_or(0);
+        let tokens = estimate_tokens_json(turn);
+        if bytes <= bytes_left && tokens <= tokens_left {
+            bytes_left -= bytes;
+            tokens_left -= tokens;
+            keep_from = i;
+        } else {
+            break;
+        }
+    }
+    WindowPlan {
+        keep_from,
+        summarize_before: keep_from,
+        source_range: 0..keep_from,
     }
 }
 
@@ -837,5 +1097,279 @@ mod tests {
         assert!(estimate_tokens_str(&sample) >= 1000);
         assert_eq!(estimate_tokens_str(""), 4);
         assert!(estimate_tokens_str(&"é".repeat(1000)) >= "é".repeat(1000).len().div_ceil(3));
+    }
+
+    #[test]
+    fn summary_used_and_omission_notice_when_turns_dropped() {
+        let turns: Vec<Turn> = (0..10)
+            .map(|i| turn(&format!("t{i}"), &"word ".repeat(100), true))
+            .collect();
+        let request = ContextRequest {
+            identity: &identity(),
+            tools: &[],
+            memory: None,
+            active_skill: None,
+            catalog_excerpt: None,
+            summary: Some("Earlier turns covered the incident."),
+            turns: &turns,
+            current_request: "now",
+        };
+        let ctx = ContextPlanner::new(ContextLimits::new(2500, 500))
+            .assemble(&request)
+            .unwrap();
+        assert!(ctx.summary_used);
+        assert_eq!(
+            ctx.summary.as_deref(),
+            Some("Earlier turns covered the incident.")
+        );
+        assert!(ctx.omitted_turns > 0);
+        assert_eq!(ctx.omitted_turns, ctx.omitted_turn_ids.len());
+        assert_eq!(ctx.turns.len() + ctx.omitted_turns, turns.len());
+        assert!(ctx
+            .omissions
+            .iter()
+            .any(|o| o.contains("turn(s) omitted from context")));
+
+        let messages = ctx.to_messages();
+        let notice = messages
+            .iter()
+            .find(|m| m.content.contains("earlier turn(s) were omitted"))
+            .expect("visible omission notice");
+        assert_eq!(notice.role, Role::System);
+        assert!(notice
+            .content
+            .contains(&format!("{} earlier turn(s)", ctx.omitted_turns)));
+        assert!(messages
+            .first()
+            .unwrap()
+            .content
+            .contains("Earlier turns covered the incident."));
+    }
+
+    #[test]
+    fn summary_over_budget_is_omitted_visibly_with_flag_false() {
+        let big_summary = "s".repeat(4000);
+        let request = ContextRequest {
+            identity: &identity(),
+            tools: &[],
+            memory: None,
+            active_skill: None,
+            catalog_excerpt: None,
+            summary: Some(&big_summary),
+            turns: &[],
+            current_request: "hi",
+        };
+        let ctx = ContextPlanner::new(ContextLimits::new(800, 400))
+            .assemble(&request)
+            .unwrap();
+        assert!(!ctx.summary_used);
+        assert!(ctx.summary.is_none());
+        assert!(ctx.omissions.iter().any(|o| o.contains("summary omitted")));
+        let messages = ctx.to_messages();
+        assert!(!messages[0].content.contains("## Summary"));
+    }
+
+    #[test]
+    fn assistant_tool_calls_and_tool_results_round_trip() {
+        let assistant = Message::assistant_tool_calls(
+            "",
+            vec![ToolCall::new("call_1", "status", "{\"verbose\":true}")],
+        );
+        let json = serde_json::to_value(&assistant).unwrap();
+        assert_eq!(json["role"], "assistant");
+        assert_eq!(json["tool_calls"][0]["id"], "call_1");
+        assert_eq!(json["tool_calls"][0]["name"], "status");
+        assert_eq!(json["tool_calls"][0]["arguments"], "{\"verbose\":true}");
+        let decoded: Message = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, assistant);
+
+        let result = Message::tool_result("call_1", "ok");
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["role"], "tool");
+        assert_eq!(json["tool_call_id"], "call_1");
+        assert_eq!(json["content"], "ok");
+        let decoded: Message = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, result);
+    }
+
+    #[test]
+    fn tool_result_replay_preserves_complete_pairing() {
+        let tool_turn = Turn {
+            id: "t-tools".into(),
+            messages: vec![
+                Message::text(Role::User, "check host"),
+                Message::assistant_tool_calls(
+                    "checking",
+                    vec![
+                        ToolCall::new("call_a", "status", "{}"),
+                        ToolCall::new("call_b", "list_dir", "{\"path\":\"/\"}"),
+                    ],
+                ),
+                Message::tool_result("call_a", "running"),
+                Message::tool_result("call_b", "/etc\n/root"),
+                Message::text(Role::Assistant, "all green"),
+            ],
+            completed: true,
+        };
+        assert!(tool_turn.pairing_valid());
+
+        let round_trip: Turn =
+            serde_json::from_str(&serde_json::to_string(&tool_turn).unwrap()).unwrap();
+        assert_eq!(round_trip, tool_turn);
+
+        let request = ContextRequest {
+            identity: &identity(),
+            tools: &[],
+            memory: None,
+            active_skill: None,
+            catalog_excerpt: None,
+            summary: None,
+            turns: std::slice::from_ref(&tool_turn),
+            current_request: "continue",
+        };
+        let ctx = ContextPlanner::new(ContextLimits::new(8192, 1024))
+            .assemble(&request)
+            .unwrap();
+        assert_eq!(ctx.turns.len(), 1);
+        assert_eq!(ctx.omitted_turns, 0);
+        assert!(ctx.turns[0].pairing_valid());
+
+        let messages = ctx.to_messages();
+        let assistant = messages
+            .iter()
+            .find(|m| m.role == Role::Assistant && !m.tool_calls.is_empty())
+            .expect("assistant tool call message replayed");
+        assert_eq!(assistant.tool_calls.len(), 2);
+        assert_eq!(assistant.tool_calls[0].id, "call_a");
+        assert_eq!(assistant.tool_calls[1].name, "list_dir");
+        let tools: Vec<&Message> = messages.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(tools[0].content, "running");
+        assert_eq!(tools[1].tool_call_id.as_deref(), Some("call_b"));
+        assert_eq!(tools[1].content, "/etc\n/root");
+        assert_eq!(messages.last().unwrap().content, "continue");
+    }
+
+    #[test]
+    fn invalid_tool_pairing_is_rejected() {
+        let orphan = Turn {
+            id: "orphan".into(),
+            messages: vec![Message::tool_result("missing", "x")],
+            completed: true,
+        };
+        assert!(!orphan.pairing_valid());
+
+        let duplicate = Turn {
+            id: "dup".into(),
+            messages: vec![
+                Message::assistant_tool_calls("", vec![ToolCall::new("c1", "status", "{}")]),
+                Message::tool_result("c1", "a"),
+                Message::tool_result("c1", "b"),
+            ],
+            completed: true,
+        };
+        assert!(!duplicate.pairing_valid());
+
+        let missing = Turn {
+            id: "missing".into(),
+            messages: vec![Message::assistant_tool_calls(
+                "",
+                vec![ToolCall::new("c1", "status", "{}")],
+            )],
+            completed: true,
+        };
+        assert!(!missing.pairing_valid());
+    }
+
+    #[test]
+    fn summarize_turns_is_deterministic_and_bounded() {
+        let turns = vec![
+            turn("t0", "hello world", true),
+            Turn {
+                id: "t1".into(),
+                messages: vec![
+                    Message::text(Role::User, "run status"),
+                    Message::assistant_tool_calls("", vec![ToolCall::new("c1", "status", "{}")]),
+                    Message::tool_result("c1", "running"),
+                    Message::text(Role::Assistant, "it is running"),
+                ],
+                completed: true,
+            },
+        ];
+        let full = summarize_turns(&turns, 1024);
+        assert_eq!(full, summarize_turns(&turns, 1024));
+        assert!(full.len() <= 1024);
+        assert!(full.contains("t0: user: hello world"));
+        assert!(full.contains("tool_calls=status"));
+        assert!(full.contains("id=c1"));
+        assert!(full.contains("it is running"));
+
+        for cap in [1usize, 4, 7, 20, 64, 128] {
+            let bounded = summarize_turns(&turns, cap);
+            assert!(bounded.len() <= cap, "cap {cap} got {}", bounded.len());
+            assert_eq!(bounded, summarize_turns(&turns, cap));
+        }
+        let tiny = summarize_turns(&turns, 7);
+        assert_eq!(tiny.len(), 7);
+        assert!(summarize_turns(&turns, 30).ends_with('…'));
+
+        // Multi-byte content never splits a UTF-8 code point.
+        let unicode = vec![turn("u0", &"é漢😀".repeat(40), true)];
+        for cap in [5usize, 9, 13, 40, 80] {
+            let s = summarize_turns(&unicode, cap);
+            assert!(s.len() <= cap);
+            assert!(std::str::from_utf8(s.as_bytes()).is_ok());
+        }
+        assert_eq!(summarize_turns(&[], 128), "");
+        assert_eq!(summarize_turns(&turns, 0), "");
+    }
+
+    #[test]
+    fn plan_window_keeps_all_when_budget_allows() {
+        let turns: Vec<Turn> = (0..3)
+            .map(|i| turn(&format!("t{i}"), "small", true))
+            .collect();
+        let plan = plan_window(&ContextLimits::new(8192, 1024), &turns);
+        assert_eq!(plan.keep_from, 0);
+        assert_eq!(plan.summarize_before, 0);
+        assert_eq!(plan.source_range, 0..0);
+        assert!(!plan.needs_summary());
+
+        let empty = plan_window(&ContextLimits::default(), &[]);
+        assert_eq!(empty.keep_from, 0);
+        assert_eq!(empty.summarize_before, 0);
+        assert_eq!(empty.source_range, 0..0);
+    }
+
+    #[test]
+    fn plan_window_drops_old_turns_for_summary() {
+        let turns: Vec<Turn> = (0..10)
+            .map(|i| turn(&format!("t{i}"), &"word ".repeat(100), true))
+            .collect();
+        let plan = plan_window(&ContextLimits::new(1200, 500), &turns);
+        assert!(plan.keep_from > 0 && plan.keep_from < turns.len());
+        assert_eq!(plan.summarize_before, plan.keep_from);
+        assert_eq!(plan.source_range, 0..plan.keep_from);
+        assert!(plan.needs_summary());
+        let kept = &turns[plan.keep_from..];
+        assert_eq!(kept.last().unwrap().id, "t9");
+        assert_eq!(kept.len(), turns.len() - plan.summarize_before);
+    }
+
+    #[test]
+    fn plan_window_with_no_input_budget_summarizes_everything() {
+        let turns: Vec<Turn> = (0..4).map(|i| turn(&format!("t{i}"), "x", true)).collect();
+        let zero_tokens = plan_window(&ContextLimits::new(256, 256), &turns);
+        assert_eq!(zero_tokens.keep_from, turns.len());
+        assert_eq!(zero_tokens.summarize_before, turns.len());
+        assert_eq!(zero_tokens.source_range, 0..turns.len());
+        assert!(zero_tokens.needs_summary());
+
+        let mut zero_bytes = ContextLimits::new(8192, 1024);
+        zero_bytes.max_request_bytes = 0;
+        let plan = plan_window(&zero_bytes, &turns);
+        assert_eq!(plan.keep_from, turns.len());
+        assert_eq!(plan.source_range, 0..turns.len());
     }
 }
