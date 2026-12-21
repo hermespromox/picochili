@@ -69,6 +69,20 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
   simplex, buzz, photon, raft, whatsapp_cloud — most need an inbound HTTP webhook
   server or an external bridge, which is the next wave.
 
+## P0/P1 feature wave wired in the binary (v10)
+
+- `picohermes tui` (ratatui/crossterm), `[mcp]` stdio/HTTP servers (specs `mcp__server__tool`),
+  hooks (`[hooks] hooks=[...]`, block/modify on `tool_before`), `picohermes auth login|status|logout`
+  (OAuth device code, `xai-oauth` preset), provider failover (transient-only, `[[provider.fallback]]`),
+  `[tools.subagent]` `delegate` tool (read-only default, 8 KiB cap), `run --attach` images
+  (AttachmentStore, OpenAI/Anthropic/Gemini parts), doctor/status lines.
+- Workspace: **733 passed / 0 failed / 1 ignored**; fmt + clippy `-D warnings` clean;
+  release binary **3,946,128 bytes** (~3.8 MiB). Doctor verified live with deepseek preset,
+  fallback, web tools, searxng, subagent, hook, telegram.
+- Known gaps: TUI does not route `/approve`/`/deny` commands to the backend (uses WriteGate::Denied);
+  MCP/subagent run on worker threads; no live MCP server e2e; hooks inline list only (no dir);
+  SSH pure-Rust blocked (russh needs C crypto); P2 items not started.
+
 ## Full integration wave (v5)
 
 - Providers: 34 OpenAI-compatible presets (all Hermes OpenAI-compatible plugins),
