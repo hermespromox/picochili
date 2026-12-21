@@ -89,10 +89,14 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
 
 ## Strict Rust / TLS provider
 
-**OPEN.** Default build uses `ring` (native C/assembly, rustls 0.23). Opt-in
-`--no-default-features --features rustcrypto` uses `rustls-rustcrypto 0.1.0-pre.0`
-(pure Rust, pre-release, unaudited, ~7× slower in the local debug loop). Verification is
-never disabled. See `docs/decisions/0001-tls-provider.md` and `docs/reports/p1-tls.md`.
+**Pure-Rust default; independent security review still open.** Default build uses the
+pure-Rust `rustcrypto` provider (`rustls-rustcrypto 0.1.0-pre.0`, pre-release,
+unaudited); the native `ring` provider is optional via
+`--no-default-features --features ring`. The pure default dependency tree contains no
+C/assembly crates (`ring`/`cc` appear only under the dev-dependency `rcgen` for test
+certificates), and verification is never disabled. Workspace tests (573 passed),
+`tests/e2e.rs` (11 passed) and `tls` tests (142 passed) pass with the pure provider.
+See `docs/decisions/0001-tls-provider.md` and `docs/reports/p1-tls.md`.
 
 ## Not done / known gaps
 
