@@ -28,6 +28,9 @@ pub struct Config {
     /// Optional additional chat channels (Discord, Slack, Mattermost, Matrix).
     #[serde(default)]
     pub channels: ChannelsConfig,
+    /// Optional web/terminal tools. Defaults keep both disabled.
+    #[serde(default)]
+    pub tools: ToolsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +331,124 @@ impl Default for LimitsConfig {
     }
 }
 
+/// Search backend selection for the web tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearchKind {
+    #[default]
+    None,
+    Searxng,
+    Brave,
+}
+
+impl WebSearchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Searxng => "searxng",
+            Self::Brave => "brave",
+        }
+    }
+}
+
+fn default_web_timeout_secs() -> u64 {
+    10
+}
+
+fn default_web_max_bytes() -> usize {
+    262_144
+}
+
+fn default_web_max_text_bytes() -> usize {
+    16_384
+}
+
+fn default_terminal_timeout_secs() -> u64 {
+    30
+}
+
+fn default_terminal_max_output_bytes() -> usize {
+    16_384
+}
+
+/// Top-level `[tools]` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolsConfig {
+    #[serde(default)]
+    pub web: WebToolsConfig,
+    #[serde(default)]
+    pub terminal: TerminalToolsConfig,
+}
+
+/// `[tools.web]` section controlling `web_fetch` / `web_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub search: WebSearchKind,
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+    #[serde(default)]
+    pub brave_api_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+    #[serde(default = "default_web_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_web_max_bytes")]
+    pub max_bytes: usize,
+    #[serde(default = "default_web_max_text_bytes")]
+    pub max_text_bytes: usize,
+    #[serde(default)]
+    pub allow_private: bool,
+}
+
+impl Default for WebToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            search: WebSearchKind::None,
+            searxng_url: None,
+            brave_api_key_file: None,
+            ca_file: None,
+            timeout_secs: default_web_timeout_secs(),
+            max_bytes: default_web_max_bytes(),
+            max_text_bytes: default_web_max_text_bytes(),
+            allow_private: false,
+        }
+    }
+}
+
+/// `[tools.terminal]` section controlling the approval-gated `terminal` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_commands: Vec<String>,
+    #[serde(default = "default_terminal_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_terminal_max_output_bytes")]
+    pub max_output_bytes: usize,
+    #[serde(default)]
+    pub cwd_subdir: Option<String>,
+}
+
+impl Default for TerminalToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_commands: Vec::new(),
+            timeout_secs: default_terminal_timeout_secs(),
+            max_output_bytes: default_terminal_max_output_bytes(),
+            cwd_subdir: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
@@ -551,6 +672,97 @@ impl ChannelConfig {
                 .ok_or_else(|| validation("channels.matrix.base_url is required")),
             other => Err(validation(format!("unknown channel `{other}`"))),
         }
+    }
+}
+
+impl ToolsConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let web = &self.web;
+        if web.timeout_secs == 0 {
+            return Err(validation("tools.web.timeout_secs must be at least 1"));
+        }
+        if web.max_bytes == 0 {
+            return Err(validation("tools.web.max_bytes must be at least 1"));
+        }
+        if web.max_text_bytes == 0 {
+            return Err(validation("tools.web.max_text_bytes must be at least 1"));
+        }
+        if let Some(path) = &web.brave_api_key_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation(
+                    "tools.web.brave_api_key_file must not be an empty path",
+                ));
+            }
+        }
+        if let Some(path) = &web.ca_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation("tools.web.ca_file must not be an empty path"));
+            }
+        }
+        match web.search {
+            WebSearchKind::None => {}
+            WebSearchKind::Searxng => {
+                let url = web
+                    .searxng_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .ok_or_else(|| {
+                        validation(
+                            "tools.web.searxng_url is required when tools.web.search = \"searxng\"",
+                        )
+                    })?;
+                validate_provider_url(url, "tools.web.searxng_url")?;
+            }
+            WebSearchKind::Brave => {
+                if web
+                    .brave_api_key_file
+                    .as_ref()
+                    .is_none_or(|path| path.as_os_str().is_empty())
+                {
+                    return Err(validation(
+                        "tools.web.brave_api_key_file is required when tools.web.search = \"brave\"",
+                    ));
+                }
+            }
+        }
+
+        let terminal = &self.terminal;
+        if terminal.timeout_secs == 0 {
+            return Err(validation("tools.terminal.timeout_secs must be at least 1"));
+        }
+        if terminal.max_output_bytes == 0 {
+            return Err(validation(
+                "tools.terminal.max_output_bytes must be at least 1",
+            ));
+        }
+        for (index, command) in terminal.allow_commands.iter().enumerate() {
+            if command.trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.terminal.allow_commands[{index}] must not be empty"
+                )));
+            }
+        }
+        if let Some(cwd) = &terminal.cwd_subdir {
+            let trimmed = cwd.trim();
+            if trimmed.is_empty() {
+                return Err(validation("tools.terminal.cwd_subdir must not be empty"));
+            }
+            if trimmed.contains('\0') {
+                return Err(validation("tools.terminal.cwd_subdir must not contain NUL"));
+            }
+            let path = Path::new(trimmed);
+            if path.is_absolute()
+                || path
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return Err(validation(
+                    "tools.terminal.cwd_subdir must be a relative path without `..`",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -888,6 +1100,7 @@ impl Config {
             return Err(validation("provider.key_file must not be empty"));
         }
         self.channels.validate()?;
+        self.tools.validate()?;
         if self.provider.context_tokens == 0
             || self.provider.reserve_output_tokens == 0
             || self.provider.context_tokens <= self.provider.reserve_output_tokens
@@ -1493,5 +1706,169 @@ successes_to_close = 2
             err.to_string().contains("missing field `channels`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn tools_sections_default_disabled_with_stable_defaults() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(!config.tools.web.enabled);
+        assert_eq!(config.tools.web.search, WebSearchKind::None);
+        assert_eq!(config.tools.web.search.as_str(), "none");
+        assert!(config.tools.web.searxng_url.is_none());
+        assert!(config.tools.web.brave_api_key_file.is_none());
+        assert!(config.tools.web.ca_file.is_none());
+        assert_eq!(config.tools.web.timeout_secs, 10);
+        assert_eq!(config.tools.web.max_bytes, 262_144);
+        assert_eq!(config.tools.web.max_text_bytes, 16_384);
+        assert!(!config.tools.web.allow_private);
+
+        assert!(!config.tools.terminal.enabled);
+        assert!(config.tools.terminal.allow_commands.is_empty());
+        assert_eq!(config.tools.terminal.timeout_secs, 30);
+        assert_eq!(config.tools.terminal.max_output_bytes, 16_384);
+        assert!(config.tools.terminal.cwd_subdir.is_none());
+
+        let full = format!(
+            "{VALID_EXAMPLE}\n\
+[tools.web]\n\
+enabled = true\n\
+search = \"searxng\"\n\
+searxng_url = \"https://search.internalhost.net\"\n\
+ca_file = \"/etc/picohermes/web-ca.pem\"\n\
+timeout_secs = 5\n\
+max_bytes = 1024\n\
+max_text_bytes = 512\n\
+allow_private = true\n\
+\n\
+[tools.terminal]\n\
+enabled = true\n\
+allow_commands = [\"touch\", \"printf\"]\n\
+timeout_secs = 12\n\
+max_output_bytes = 2048\n\
+cwd_subdir = \"sub\"\n"
+        );
+        let config = Config::parse_str(&full).unwrap();
+        assert!(config.tools.web.enabled);
+        assert_eq!(config.tools.web.search, WebSearchKind::Searxng);
+        assert_eq!(
+            config.tools.web.searxng_url.as_deref(),
+            Some("https://search.internalhost.net")
+        );
+        assert_eq!(
+            config.tools.web.ca_file,
+            Some(PathBuf::from("/etc/picohermes/web-ca.pem"))
+        );
+        assert_eq!(config.tools.web.timeout_secs, 5);
+        assert_eq!(config.tools.web.max_bytes, 1024);
+        assert_eq!(config.tools.web.max_text_bytes, 512);
+        assert!(config.tools.web.allow_private);
+        assert!(config.tools.terminal.enabled);
+        assert_eq!(
+            config.tools.terminal.allow_commands,
+            vec!["touch".to_string(), "printf".to_string()]
+        );
+        assert_eq!(config.tools.terminal.timeout_secs, 12);
+        assert_eq!(config.tools.terminal.max_output_bytes, 2048);
+        assert_eq!(config.tools.terminal.cwd_subdir.as_deref(), Some("sub"));
+
+        let brave = format!(
+            "{VALID_EXAMPLE}\n\
+[tools.web]\n\
+enabled = true\n\
+search = \"brave\"\n\
+brave_api_key_file = \"/etc/picohermes/secrets/brave\"\n"
+        );
+        let config = Config::parse_str(&brave).unwrap();
+        assert_eq!(config.tools.web.search, WebSearchKind::Brave);
+        assert_eq!(
+            config.tools.web.brave_api_key_file,
+            Some(PathBuf::from("/etc/picohermes/secrets/brave"))
+        );
+    }
+
+    #[test]
+    fn tools_sections_reject_unknown_fields() {
+        let bad_web = format!("{VALID_EXAMPLE}\n[tools.web]\nenabled = false\nmystery = 1\n");
+        let err = Config::parse_str(&bad_web).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_terminal =
+            format!("{VALID_EXAMPLE}\n[tools.terminal]\nenabled = false\nmystery = 1\n");
+        let err = Config::parse_str(&bad_terminal).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_tools = format!("{VALID_EXAMPLE}\n[tools]\nmystery = true\n");
+        let err = Config::parse_str(&bad_tools).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn tools_sections_validation_fails_closed() {
+        let missing_url = format!("{VALID_EXAMPLE}\n[tools.web]\nsearch = \"searxng\"\n");
+        let err = Config::parse_str(&missing_url).unwrap_err();
+        assert!(err.to_string().contains("searxng_url"), "{err}");
+
+        let empty_url =
+            format!("{VALID_EXAMPLE}\n[tools.web]\nsearch = \"searxng\"\nsearxng_url = \"  \"\n");
+        let err = Config::parse_str(&empty_url).unwrap_err();
+        assert!(err.to_string().contains("searxng_url"), "{err}");
+
+        let bad_url = format!(
+            "{VALID_EXAMPLE}\n[tools.web]\nsearch = \"searxng\"\nsearxng_url = \"not-a-url\"\n"
+        );
+        let err = Config::parse_str(&bad_url).unwrap_err();
+        assert!(err.to_string().contains("searxng_url"), "{err}");
+
+        let missing_key = format!("{VALID_EXAMPLE}\n[tools.web]\nsearch = \"brave\"\n");
+        let err = Config::parse_str(&missing_key).unwrap_err();
+        assert!(err.to_string().contains("brave_api_key_file"), "{err}");
+
+        let empty_key = format!(
+            "{VALID_EXAMPLE}\n[tools.web]\nsearch = \"brave\"\nbrave_api_key_file = \"\"\n"
+        );
+        let err = Config::parse_str(&empty_key).unwrap_err();
+        assert!(err.to_string().contains("brave_api_key_file"), "{err}");
+
+        let bad_web_timeout = format!("{VALID_EXAMPLE}\n[tools.web]\ntimeout_secs = 0\n");
+        let err = Config::parse_str(&bad_web_timeout).unwrap_err();
+        assert!(err.to_string().contains("tools.web.timeout_secs"), "{err}");
+
+        let bad_web_bytes = format!("{VALID_EXAMPLE}\n[tools.web]\nmax_bytes = 0\n");
+        let err = Config::parse_str(&bad_web_bytes).unwrap_err();
+        assert!(err.to_string().contains("tools.web.max_bytes"), "{err}");
+
+        let bad_web_text = format!("{VALID_EXAMPLE}\n[tools.web]\nmax_text_bytes = 0\n");
+        let err = Config::parse_str(&bad_web_text).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.web.max_text_bytes"),
+            "{err}"
+        );
+
+        let bad_term_version = format!("{VALID_EXAMPLE}\n[tools.terminal]\ntimeout_secs = 0\n");
+        let err = Config::parse_str(&bad_term_version).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.terminal.timeout_secs"),
+            "{err}"
+        );
+
+        let bad_term_output = format!("{VALID_EXAMPLE}\n[tools.terminal]\nmax_output_bytes = 0\n");
+        let err = Config::parse_str(&bad_term_output).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.terminal.max_output_bytes"),
+            "{err}"
+        );
+
+        let empty_command =
+            format!("{VALID_EXAMPLE}\n[tools.terminal]\nallow_commands = [\"  \"]\n");
+        let err = Config::parse_str(&empty_command).unwrap_err();
+        assert!(err.to_string().contains("allow_commands"), "{err}");
+
+        let abs_cwd = format!("{VALID_EXAMPLE}\n[tools.terminal]\ncwd_subdir = \"/tmp\"\n");
+        let err = Config::parse_str(&abs_cwd).unwrap_err();
+        assert!(err.to_string().contains("cwd_subdir"), "{err}");
+
+        let parent_cwd = format!("{VALID_EXAMPLE}\n[tools.terminal]\ncwd_subdir = \"../escape\"\n");
+        let err = Config::parse_str(&parent_cwd).unwrap_err();
+        assert!(err.to_string().contains("cwd_subdir"), "{err}");
     }
 }
