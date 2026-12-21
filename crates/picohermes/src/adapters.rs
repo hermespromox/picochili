@@ -125,6 +125,7 @@ impl ModelClient for OpenAiModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
+                user_content: None,
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -176,6 +177,7 @@ impl ModelClient for AnthropicModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
+                user_content: None,
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -227,6 +229,7 @@ impl ModelClient for GeminiModelClient {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
+                user_content: None,
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {

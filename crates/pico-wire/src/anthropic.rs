@@ -5,6 +5,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::attach::{anthropic_user_content, UserContent};
 use crate::client::{error_for_status, HttpClient};
 use crate::error::HttpError;
 use crate::openai::{ChatRequest, ProviderEvent};
@@ -97,7 +98,25 @@ impl AnthropicClient {
 
 /// Translate a common [`ChatRequest`] into an Anthropic Messages request body.
 pub(crate) fn build_body(req: &ChatRequest) -> Result<Value, HttpError> {
-    let (messages, system) = translate_messages(&req.messages)?;
+    let user_override = req.user_content.as_ref().map(|content| match content {
+        UserContent::Text(text) => Value::String(text.clone()),
+        UserContent::Parts(_) => Value::Array(anthropic_user_content(content)),
+    });
+    let messages_owned: Option<Vec<Value>> = match &user_override {
+        Some(serialized) => {
+            let mut messages = req.messages.clone();
+            if !messages
+                .iter()
+                .any(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                messages.push(json!({"role": "user", "content": serialized}));
+            }
+            Some(messages)
+        }
+        None => None,
+    };
+    let source_messages = messages_owned.as_deref().unwrap_or(&req.messages);
+    let (messages, system) = translate_messages(source_messages, user_override.as_ref())?;
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(req.model.clone()));
     body.insert(
@@ -120,10 +139,16 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Value, HttpError> {
     Ok(Value::Object(body))
 }
 
-fn translate_messages(messages: &[Value]) -> Result<(Vec<Value>, Option<String>), HttpError> {
+fn translate_messages(
+    messages: &[Value],
+    user_override: Option<&Value>,
+) -> Result<(Vec<Value>, Option<String>), HttpError> {
     let mut out = Vec::new();
     let mut system_parts: Vec<String> = Vec::new();
-    for message in messages {
+    let last_user = messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    for (index, message) in messages.iter().enumerate() {
         let object = message
             .as_object()
             .ok_or_else(|| HttpError::Protocol("message is not an object".to_owned()))?;
@@ -139,14 +164,31 @@ fn translate_messages(messages: &[Value]) -> Result<(Vec<Value>, Option<String>)
                 }
             }
             "user" => {
-                let content = match object.get("content") {
-                    Some(Value::Array(parts)) => translate_text_parts(parts)?,
-                    Some(Value::String(text)) => Value::String(text.clone()),
-                    None | Some(Value::Null) => Value::String(String::new()),
-                    Some(_) => {
-                        return Err(HttpError::Protocol(
-                            "user message content is not a string or array".to_owned(),
-                        ))
+                let content = if Some(index) == last_user {
+                    // Pre-serialized override (anthropic blocks or legacy string).
+                    match user_override {
+                        Some(value) => value.clone(),
+                        None => match object.get("content") {
+                            Some(Value::Array(parts)) => translate_text_parts(parts)?,
+                            Some(Value::String(text)) => Value::String(text.clone()),
+                            None | Some(Value::Null) => Value::String(String::new()),
+                            Some(_) => {
+                                return Err(HttpError::Protocol(
+                                    "user message content is not a string or array".to_owned(),
+                                ))
+                            }
+                        },
+                    }
+                } else {
+                    match object.get("content") {
+                        Some(Value::Array(parts)) => translate_text_parts(parts)?,
+                        Some(Value::String(text)) => Value::String(text.clone()),
+                        None | Some(Value::Null) => Value::String(String::new()),
+                        Some(_) => {
+                            return Err(HttpError::Protocol(
+                                "user message content is not a string or array".to_owned(),
+                            ))
+                        }
                     }
                 };
                 out.push(json!({"role": "user", "content": content}));
@@ -657,6 +699,7 @@ async fn read_snippet(stream: &mut HttpStream, max: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attach::ContentPart;
 
     fn req(messages: Vec<Value>, tools: Vec<Value>, max_tokens: Option<u32>) -> ChatRequest {
         ChatRequest {
@@ -664,6 +707,7 @@ mod tests {
             messages,
             tools,
             max_tokens,
+            user_content: None,
         }
     }
 
@@ -922,5 +966,59 @@ mod tests {
         );
         let err = build_body(&request).unwrap_err();
         assert!(matches!(err, HttpError::Protocol(_)), "{err:?}");
+    }
+
+    fn image_attachment() -> crate::attach::Attachment {
+        crate::attach::Attachment {
+            id: "abc".to_owned(),
+            media_type: "image/png".to_owned(),
+            data_base64: "iVBORw0KGgo=".to_owned(),
+            name: None,
+            size_bytes: 8,
+        }
+    }
+
+    #[test]
+    fn user_content_text_override_matches_legacy_body() {
+        let base = req(vec![json!({"role": "user", "content": "hi"})], vec![], None);
+        let with_text = ChatRequest {
+            user_content: Some(UserContent::Text("hi".to_owned())),
+            ..base.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&build_body(&base).unwrap()).unwrap(),
+            serde_json::to_string(&build_body(&with_text).unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn user_content_parts_override_serializes_image() {
+        let base = req(vec![json!({"role": "user", "content": "hi"})], vec![], None);
+        let request = ChatRequest {
+            user_content: Some(UserContent::Parts(vec![
+                ContentPart::Text {
+                    text: "look".to_owned(),
+                },
+                ContentPart::Image {
+                    attachment: image_attachment(),
+                },
+            ])),
+            ..base
+        };
+        let body = build_body(&request).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "look"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "iVBORw0KGgo="
+                    }
+                }
+            ])
+        );
     }
 }

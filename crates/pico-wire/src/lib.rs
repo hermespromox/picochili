@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anthropic;
+pub mod attach;
 mod body;
 pub mod channel;
 pub mod client;

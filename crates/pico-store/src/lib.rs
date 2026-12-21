@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attachments;
 pub mod error;
 pub mod fsutil;
 pub mod import;
@@ -23,6 +24,7 @@ pub mod store;
 pub mod summary;
 pub mod time;
 
+pub use attachments::{AttachmentMeta, AttachmentStore, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_LIST};
 pub use error::StoreError;
 pub use import::{
     ImportConflict, ImportKind, ImportPlan, ImportReport, ManifestEntry, UnsupportedItem,
