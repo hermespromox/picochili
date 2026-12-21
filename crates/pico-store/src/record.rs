@@ -31,6 +31,8 @@ pub enum RecordKind {
     /// Final commit record for a chunked payload or a turn terminal marker.
     Commit,
     Note,
+    /// Persisted context summary for a session window.
+    Summary,
 }
 
 impl RecordKind {
@@ -44,6 +46,7 @@ impl RecordKind {
             RecordKind::Chunk => 6,
             RecordKind::Commit => 7,
             RecordKind::Note => 8,
+            RecordKind::Summary => 9,
         }
     }
 
@@ -57,6 +60,7 @@ impl RecordKind {
             6 => RecordKind::Chunk,
             7 => RecordKind::Commit,
             8 => RecordKind::Note,
+            9 => RecordKind::Summary,
             _ => return None,
         })
     }
@@ -71,6 +75,7 @@ impl RecordKind {
             RecordKind::Chunk => "chunk",
             RecordKind::Commit => "commit",
             RecordKind::Note => "note",
+            RecordKind::Summary => "summary",
         }
     }
 
@@ -84,6 +89,7 @@ impl RecordKind {
             "chunk" => RecordKind::Chunk,
             "commit" => RecordKind::Commit,
             "note" => RecordKind::Note,
+            "summary" => RecordKind::Summary,
             _ => return None,
         })
     }

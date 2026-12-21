@@ -20,6 +20,7 @@ mod skill_meta;
 pub mod skills;
 mod skills_pending;
 pub mod store;
+pub mod summary;
 pub mod time;
 
 pub use error::StoreError;
@@ -39,6 +40,7 @@ pub use store::{
     list_segments, rebuild_indexes_at, segment_name, Appended, QuarantineEntry, RecoveryReport,
     Store, StoreConfig, TornTail, DEFAULT_MAX_SEGMENT_BYTES, DEFAULT_QUOTA_BYTES,
 };
+pub use summary::{SummaryInput, SummaryRecord, MAX_SUMMARY_BYTES};
 
 /// Crate marker retained for `picohermes doctor`.
 pub const CRATE: &str = "pico-store";
