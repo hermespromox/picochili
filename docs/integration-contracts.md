@@ -204,3 +204,41 @@ impl Store {
   Telegram servers; reports idle RSS after start, peak cgroup memory, run --prompt peak
   and whether any OOM occurred. Writes `docs/reports/memory-ct124.md` with real numbers
   and the exact command. Never fabricate numbers; missing metrics => fail loudly.
+
+---
+
+# Addendum v3 — model-driven memory & skills (2026-12-21)
+
+## `pico-tools` (owner: tools2)
+
+Two extra model tools, same `ToolExecutor` shape as the workspace tools:
+
+- `memory`: JSON args `{"action":"show"|"add"|"replace"|"remove","scope":"memory"|"user","text":"...","old":"..."}`
+  - `show` returns the memory file content (bounded 8 KiB).
+  - `add`/`replace`/`remove` NEVER mutate directly: they call an injected
+    `MemoryBackend::propose` and return the pending id; the owner must confirm.
+- `skill`: JSON args `{"action":"list"|"read"|"propose","page":N,"name":"...","body":"..."}`
+  - `list` returns a bounded catalog page (names + short descriptions, <= 8 KiB excerpt).
+  - `read` returns an active skill body (<= 32 KiB, truncated flag).
+  - `propose` stores a pending diff via `SkillBackend::propose` (never applies).
+
+```rust
+pub enum MemoryScope { Memory, User }
+pub trait MemoryBackend {
+    fn show(&mut self, scope: MemoryScope) -> Result<String, String>;
+    fn propose(&mut self, scope: MemoryScope, action: &str, text: &str, old: Option<&str>)
+        -> Result<String, String>; // returns pending id
+}
+pub trait SkillBackend {
+    fn list(&mut self, page: usize, page_size: usize) -> Result<String, String>;
+    fn read(&mut self, name: &str) -> Result<String, String>;
+    fn propose(&mut self, name: &str, body: &str) -> Result<String, String>; // pending id
+}
+```
+
+## `picohermes` (owner: tools2)
+
+Implement `MemoryBackend` / `SkillBackend` over `pico_store::MemoryFile`,
+`pico_store::SkillStore` and pending-proposal files under data_dir; expose both tools
+to the model in `run` and `daemon`; on proposal, notify the owner (Telegram alert text
+via outbox in daemon, stderr notice in one-shot) with the pending id, never auto-apply.
