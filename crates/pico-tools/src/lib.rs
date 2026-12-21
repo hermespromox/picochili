@@ -24,6 +24,7 @@ pub mod policy;
 pub mod probe;
 pub mod schema;
 pub mod skill;
+pub mod terminal;
 pub mod workspace;
 
 pub use memory::{MemoryBackend, MemoryScope, MemoryTool};
