@@ -46,6 +46,29 @@ TLS from reference-host, live 2026-12-21 (`docs/reports/vm144-live.md`):
 - full live scenario suite: 19/20 PASS (the 1 FAIL was the harness stopping the
   `runuser` wrapper; direct daemon SIGTERM verified green)
 
+## Multi-provider / multi-channel extension (v4, beyond spec v1 boundaries)
+
+Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
+"separate follow-up"). Extension delivered and unit-tested:
+
+- Providers: `anthropic` (Messages API streaming + tool translation), `gemini`
+  (`streamGenerateContent?alt=sse` + functionCall/usage mapping), OpenAI-compatible
+  `preset` table (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio).
+  `doctor` shows kind/preset/effective base_url (never keys).
+- Channels: Discord, Slack, Mattermost, Matrix clients in `pico-wire` + generic
+  `ChatService` in `pico-gateway` (owner+chat filter, durable per-channel dedupe and
+  cursor, edited ignored, commands `/status /help /new /resume /cancel`, approvals,
+  3900-byte UTF-8 chunks). `[channels.*]` config; daemon runs each alongside Telegram.
+- Tests: workspace **505 passed / 0 failed / 1 ignored**; fmt + clippy `-D warnings`
+  clean; release binary **2,903,928 bytes**. Verified live only through `doctor`
+  against a preset config; the new providers/channels have no live endpoint or real
+  bot test yet (unit tests + contract only). Slack/Discord/Mattermost polling needs
+  the bot to be a member of the configured chat; attachments/threads are ignored.
+- Not implemented from Hermes' 21 platforms: email, whatsapp (bridge/Cloud webhook),
+  signal (external bridge), sms, teams, google_chat, line, irc, ntfy, a2a, bluebubbles,
+  simplex, buzz, photon, raft, whatsapp_cloud — most need an inbound HTTP webhook
+  server or an external bridge, which is the next wave.
+
 ## Strict Rust / TLS provider
 
 **OPEN.** Default build uses `ring` (native C/assembly, rustls 0.23). Opt-in

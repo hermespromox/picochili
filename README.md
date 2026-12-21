@@ -17,7 +17,7 @@ runtime, bounded storage worker, single state writer. All shipped logic is Rust.
 
 | Area | Behavior |
 |---|---|
-| One-shot | `picohermes run --prompt "..."` → OpenAI-compatible streaming chat, tool loop, persisted session, bounded exit codes |
+| One-shot | `picohermes run --prompt "..."` → streaming chat (OpenAI-compatible, Anthropic, Gemini), tool loop, persisted session, bounded exit codes |
 | Daemon | `picohermes daemon --config ...` → Telegram long poll (owner + chat filter), per-host Proxmox monitor + incidents + alerts, UTC/interval scheduler, durable outbox, `status.json`, graceful SIGTERM |
 | Sessions | segmented versioned JSONL store, checksums, chunking, recovery/quarantine, offset index rebuild, reverse recent turns, paged keyword search, summaries |
 | Context | stable identity, tool schemas, MEMORY.md/USER.md (8 KiB), skill catalog (8 KiB paged), active skill body (32 KiB), summary, recent complete turns, reserved output tokens; visible truncation notices |
@@ -25,6 +25,8 @@ runtime, bounded storage worker, single state writer. All shipped logic is Rust.
 | Skills | `SKILL.md` discovery, catalog paging, pending diffs, versioned approve, rollback, imported skills inactive until reviewed |
 | Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
 | Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
+| Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
+| Providers (v4) | `kind = "openai-compatible"` (+ `preset = "openrouter"|"deepseek"|"xai"|"groq"|"mistral"|"together"|"ollama"|"lmstudio"`), `kind = "anthropic"` (Messages API), `kind = "gemini"` (streamGenerateContent) |
 | Proxmox | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
 | Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
 | Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
