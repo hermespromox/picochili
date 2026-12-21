@@ -9,13 +9,15 @@
 
 mod cgroup;
 mod inventory;
+mod mem;
+mod mock;
 mod replay;
 
 use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  xtask inventory [--target-dir DIR]\n  xtask cgroup [--max-bytes N] [--swap-max N] [--interval-ms N] [--base-dir DIR] -- <command...>\n  xtask negative-control [--max-bytes N] [--swap-max N] [--alloc-mib N] [--hold-ms N] [--interval-ms N] [--base-dir DIR]\n  xtask replay <fixture.json>"
+        "usage:\n  xtask inventory [--target-dir DIR]\n  xtask cgroup [--max-bytes N] [--swap-max N] [--interval-ms N] [--base-dir DIR] -- <command...>\n  xtask negative-control [--max-bytes N] [--swap-max N] [--alloc-mib N] [--hold-ms N] [--interval-ms N] [--base-dir DIR]\n  xtask mem [--json]\n  xtask replay <fixture.json>"
     );
     std::process::exit(2);
 }
@@ -184,6 +186,36 @@ fn main() {
                 interval_ms,
             );
             print_json(&report);
+            std::process::exit(code);
+        }
+        "mem" => {
+            let mut json_out = false;
+            for arg in rest {
+                match arg.as_str() {
+                    "--json" => json_out = true,
+                    other => {
+                        eprintln!("xtask mem: unknown argument {other}");
+                        usage();
+                    }
+                }
+            }
+            let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".to_string());
+            let invocation = format!(
+                "CARGO_TARGET_DIR={target} cargo run -q -p xtask --locked -- {}",
+                args.join(" ")
+            );
+            let (code, report) = mem::run_mem(&invocation);
+            if json_out {
+                match serde_json::to_string(&report) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("xtask: failed to serialize report: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                print_json(&report);
+            }
             std::process::exit(code);
         }
         "replay" => {
