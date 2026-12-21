@@ -1,4 +1,4 @@
-use pico_gateway::{DurableOutbox, OutboxError};
+use pico_gateway::{DurableOutbox, OutboxError, MAX_TIMELINE_BYTES};
 use std::fs;
 use tempfile::tempdir;
 
@@ -101,6 +101,53 @@ async fn torn_tail_is_recovered_and_truncated_on_open() {
     assert_eq!(next, "msg-2");
     drop(reopened);
     assert_eq!(DurableOutbox::open(&path).unwrap().records().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn coalesce_timeline_merges_three_stale_transitions_into_one() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("o.jsonl");
+    let mut o = DurableOutbox::open(&path).unwrap();
+    let a = o.enqueue(77, "inc:9", "OPENED", 100).unwrap();
+    let b = o.enqueue(77, "inc:9", "REMINDER", 130).unwrap();
+    let c = o.enqueue(77, "inc:9", "RESOLVED", 160).unwrap();
+    let other = o.enqueue(88, "inc:10", "OTHER", 170).unwrap();
+
+    let combined = o.coalesce_timeline("inc:9").unwrap().expect("combined");
+    assert!(combined.contains("OPENED"));
+    assert!(combined.contains("REMINDER"));
+    assert!(combined.contains("RESOLVED"));
+    assert!(combined.len() <= MAX_TIMELINE_BYTES);
+    assert_eq!(o.get(&a).unwrap().text, combined);
+    assert!(!o.get(&a).unwrap().superseded);
+    assert!(o.get(&b).unwrap().superseded);
+    assert!(o.get(&c).unwrap().superseded);
+    assert!(!o.get(&other).unwrap().superseded);
+
+    // Only the survivor plus the unrelated incident are due for delivery.
+    let due: Vec<&str> = o.due(1000).iter().map(|r| r.message_id.as_str()).collect();
+    assert_eq!(due, vec![a.as_str(), other.as_str()]);
+    assert_eq!(o.coalesce_timeline("missing").unwrap(), None);
+    let single = o.coalesce_timeline("inc:10").unwrap().unwrap();
+    assert_eq!(single, "OTHER");
+
+    // Superseded marks survive reopen.
+    let reopened = DurableOutbox::open(&path).unwrap();
+    assert!(reopened.get(&b).unwrap().superseded);
+    assert!(reopened.get(&c).unwrap().superseded);
+    assert_eq!(reopened.get(&a).unwrap().text, combined);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn coalesce_timeline_text_is_bounded() {
+    let dir = tempdir().unwrap();
+    let mut o = DurableOutbox::open(dir.path().join("o.jsonl")).unwrap();
+    let big = "x".repeat(3000);
+    o.enqueue(77, "inc:big", &big, 1).unwrap();
+    o.enqueue(77, "inc:big", &big, 2).unwrap();
+    let combined = o.coalesce_timeline("inc:big").unwrap().unwrap();
+    assert_eq!(combined.len(), MAX_TIMELINE_BYTES);
+    assert_eq!(o.due(10).len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

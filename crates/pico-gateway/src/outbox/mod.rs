@@ -6,7 +6,7 @@
 
 pub mod durable;
 pub mod retry;
-pub use durable::{DurableRecord, Outbox as DurableOutbox};
+pub use durable::{DurableRecord, Outbox as DurableOutbox, MAX_TIMELINE_BYTES};
 pub use retry::{classify_http_status, DeadReason, DeliveryFailure, DeliveryStatus, RetryDecision};
 
 use serde::{Deserialize, Serialize};

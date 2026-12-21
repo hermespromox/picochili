@@ -8,7 +8,10 @@ pub mod service;
 
 pub use api::{DedupeStore, TelegramApi, TelegramHandler};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
-pub use command::{parse_command, Command};
+pub use command::{
+    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
+    MAX_APPROVAL_NONCE_BYTES,
+};
 pub use service::{DeliveryReport, PollReport, TelegramService};
 
 use serde::{Deserialize, Serialize};

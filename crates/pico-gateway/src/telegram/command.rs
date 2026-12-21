@@ -1,5 +1,8 @@
 //! Command parser for the private owner chat.
 
+/// Longest accepted nonce in `/approve <nonce>` / `/deny <nonce>`.
+pub const MAX_APPROVAL_NONCE_BYTES: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Status,
@@ -8,6 +11,63 @@ pub enum Command {
     Resume { session: Option<String> },
     Help,
     Unknown(String),
+}
+
+/// Approval command recognized in owner chat alongside regular commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalCommand {
+    Approve { nonce: String },
+    Deny { nonce: String },
+}
+
+/// Result of recognizing an approval command. Invalid commands retain only
+/// the command name, never the oversized/malformed nonce text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalParse {
+    NotApproval,
+    Command(ApprovalCommand),
+    Invalid { name: String },
+}
+
+/// Parse `/approve <nonce>` or `/deny <nonce>` (with optional `@botname`).
+///
+/// The nonce must be a single token of at most [`MAX_APPROVAL_NONCE_BYTES`]
+/// ASCII alphanumeric/`-`/`_` characters. Missing, extra, or too-long nonces
+/// yield [`ApprovalParse::Invalid`] without retaining the argument.
+pub fn parse_approval_command(text: &str) -> ApprovalParse {
+    let trimmed = text.trim_start();
+    let Some(first) = trimmed.split_whitespace().next() else {
+        return ApprovalParse::NotApproval;
+    };
+    if !first.starts_with('/') || first.len() < 2 {
+        return ApprovalParse::NotApproval;
+    }
+    let name = first[1..]
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name != "approve" && name != "deny" {
+        return ApprovalParse::NotApproval;
+    }
+    let rest = trimmed[first.len()..].trim();
+    let valid = !rest.is_empty()
+        && rest.len() <= MAX_APPROVAL_NONCE_BYTES
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid {
+        return ApprovalParse::Invalid { name };
+    }
+    if name == "approve" {
+        ApprovalParse::Command(ApprovalCommand::Approve {
+            nonce: rest.to_string(),
+        })
+    } else {
+        ApprovalParse::Command(ApprovalCommand::Deny {
+            nonce: rest.to_string(),
+        })
+    }
 }
 
 /// Parse a message that starts with a Telegram command.

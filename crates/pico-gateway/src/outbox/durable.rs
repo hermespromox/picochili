@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_DUE_LIMIT: usize = 100;
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 6;
+/// Upper bound on combined timeline text produced by `coalesce_timeline`.
+pub const MAX_TIMELINE_BYTES: usize = 4096;
 
 /// One queued Telegram message tied to a chat and incident.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +23,8 @@ pub struct DurableRecord {
     pub attempts: u32,
     pub next_retry_unix: u64,
     pub delivered: bool,
+    #[serde(default)]
+    pub superseded: bool,
 }
 
 /// Durable append-only JSONL outbox.
@@ -161,6 +165,7 @@ impl Outbox {
             attempts: 0,
             next_retry_unix: now_unix,
             delivered: false,
+            superseded: false,
         };
         self.append(&rec)?;
         self.records.push(rec);
@@ -182,7 +187,7 @@ impl Outbox {
         let idx = self
             .records
             .iter()
-            .position(|r| !r.delivered && r.incident_id == incident_id);
+            .position(|r| !r.delivered && !r.superseded && r.incident_id == incident_id);
         if let Some(idx) = idx {
             let rec = self.records[idx].clone();
             let mut updated = rec;
@@ -201,10 +206,50 @@ impl Outbox {
             attempts: 0,
             next_retry_unix: now_unix,
             delivered: false,
+            superseded: false,
         };
         self.append(&rec)?;
         self.records.push(rec);
         Ok(message_id)
+    }
+
+    /// Merge the pending/undelivered transition messages of one incident into
+    /// a single bounded combined text. The oldest active message becomes the
+    /// survivor; the others are marked `superseded` so they are never
+    /// delivered. Returns `None` when the incident has no active messages.
+    pub fn coalesce_timeline(&mut self, incident_id: &str) -> Result<Option<String>, OutboxError> {
+        let idxs: Vec<usize> = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.delivered && !r.superseded && r.incident_id == incident_id)
+            .map(|(i, _)| i)
+            .collect();
+        let Some(&base) = idxs.first() else {
+            return Ok(None);
+        };
+        if idxs.len() == 1 {
+            return Ok(Some(self.records[base].text.clone()));
+        }
+        let mut combined = String::new();
+        for &i in &idxs {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&self.records[i].text);
+        }
+        let combined = truncate_utf8(&combined, MAX_TIMELINE_BYTES);
+        let mut updated = self.records[base].clone();
+        updated.text = combined.clone();
+        self.persist(&updated)?;
+        self.records[base] = updated;
+        for &i in &idxs[1..] {
+            let mut rec = self.records[i].clone();
+            rec.superseded = true;
+            self.persist(&rec)?;
+            self.records[i] = rec;
+        }
+        Ok(Some(combined))
     }
 
     /// Bounded batch of undelivered messages whose retry time has arrived.
@@ -215,7 +260,7 @@ impl Outbox {
     pub fn due_with_limit(&self, now_unix: u64, limit: usize) -> Vec<&DurableRecord> {
         self.records
             .iter()
-            .filter(|r| !r.delivered && r.next_retry_unix <= now_unix)
+            .filter(|r| !r.delivered && !r.superseded && r.next_retry_unix <= now_unix)
             .take(limit.max(1))
             .collect()
     }
@@ -267,4 +312,15 @@ impl Outbox {
     pub fn max_attempts(&self) -> u32 {
         self.max_attempts
     }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
 }

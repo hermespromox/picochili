@@ -18,11 +18,13 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod pending;
 pub mod policy;
 pub mod probe;
 pub mod schema;
 pub mod workspace;
 
+pub use pending::{PendingApprovals, PENDING_CAPACITY};
 pub use workspace::{
     DirEntryInfo, DirListing, EmptySearch, EntryKind, PathError, ReadOutput, SearchHit,
     SearchSource, Workspace, WorkspaceLimits, WriteOutput,

@@ -7,6 +7,7 @@ impl IncidentTracker {
     /// suppressed, a templated alert.
     pub fn failure(&mut self, host: &str, check: &str, severity: Severity, now: u64) -> Transition {
         let key = CheckKey::new(host, check);
+        let open_at = self.failures_to_open();
         let (state, incident_id, opened, detected, kind, suppressed) = {
             let m = self
                 .machines
@@ -28,7 +29,7 @@ impl IncidentTracker {
                 }
                 IncidentState::Suspect => {
                     m.consecutive_failures += 1;
-                    if m.consecutive_failures >= FAILURES_TO_OPEN {
+                    if m.consecutive_failures >= open_at {
                         m.state = IncidentState::Open;
                         m.incident_id = Some(format!("inc:{host}:{check}:{now}"));
                         m.opened_at = Some(now);
@@ -81,6 +82,7 @@ impl IncidentTracker {
     /// Record a successful check.
     pub fn success(&mut self, host: &str, check: &str, now: u64) -> Transition {
         let key = CheckKey::new(host, check);
+        let resolve_at = self.successes_to_resolve();
         let (state, incident_id, resolved) = {
             let m = self
                 .machines
@@ -109,7 +111,7 @@ impl IncidentTracker {
                 }
                 IncidentState::Recovering => {
                     m.consecutive_successes += 1;
-                    if m.consecutive_successes >= SUCCESSES_TO_RESOLVE {
+                    if m.consecutive_successes >= resolve_at {
                         let id = m.incident_id.take();
                         let opened = m.opened_at.unwrap_or(now);
                         let detected = m.last_failure_at.unwrap_or(now);
