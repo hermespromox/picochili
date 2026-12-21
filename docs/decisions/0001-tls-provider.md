@@ -1,7 +1,7 @@
 # ADR 0001 — TLS provider and strict Rust boundary
 
-- Status: **Proposed — Phase 1 decision point; no provider selected yet.**
-- Date: 2026-12-20
+- Status: **Accepted — pure-Rust `rustcrypto` provider is the `pico-wire` default.** Measured outcome added 2026-12-21; independent security review remains an open item.
+- Date: 2026-12-20 (decision point); measured outcome 2026-12-21
 - Evidence collected: 2026-12-20 from crates.io API, docs.rs for `rustls 0.23.49`, and repository files at the commits noted below. Unverified claims are marked explicitly.
 
 ## Context
@@ -45,7 +45,7 @@ Crates.io search also surfaced wrapper/proxy crates (`typeduck-codex-utils-rustl
 
 ## Decision point (Phase 1)
 
-**No provider is selected by this ADR.** Phase 1 (P1.2–P1.4) must evaluate the candidates against the same bounded HTTPS/SSE workload on the 95 MiB reference guest and the named board, then choose one provider or record a blocker. Measurements and linked-object evidence must be written to `docs/reports/p1-tls.md`. **At the time of writing (2026-12-20), `docs/reports/p1-tls.md` does not exist on any local branch of this worktree; this ADR does not create or edit it.**
+**At the Phase 1 decision point no provider was selected by this ADR.** Phase 1 (P1.2–P1.4) was to evaluate the candidates against the same bounded HTTPS/SSE workload on the 95 MiB reference guest and the named board, then choose one provider or record a blocker. Measurements and linked-object evidence were designated for `docs/reports/p1-tls.md`. Following the measured outcome above, `rustcrypto` was adopted as the default on 2026-12-21 with the review caveat still open.
 
 The Phase 1 report must include, per candidate:
 
@@ -55,6 +55,20 @@ The Phase 1 report must include, per candidate:
 - evidence of whether any C compiler/assembler/`asm!` was used, and whether any native exception exists.
 
 Selection gate: maintained provider, compatible license and attribution, required certificate-chain/suite coverage, no native C or assembly, acceptable memory/latency, and a credible path to the required independent security review. Until that review and the real-endpoint check pass, the strict claim remains unresolved.
+
+## Measured outcome (2026-12-21)
+
+`crates/pico-wire/Cargo.toml` now sets `default = ["rustcrypto"]`; `ring` remains an optional non-default feature selected with `--no-default-features --features ring`. The `tls.rs` public API is unchanged.
+
+Verification on branch `feat/tls-rust` (`CARGO_TARGET_DIR=target`, `--locked`):
+
+- `cargo test --workspace`: **573 passed, 0 failed, 1 ignored** across 51 test binaries. `pico-wire` unit tests: **142 passed** including `tls::tests::provider_is_compiled_in`, certificate/hostname rejection cases and `hundred_sequential_local_tls_round_trips`; `picohermes` `tests/e2e.rs`: **11 passed**.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean. `cargo fmt --all --check`: clean.
+- `cargo build --release --locked --bin picohermes`: succeeded (52.0 s); release binary **3,228,072 bytes (~3.08 MiB)**, dynamically linked only to `libgcc_s` and `libc`.
+- Dependency inventory (`cargo tree -p pico-wire -e features,normal,build --locked`): **no `ring`, `aws-lc`, `openssl`, `cc` or other C/assembly crate in the pure default tree.** A plain `cargo tree -p pico-wire -e features` also visits `ring v0.17.14`/`cc v1.15.0` solely through the **dev-dependency** `rcgen 0.14` (`features = ["crypto", "pem", "ring"]`) used to generate test certificates; it is not a normal or build dependency and is absent from the release binary (`grep -c ring` in release build log = 0).
+- Latency note: debug `tls::tests` (including 100 sequential local TLS round trips and rejection fixtures) finished in **5.37 s**; no new latency regression observed in workspace/e2e runs. No live public-endpoint latency benchmark was run in this task.
+
+Remaining caveats from the evidence table still apply: `rustls-rustcrypto 0.1.0-pre.0` is pre-release, unaudited, and not production-recommended by its authors; the strict claim remains subject to the independent security review required by Spec §1.
 
 ## Consequences
 

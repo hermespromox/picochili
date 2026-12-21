@@ -7,13 +7,12 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-default = ["ring"]
-# ring is the maintained, embedded-friendly provider available in the current
-# offline crate cache. It compiles C/assembly through cc, so it is not a strict
-# "no native crypto" build (see docs/reports/p1-tls.md).
+# Pure-Rust provider (RustCrypto crates) is the default: no C compiler,
+# assembler, or native crypto backend in the strict build.
+default = ["rustcrypto"]
+# Optional native C/assembly provider. Select with
+# `--no-default-features --features ring`; never combined with `rustcrypto`.
 ring = ["rustls/ring"]
-# Experimental pure-Rust provider (RustCrypto crates). Use with
-# `--no-default-features --features rustcrypto`.
 rustcrypto = ["dep:rustls-rustcrypto"]
 
 [dependencies]
