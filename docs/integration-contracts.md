@@ -242,3 +242,140 @@ Implement `MemoryBackend` / `SkillBackend` over `pico_store::MemoryFile`,
 `pico_store::SkillStore` and pending-proposal files under data_dir; expose both tools
 to the model in `run` and `daemon`; on proposal, notify the owner (Telegram alert text
 via outbox in daemon, stderr notice in one-shot) with the pending id, never auto-apply.
+
+---
+
+# Addendum v4 — multi-provider & multi-channel extension (2026-12-21)
+
+Goal: go beyond spec v1 boundaries (Telegram only, OpenAI-compatible only) while
+keeping the strict-Rust, bounded-memory rules. No new external helper executables.
+HTTP only through `pico_wire::HttpClient` (existing limits, TLS, CA support).
+
+## `pico-wire` — model providers (owner: provider)
+
+Reuse `crate::openai::{ChatRequest, ProviderEvent}` as the common request/event shape.
+
+- `anthropic.rs`: `pub struct AnthropicClient`; `pub fn new(http: HttpClient, base_url: String, api_key: String) -> Self`;
+  `pub async fn stream_chat(&self, req: ChatRequest, on_event: &mut dyn FnMut(ProviderEvent)) -> Result<(), HttpError>`.
+  - POST `{base_url}/v1/messages` (trim trailing `/`), headers `x-api-key`, `anthropic-version: 2023-06-01`,
+    `content-type: application/json`, `accept: text/event-stream`.
+  - Translate OpenAI-shaped `messages` (`system` → top-level `system`; `user`/`assistant`;
+    assistant `tool_calls` → `tool_use` content blocks with parsed JSON input;
+    `role:"tool"` → a `user` message with a `tool_result` block keyed by `tool_call_id`)
+    and OpenAI-shaped `tools` (`{type:"function",function:{name,description,parameters}}`
+    → `{name,description,input_schema}`). `max_tokens` is required by Anthropic: use
+    `req.max_tokens.unwrap_or(1024)`.
+  - Parse SSE events: `message_start` (usage.input_tokens), `content_block_start`
+    (text or tool_use block id/name/index), `content_block_delta` (`text_delta` →
+    `TextDelta`; `input_json_delta.partial_json` → `ToolCallDelta` with a stable
+    sequential call index and the block's id/name on the first fragment),
+    `message_delta` (usage.output_tokens, `stop_reason` → `Completion{finish_reason}`:
+    end_turn→"stop", tool_use→"tool_calls", max_tokens→"length"),
+    `message_stop`, `ping` (ignore), `error` (map overloaded/rate_limit to
+    `HttpError::Transient`, else `HttpError::Protocol`). Enforce `http.limits().event_max`
+    per event like `openai.rs`.
+- `gemini.rs`: `pub struct GeminiClient`; `new(http, base_url, api_key)`; same `stream_chat`.
+  - POST `{base_url}/v1beta/models/{model}:streamGenerateContent?alt=sse` (base default
+    `https://generativelanguage.googleapis.com`), header `x-goog-api-key: <key>`.
+  - Body: `contents` (`user` → role "user", `assistant` → role "model"; text parts;
+    assistant `tool_calls` → `functionCall:{name,args}`; `role:"tool"` → role "user"
+    part `functionResponse:{name,response:{content:<text>}}` — find the tool name by
+    matching the `tool_call_id` against earlier assistant tool_calls, fallback
+    `"tool"`), `systemInstruction:{parts:[{text}]}`, `tools:[{functionDeclarations:
+    [{name,description,parameters}]}]`, `generationConfig:{maxOutputTokens?}`.
+  - Each SSE `data:` JSON: `candidates[0].content.parts[*]` → `text` ⇒ `TextDelta`;
+    `functionCall` ⇒ `ToolCallDelta` (sequential index; synthetic stable id
+    `gemini_call_{index}`; `arguments_fragment` = full JSON of `args` — may be split
+    into small fragments); `usageMetadata` ⇒ `Usage{promptTokenCount, candidatesTokenCount}`;
+    `candidates[0].finishReason` ⇒ `Completion` (STOP→"stop", MAX_TOKENS→"length", else lowercase).
+- `presets.rs`: `pub fn openai_compatible_preset(name: &str) -> Option<&'static str>` for
+  at least: `openrouter` (https://openrouter.ai/api/v1), `deepseek` (https://api.deepseek.com/v1),
+  `xai` (https://api.x.ai/v1), `groq` (https://api.groq.com/openai/v1),
+  `mistral` (https://api.mistral.ai/v1), `together` (https://api.together.xyz/v1),
+  `ollama` (http://127.0.0.1:11434/v1), `lmstudio` (http://127.0.0.1:1234/v1).
+- Tests: SSE fed in fragmented chunks, multiple `data:` lines, tool call fragments,
+  usage, completion, error event mapping. No network.
+
+## `pico-wire` — chat channels (owner: channels-wire)
+
+New `channel.rs`: `#[derive(Debug, Clone, PartialEq, Eq)] pub struct ChannelMessage { pub id: String, pub sender_id: String, pub chat_id: String, pub text: String, pub edited: bool }`.
+
+Each module exposes the same shape:
+`pub struct XClient`; `pub fn new(http: HttpClient, base_url: String, token: String) -> Self`;
+`pub async fn fetch(&self, cursor: Option<&str>, limit: usize) -> Result<(Vec<ChannelMessage>, Option<String>), HttpError>`;
+`pub async fn send(&self, chat_id: &str, text: &str) -> Result<(), HttpError>`;
+`pub fn owner_chat(/* configured ids */) -> ...` not needed (config lives in picohermes).
+
+- `slack.rs` — base default `https://slack.com/api`; header `Authorization: Bearer <token>`.
+  `fetch`: GET `{base}/conversations.history?channel={chat}&oldest={cursor}&limit={limit}`
+  → `{ok, messages:[{ts,user,text,subtype?,bot_id?,edited?}]}` (newest-first; return
+  oldest-first, skip `subtype` other than none and skip `bot_id`; `edited` = has `edited`).
+  `send`: POST `{base}/chat.postMessage` JSON `{"channel":chat_id,"text":text}`; error
+  body `ok:false` → `HttpError::Auth` for invalid_auth/not_authed else `Protocol`.
+- `discord.rs` — base default `https://discord.com`; header `Authorization: Bot <token>`.
+  `fetch`: GET `{base}/api/v10/channels/{chat}/messages?after={cursor}&limit={limit}`;
+  parse `id`, `author.id`, `content`, `edited_timestamp` (edited = non-null); return
+  in chronological order (reverse the API's newest-first).
+  `send`: POST `{base}/api/v10/channels/{chat}/messages` JSON `{"content": text}`
+  (if text > 1900 chars, caller chunks; client rejects > 2000 with `Protocol`).
+- `mattermost.rs` — base e.g. `https://chat.example.com`; header `Authorization: Bearer <token>`.
+  `fetch`: GET `{base}/api/v4/channels/{chat}/posts?since={cursor}` →
+  `{order:[...], posts:{id:{id,user_id,message,edit_at}}}` (oldest-first by `order` reversed).
+  `send`: POST `{base}/api/v4/posts` JSON `{"channel_id":chat,"message":text}`.
+- `matrix.rs` — base e.g. `https://matrix.example.org`; header `Authorization: Bearer <token>`.
+  `fetch`: GET `{base}/_matrix/client/v3/sync?since={cursor}&timeout=0` (omit `since` if none) →
+  `next_batch` + each `rooms.join[*].timeline.events[*]` where `type=="m.room.message"`
+  and `content.msgtype=="m.text"`: id = event_id, sender_id = sender, chat_id = room id,
+  text = content.body, edited = `content["m.relates_to"]["rel_type"]=="m.replace"`.
+  `send`: PUT `{base}/_matrix/client/v3/rooms/{chat}/send/m.room.message/{txn}` with a
+  unique txn (timestamp+counter) JSON `{"msgtype":"m.text","body":text}`.
+- All clients: non-2xx → existing `error_for_status`-style mapping (Auth 401/403,
+  Transient 429/5xx with Retry-After when present, else Protocol); bounded bodies via
+  `HttpClient` JSON helper. No query-string tokens.
+- Tests: response parsing (no network), 429 mapping, error body mapping.
+
+## `pico-gateway` — generic chat channel service (owner: channel-gw)
+
+New module `chat/` (do not modify `telegram/` internals; you may call its public
+`chunk`/`Command`):
+```rust
+pub trait ChatApi {
+    fn fetch(&self, cursor: Option<String>) -> BoxFuture<'_, Result<ChatBatch, String>>;
+    fn send(&self, chat_id: String, text: String) -> BoxFuture<'_, Result<(), String>>;
+}
+pub struct ChatBatch { pub messages: Vec<ChatMessage>, pub next_cursor: Option<String> }
+pub struct ChatMessage { pub id: String, pub sender_id: String, pub chat_id: String, pub text: String, pub edited: bool }
+pub trait ChatState { // durable dedupe/cursor, keyed per channel name
+    fn has_seen(&self, id: &str) -> BoxFuture<'_, Result<bool, String>>;
+    fn record_seen(&mut self, id: &str) -> BoxFuture<'_, Result<(), String>>;
+    fn cursor(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
+    fn set_cursor(&mut self, cursor: String) -> BoxFuture<'_, Result<(), String>>;
+}
+```
+`ChatService { pub fn new(name: String, api: Box<dyn ChatApi>, state: Box<dyn ChatState>, handler: Box<dyn ChatHandler>, owner_id: String, chat_id: String) }`
+with `owner_id`/`chat_id` as `String` (Slack ids are not numeric). Behaviour mirrors
+Telegram: fetch batch from cursor → for each message in order: skip if id seen, skip
+edited, skip if sender or chat not the owner (record rejection by id only, no text);
+dedupe: record_seen BEFORE handling; dispatch `/status`,`/help`,`/new`,`/resume`,`/cancel`
+via existing `Command::parse`, other text → `handler.on_text`; plain text chunks (reuse
+telegram chunk with 3900-byte limit or a parameter); each reply sent to the message's
+`chat_id`; advance cursor after batch (persist before/after ordering such that a crash
+replays harmlessly thanks to seen ids). Errors must not abort the loop; bounded backoff.
+`ChatHandler` mirrors `TelegramHandler` (`on_text(&mut self,text) -> Result<Vec<String>,String>`,
+`on_command(Command) -> Result<Option<String>,String>`, `on_approve`, `on_deny`, `on_invalid_approval`).
+`run()` loop for the daemon: poll → sleep (idle delay configurable), stop-aware via a
+`stop: Arc<AtomicBool>` (or async stop token same style as TelegramService).
+Tests with in-memory fakes: duplicate replay ignored, wrong owner ignored, edited
+skipped, cursor persistence, command dispatch, send failure doesn't wedge cursor.
+
+## `picohermes` — integration (owner: lead, after merge)
+
+- `ProviderConfig`: add optional `preset: Option<String>`, allow `base_url`/`kind`
+  values `openai-compatible`, `anthropic`, `gemini`; preset fills base_url when
+  `base_url` is empty or "preset". Keep `deny_unknown_fields`.
+- New optional `[channels]` config struct with subsections `discord`, `slack`,
+  `mattermost`, `matrix` (each: token_file, owner_id, chat_id, base_url?, ca_file?);
+  daemon starts a ChatService per configured channel alongside Telegram. `doctor`
+  lists enabled channels and provider kind/preset.
+- Adapters: `picohermes::adapters` builds the right ModelClient (OpenAI/Anthropic/Gemini)
+  and ChatApi per channel.
