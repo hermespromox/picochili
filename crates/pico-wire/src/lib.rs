@@ -3,14 +3,19 @@
 
 pub mod anthropic;
 mod body;
+pub mod channel;
 pub mod client;
+pub mod discord;
 mod error;
 pub mod gemini;
 pub mod http;
+pub mod matrix;
+pub mod mattermost;
 pub mod openai;
 pub mod presets;
 pub mod proxmox;
 mod request;
+pub mod slack;
 pub mod sse;
 pub mod stream;
 pub mod telegram;
