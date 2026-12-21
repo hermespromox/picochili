@@ -21,16 +21,58 @@ pub const FAILURES_TO_OPEN: u32 = 3;
 pub const SUCCESSES_TO_RESOLVE: u32 = 2;
 
 /// Persistable tracker holding one machine per (host, check).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IncidentTracker {
     #[serde(with = "machine::map_serde")]
     machines: BTreeMap<CheckKey, CheckMachine>,
     aliases: BTreeMap<String, String>,
+    #[serde(default = "default_failures_to_open")]
+    failures_to_open: u32,
+    #[serde(default = "default_successes_to_resolve")]
+    successes_to_resolve: u32,
+}
+
+fn default_failures_to_open() -> u32 {
+    FAILURES_TO_OPEN
+}
+
+fn default_successes_to_resolve() -> u32 {
+    SUCCESSES_TO_RESOLVE
+}
+
+impl Default for IncidentTracker {
+    fn default() -> Self {
+        Self {
+            machines: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            failures_to_open: FAILURES_TO_OPEN,
+            successes_to_resolve: SUCCESSES_TO_RESOLVE,
+        }
+    }
 }
 
 impl IncidentTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configure incident open/close thresholds (each clamped to >= 1).
+    pub fn with_thresholds(mut self, failures_to_open: u32, successes_to_close: u32) -> Self {
+        self.set_thresholds(failures_to_open, successes_to_close);
+        self
+    }
+
+    pub fn set_thresholds(&mut self, failures_to_open: u32, successes_to_close: u32) {
+        self.failures_to_open = failures_to_open.max(1);
+        self.successes_to_resolve = successes_to_close.max(1);
+    }
+
+    pub fn failures_to_open(&self) -> u32 {
+        self.failures_to_open.max(1)
+    }
+
+    pub fn successes_to_resolve(&self) -> u32 {
+        self.successes_to_resolve.max(1)
     }
 
     pub fn set_alias(&mut self, host: impl Into<String>, alias: impl Into<String>) {

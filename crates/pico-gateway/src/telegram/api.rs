@@ -36,4 +36,19 @@ pub trait DedupeStore {
 pub trait TelegramHandler {
     fn on_text(&mut self, text: &str) -> BoxFuture<'_, Result<Vec<String>, String>>;
     fn on_command(&mut self, command: Command) -> BoxFuture<'_, Result<Option<String>, String>>;
+    /// Hook for `/approve <nonce>`; default reports that approvals are not
+    /// configured on this handler.
+    fn on_approve(&mut self, _nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(Some("approvals are not configured".to_string())) })
+    }
+    /// Hook for `/deny <nonce>`.
+    fn on_deny(&mut self, _nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(Some("approvals are not configured".to_string())) })
+    }
+    /// Called for a malformed `/approve` or `/deny`; carries only the command
+    /// name, never the rejected argument text.
+    fn on_invalid_approval(&mut self, name: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let name = name.to_string();
+        Box::pin(async move { Ok(Some(format!("invalid /{name} command"))) })
+    }
 }

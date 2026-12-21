@@ -103,6 +103,7 @@ pub enum ApprovalError {
     Expired,
     NonceReused,
     StoreFull,
+    UnknownNonce,
 }
 
 impl fmt::Display for ApprovalError {
@@ -122,6 +123,7 @@ impl fmt::Display for ApprovalError {
             ApprovalError::Expired => f.write_str("approval has expired"),
             ApprovalError::NonceReused => f.write_str("approval nonce was already used"),
             ApprovalError::StoreFull => f.write_str("approval nonce store is full"),
+            ApprovalError::UnknownNonce => f.write_str("approval nonce is unknown or already used"),
         }
     }
 }
@@ -189,7 +191,7 @@ impl ApprovalStore {
     }
 }
 
-fn validate_approval_fields(approval: &Approval) -> Result<(), ApprovalError> {
+pub(crate) fn validate_approval_fields(approval: &Approval) -> Result<(), ApprovalError> {
     if approval.operation.is_empty()
         || approval.operation.len() > MAX_OPERATION_BYTES
         || approval

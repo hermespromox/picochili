@@ -33,6 +33,7 @@ pub struct MonitorService {
     probe_timeout_secs: u64,
     clock: Arc<dyn Clock + Send + Sync>,
     state_path: Option<PathBuf>,
+    thresholds: Option<(u32, u32)>,
     fault: Option<String>,
     last_probe_unix: Option<u64>,
     probe_count: u64,
@@ -49,6 +50,7 @@ impl MonitorService {
             probe_timeout_secs: DEFAULT_PROBE_TIMEOUT_SECS,
             clock,
             state_path: None,
+            thresholds: None,
             fault: None,
             last_probe_unix: None,
             probe_count: 0,
@@ -73,12 +75,25 @@ impl MonitorService {
         self
     }
 
+    /// Override incident thresholds: open after `failures_to_open`
+    /// consecutive failures, close after `successes_to_close` consecutive
+    /// successes. Defaults remain 3 / 2.
+    pub fn with_thresholds(mut self, failures_to_open: u32, successes_to_close: u32) -> Self {
+        let thresholds = (failures_to_open.max(1), successes_to_close.max(1));
+        self.tracker.set_thresholds(thresholds.0, thresholds.1);
+        self.thresholds = Some(thresholds);
+        self
+    }
+
     /// Load persisted tracker state if it exists, then persist to `path`.
     pub fn with_state_path(mut self, path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
         if let Ok(bytes) = fs::read(&path) {
             if let Ok(tracker) = serde_json::from_slice::<IncidentTracker>(&bytes) {
                 self.tracker = tracker;
+                if let Some((failures, successes)) = self.thresholds {
+                    self.tracker.set_thresholds(failures, successes);
+                }
                 if let Some(alias) = &self.host_alias {
                     self.tracker.set_alias(&self.host, alias);
                 }

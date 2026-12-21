@@ -2,7 +2,8 @@
 
 use super::api::{DedupeStore, TelegramApi, TelegramHandler};
 use super::{
-    chunk_text, parse_command, utf16_len, Command, IgnoreReason, RejectionKind, UpdateStatus,
+    chunk_text, parse_approval_command, parse_command, utf16_len, ApprovalCommand, ApprovalParse,
+    Command, IgnoreReason, RejectionKind, UpdateStatus,
 };
 use crate::clock::Clock;
 use crate::outbox::durable::{DurableRecord, Outbox as DurableOutbox};
@@ -35,6 +36,7 @@ enum Verdict {
     Accept {
         text: String,
         command: Option<Command>,
+        approval: ApprovalParse,
     },
 }
 
@@ -124,6 +126,7 @@ impl TelegramService {
         Verdict::Accept {
             text: text.to_string(),
             command: parse_command(text),
+            approval: parse_approval_command(text),
         }
     }
 
@@ -173,14 +176,33 @@ impl TelegramService {
                     next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Rejected { update_id, kind });
                 }
-                Verdict::Accept { text, command } => {
+                Verdict::Accept {
+                    text,
+                    command,
+                    approval,
+                } => {
                     // Dedupe key is durable before the offset moves forward.
                     dedupe.record_seen(update_id).await?;
                     dedupe.set_offset(update_id + 1).await?;
                     next_offset = Some(update_id + 1);
-                    let replies: Vec<String> = match &command {
-                        Some(cmd) => handler.on_command(cmd.clone()).await?.into_iter().collect(),
-                        None => handler.on_text(&text).await?,
+                    let replies: Vec<String> = match approval {
+                        ApprovalParse::Command(ApprovalCommand::Approve { nonce }) => {
+                            handler.on_approve(&nonce).await?.into_iter().collect()
+                        }
+                        ApprovalParse::Command(ApprovalCommand::Deny { nonce }) => {
+                            handler.on_deny(&nonce).await?.into_iter().collect()
+                        }
+                        ApprovalParse::Invalid { name } => handler
+                            .on_invalid_approval(&name)
+                            .await?
+                            .into_iter()
+                            .collect(),
+                        ApprovalParse::NotApproval => match &command {
+                            Some(cmd) => {
+                                handler.on_command(cmd.clone()).await?.into_iter().collect()
+                            }
+                            None => handler.on_text(&text).await?,
+                        },
                     };
                     for reply in replies {
                         for chunk in chunk_text(&reply, super::TELEGRAM_MAX_UTF16) {

@@ -28,7 +28,7 @@ pub use monitor::{
 pub use outbox::{
     classify_http_status, DeadReason, DeliveryFailure, DeliveryStatus, DurableOutbox,
     DurableRecord, Outbox, OutboxError, OutboxRecord, OutboxState, RetryDecision, TimelineEntry,
-    DELIVERY_SEMANTICS,
+    DELIVERY_SEMANTICS, MAX_TIMELINE_BYTES,
 };
 pub use runtime::{parse_retry_after, BoxFuture, StopHandle, StopToken};
 pub use scheduler::{
@@ -36,8 +36,9 @@ pub use scheduler::{
 };
 pub use scheduler_service::{ScheduledRun, SchedulerHandler, SchedulerService, TickReport};
 pub use telegram::{
-    chunk_text, parse_command, utf16_len, BatchOutcome, Chat, ChatKind, Command, DedupeStore,
-    DeliveryReport, IgnoreReason, Message, PollReport, RawUpdate, RejectionKind, StoreError,
-    TelegramApi, TelegramHandler, TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus,
-    UpdateStore, User, DEFAULT_MAX_UPDATE_BYTES, TELEGRAM_MAX_UTF16,
+    chunk_text, parse_approval_command, parse_command, utf16_len, ApprovalCommand, ApprovalParse,
+    BatchOutcome, Chat, ChatKind, Command, DedupeStore, DeliveryReport, IgnoreReason, Message,
+    PollReport, RawUpdate, RejectionKind, StoreError, TelegramApi, TelegramHandler,
+    TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus, UpdateStore, User,
+    DEFAULT_MAX_UPDATE_BYTES, MAX_APPROVAL_NONCE_BYTES, TELEGRAM_MAX_UTF16,
 };
