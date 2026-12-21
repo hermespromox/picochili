@@ -16,6 +16,7 @@ pub mod line;
 pub mod matrix;
 pub mod mattermost;
 pub mod ntfy;
+pub mod oauth;
 pub mod openai;
 pub mod presets;
 pub mod proxmox;
