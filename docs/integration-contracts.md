@@ -796,3 +796,58 @@ New `crates/pico-agent/src/subagent.rs` (exported `pub mod subagent;`), no new d
   the client): simple completion, max turns stop, tool allowlist filtering, budget
   exhaustion, output truncation, recursion denied. Do NOT modify the public turn API
   beyond additive changes; keep all existing tests green. Push feat/subagent.
+
+---
+
+# Addendum v10 — wire P1 crates into the `picohermes` binary (2026-12-21)
+
+All edits in `crates/picohermes/**`. Existing configs must keep working (serde defaults,
+`deny_unknown_fields` preserved). Never log secrets/tokens. All subprocesses bounded.
+
+1. **TUI** — `picohermes tui [--config PATH] [--session ID]`: new module `tui_cmd.rs`
+   implementing `pico_tui::ChatBackend` on top of the existing one-shot turn pipeline
+   (context + SSE stream + AgentTools + approvals). Streaming deltas → `BackendEvent::Delta`,
+   tool calls → `ToolCall`, final text → `Done`, errors → `Error`. Commands from the TUI
+   (`/status`, `/new`, `/approve <nonce>`, `/deny <nonce>`, `/resume [id]`) handled like
+   the Telegram/CLI counterparts where feasible; `/cancel` optional. `pico_tui::run(backend, title)`.
+2. **MCP** — config `[mcp]` with `[[mcp.server]] name, transport = "stdio"|"http",
+   command/args/env (stdio) or url/token_file (http), timeout_secs default 30,
+   enabled default true`. On `run`/`tui`/daemon startup: connect enabled servers via
+   `pico_mcp` (bounded: max 4 servers, expose specs `mcp__{server}__{tool}` via
+   `prefixed_specs`), route `mcp__*` tool calls to `call_tool`, report per-server errors
+   without failing the turn. `doctor` lists servers. Feature/compile safe: picohermes
+   may depend on pico-mcp crate.
+3. **Hooks** — config: `[hooks]` inline `hooks = [{name, command, events, timeout_secs}]`
+   (or `dir` with `hooks.toml` — pick one, document) → `pico_ext::HooksConfig::parse` +
+   `HookRegistry`; call `turn_start`/`turn_end`/`tool_before`/`tool_after` in run/tui;
+   `tool_before` decision Block → tool denied; Modify.arguments_json replaces args;
+   fail-open already built in. `doctor` shows hook count.
+4. **OAuth** — `picohermes auth login <provider>` / `auth status` / `auth logout <provider>`
+   using `pico_wire::oauth` (device code: print verification URI + user code, poll until
+   token or timeout, save via `TokenStore` under `data_dir/oauth/`). Provider config
+   `kind = "xai-oauth"` (or preset `xai-oauth`) uses stored access token as Bearer
+   (refresh on expiry via `refresh`), base_url from provider presets; never print token.
+5. **Failover** — provider config adds optional `[[provider.fallback]]` list (same fields
+   as `[provider]`) or `fallbacks: Vec<ProviderConfig>`; wrap ModelClient so transient
+   errors (HTTP 429/5xx, network/timeouts) on the primary try fallbacks in order (max 1
+   attempt per provider per call, 1-2 retries total as before); non-transient (400/401/403)
+   do not fail over silently unless config `failover_on_auth = true`? Keep simple:
+   transient only. `doctor` prints the chain; `status` shows active provider.
+6. **Sub-agent tool** — optional `[tools.subagent]` {enabled=false, max_turns=4 (cap 8),
+   max_total_tool_calls=16, allowed_tools=[]} → tool `delegate` {name?, task} using
+   `pico_agent::subagent::SubAgentRunner` with the same model client, filtered tools
+   (default = read-only workspace tools unless allowed_tools given; never delegate).
+   Results truncated 8 KiB. Requires approval like terminal? No: read-only default, no
+   approval; document.
+7. **Attachments** — `run --attach PATH` (repeatable, max 3, PNG/JPEG/WebP/GIF, <=5 MiB):
+   store via `pico_store::attachments::AttachmentStore` then pass `ChatRequest.user_content`
+   with text prompt + image parts to the provider. TUI/daemon attachment handling optional.
+8. **Doctor/status** — show tui available, mcp servers, hooks, oauth tokens present (bool),
+   failover chain, subagent enabled, attachments dir. No secrets.
+
+Tests: config parse/defaults/validation for each new section; MCP routing with a fake
+transport if feasible or spec/prefix tests; hooks block/modify with `/bin/echo`; auth
+login helpers with canned device-code parse (no network); failover with fake ModelClient
+(primary 500 → fallback answers; 401 does not fail over); subagent spec filtering; attach
+CLI reads a tiny PNG fixture into AttachmentStore and builds user_content; doctor output.
+Keep all 690 existing tests green. Push feat/integration-v10; report deviations.
