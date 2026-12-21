@@ -1101,6 +1101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-ext"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "pico-gateway"
 version = "0.1.0"
 dependencies = [
