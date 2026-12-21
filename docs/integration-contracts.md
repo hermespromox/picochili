@@ -153,3 +153,54 @@ pub struct Outbox;            // durable JSONL outbox in pico-store dir or injec
 Alert payload must be produced without any model. Services take a `Clock`-like
 injection (monotonic/UTC) for tests. All loops bounded, cancellation-aware
 (`tokio::select!` on a stop token).
+
+---
+
+# Addendum v2 — Hermes parity wiring (2026-12-21)
+
+Wave-2 owners add these on top of v1; existing APIs must keep compiling.
+
+## `pico-store` (owner: ctx) — summaries
+
+```rust
+pub struct SummaryInput<'a> { pub session: &'a str, pub version: u32,
+    pub source_seq_start: u64, pub source_seq_end: u64, pub text: &'a str }
+pub struct SummaryRecord { pub id: String, pub session: String, pub version: u32,
+    pub source_seq_start: u64, pub source_seq_end: u64, pub text: String,
+    pub created_unix: u64 }
+impl Store {
+    pub fn append_summary(&mut self, input: &SummaryInput<'_>) -> Result<SummaryRecord, StoreError>;
+    pub fn latest_summary(&self, session: &str) -> Result<Option<SummaryRecord>, StoreError>;
+}
+```
+
+## `pico-agent` (owner: ctx)
+
+- `Message`/`Turn` replay preserves assistant `tool_calls` and `tool` role messages
+  (`tool_call_id`, content) so `to_messages()` can replay complete local windows.
+- `ContextRequest` gains `summary: Option<&str>`; `AssembledContext` exposes
+  `summary_used: bool` and `omitted_turns: usize`; when turns are dropped a visible
+  notice is produced (never silent).
+
+## `pico-tools` (owner: policy)
+
+- Pending approvals for side-effecting tools (write_file / patch_file) exposed as a
+  bounded `PendingApprovals` store: `request(approval) -> nonce`, `approve(owner, nonce, now) -> Approval`,
+  `deny(owner, nonce)`, `poll_expired(now)`.
+
+## `pico-gateway` (owner: policy)
+
+- `MonitorService::with_thresholds(failures_to_open, successes_to_close)` honoring host
+  config (defaults stay 3 / 2).
+- `DurableOutbox::coalesce_timeline(incident_id)` returning one combined text for stale
+  transitions.
+- Telegram command hooks for `/approve <nonce>` and `/deny <nonce>` routed to a handler
+  callback; owner/chat still enforced.
+
+## `xtask` (owner: mem)
+
+- `xtask mem [--json]`: runs the release `picohermes` binary inside a fresh cgroup
+  (memory.max = 32 MiB, swap 0) against in-process mock OpenAI-compatible TLS and mock
+  Telegram servers; reports idle RSS after start, peak cgroup memory, run --prompt peak
+  and whether any OOM occurred. Writes `docs/reports/memory-ct124.md` with real numbers
+  and the exact command. Never fabricate numbers; missing metrics => fail loudly.
