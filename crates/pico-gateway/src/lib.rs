@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod scheduler_service;
 pub mod telegram;
+pub mod webhook_channel;
 
 /// Crate marker used by `picohermes doctor`.
 pub const CRATE: &str = "pico-gateway";
