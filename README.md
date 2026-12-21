@@ -10,7 +10,8 @@ runtime, bounded storage worker, single state writer. All shipped logic is Rust.
 - Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
   [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
 - Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md),
-  [`docs/reports/memory-ct124.md`](docs/reports/memory-ct124.md)
+  [`docs/reports/memory-ct124.md`](docs/reports/memory-ct124.md),
+  [`docs/reports/vm144-live.md`](docs/reports/vm144-live.md) (reference VM, 95 MiB guest)
 
 ## What works
 
