@@ -594,3 +594,107 @@ impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ 
 `picohermes` integration (config sections `[tools.web]`, `[tools.terminal]`, doctor,
 AgentTools wiring, approval requirement for terminal when configured) is done by the
 lead after merge.
+
+---
+
+# Addendum v7 — M1 continued: MCP, TUI, OAuth (2026-12-21)
+
+Reference behaviour: `.hermes/hermes-agent` (MCP client/server, CLI/TUI, OAuth
+provider plugins). Rust-only; verification never disabled; payloads bounded.
+
+## `pico-mcp` — MCP client + server (owner: mcp)
+
+Crate skeleton exists at `crates/pico-mcp` (workspace member; deps serde, serde_json,
+pico-agent, pico-wire, tokio[rt,net,time,sync,io-util,process]; NO new external deps).
+`#![forbid(unsafe_code)]`.
+- JSON-RPC 2.0 core: `Request{jsonrpc:"2.0",id,method,params}`, `Response{jsonrpc,id,result|error}`,
+  `Notification` (no id), error codes -32700 parse, -32600 invalid request, -32601 method
+  not found, -32602 invalid params, -32603 internal. Bounded message size (default 1 MiB
+  → error, never OOM).
+- Client over **stdio**: `StdioClient::start(command: &str, args: &[String], env: &[(String,String)])`
+  spawns child with tokio::process::Command (stdio piped, stderr inherited or null);
+  newline-delimited JSON messages on stdin/stdout; handshake `initialize`
+  (protocolVersion "2025-06-18", clientInfo `{name:"picohermes",version}`, capabilities
+  `{tools:{}}`) → expect result → send `notifications/initialized`.
+  `list_tools() -> Result<Vec<McpTool>, McpError>` where
+  `McpTool{name, description, input_schema: serde_json::Value}` maps to
+  `pico_agent::ToolSpec` (name prefixed `mcp__{server}__{tool}` by caller helper
+  `prefixed_specs(server, tools)`), and `call_tool(name, arguments_json) -> Result<String, McpError>`
+  (sends tools/call `{name, arguments: parsed JSON object}`, returns first text content
+  block joined, error → Err). Request ids monotonic; one in-flight request at a time
+  (mutex) with timeout (default 30 s); kill child on Drop.
+- Client over **Streamable HTTP**: `HttpClient::new(base_url, token: Option<String>)`
+  POST JSON-RPC to endpoint with headers `Accept: application/json, text/event-stream`,
+  `Content-Type: application/json`, optional `Authorization: Bearer`, capture
+  `Mcp-Session-Id` response header and send it on later requests; accept either JSON
+  response or SSE stream (`event: message` / `data:` lines) — reuse pico_wire SseDecoder.
+  Same initialize/list_tools/call_tool API. Uses `pico_wire::HttpClient`.
+- Server: `McpServer` over stdio (tokio stdin/stdout lines): handles initialize,
+  notifications/initialized (ignore), tools/list (returns `{tools:[{name,description,inputSchema}]}`
+  from an injected `Vec<ToolSpec>`), tools/call → calls an injected
+  `Box<dyn FnMut(&str, &str) -> Result<String, String>>` executor and returns
+  `{content:[{type:"text",text:...}]}` or JSON-RPC error for unknown tool; ping → `{}`.
+- Tests (no network): JSON-RPC encode/decode round-trip + error codes + oversized
+  message rejected; stdio client+server round-trip via an in-process duplex pair or by
+  spawning `sh -c 'cat'`? Prefer in-process: factor `serve_lines<R: AsyncBufRead, W: AsyncWrite>`
+  and `ClientTransport` trait so tests use tokio::io::duplex; initialize handshake,
+  tools/list, tools/call, error path, timeout. HTTP client parsing: pure response parser
+  tests with canned JSON/SSE bytes + 401/500 mapping. Summary under 25 lines, push feat/mcp.
+
+## `pico-tui` — interactive TUI (owner: tui)
+
+Crate skeleton exists at `crates/pico-tui` (ratatui 0.29 + crossterm 0.28 declared; pure
+Rust crates allowed for this crate only; workspace `cargo test --workspace` will fetch
+them). `#![forbid(unsafe_code)]`.
+- Public API: `pub trait Backend: Send { fn send(&mut self, prompt: &str) -> BackendEvent; }`
+  — simpler: callback style: `pub trait ChatBackend { fn submit(&mut self, prompt: &str, on_event: &mut dyn FnMut(BackendEvent)); }`
+  with `pub enum BackendEvent { Delta(String), ToolCall{name:String, summary:String}, Done{text:String}, Error(String) }`
+  (the binary supplies the real backend; unit tests use a fake). Plus
+  `pub struct TuiApp { /* messages: Vec<Role/line>, input: String, scroll, status */ }` with
+  pure state methods testable without a terminal: `new()`, `on_key(crossterm::event::KeyEvent) -> TuiAction`,
+  `TuiAction::{None, Submit(String), Quit, Command(String)}`, `push_user(&str)`,
+  `apply_event(BackendEvent)`, `render_lines(width: u16) -> Vec<String>` or ratatui buffer via `draw(frame: &mut Frame, area: Rect)`.
+  Commands: `/help`, `/clear`, `/quit`, `/new`, `/status` handled by App; `/approve`/`/deny`
+  passed through as Command too.
+- `pub fn run(backend: impl ChatBackend + 'static, title: &str) -> std::io::Result<()>`:
+  ratatui + crossterm event loop (alternate screen, raw mode with RAII restore on
+  error/panic guard via Drop), keys: Enter submit, Backspace, Ctrl+C/Ctrl+D quit, PgUp/PgDn scroll,
+  typing, status line (model/status placeholder configurable), streaming deltas appended,
+  tool calls shown as one-line timeline entries, bounded scrollback (e.g. 2000 lines).
+  Must not allocate unbounded on long output (cap per message).
+- `pub fn run_scripted` not needed; tests must not require a TTY: test TuiApp state
+  machine, key handling (use crossterm KeyEvent::new), render into a ratatui TestBackend
+  buffer and assert some text appears.
+- Verify: export CARGO_TARGET_DIR=target; cd worktree;
+  cargo test -p pico-tui --locked (first run may fetch crates; if network fetch fails,
+  report the exact error and keep the pure-state API + unit tests compiling without
+  ratatui by gating the ratatui rendering behind the feature `tui-render`? Only if fetch
+  truly fails.); cargo fmt --all; cargo clippy -p pico-tui --all-targets --locked -- -D warnings;
+  cargo test --workspace --locked. Note Cargo.lock changes are expected — commit them.
+  Push feat/tui. Summary under 25 lines.
+
+## `pico-wire` — OAuth 2.0 device code + token store (owner: oauth)
+
+New `crates/pico-wire/src/oauth.rs` (exported `pub mod oauth;`), pure HTTPS through
+`HttpClient`, no new deps:
+- `pub struct OAuthProvider { pub name: &'static str/String, pub client_id: String, pub device_code_url: String, pub token_url: String, pub scopes: Vec<String>, pub audience: Option<String> }`
+  with `pub fn presets() -> Vec<OAuthProvider>` covering at least: `qwen` (Device Code flow
+  at https://chat.qwen.ai — read plugins/model-providers/qwen-oauth
+  and openrouter/auth docs for real endpoints/client_id; if a provider uses PKCE loopback
+  rather than device code, document it and skip with a clear note) and `github-copilot`-style
+  or `openai-codex` only if the Hermes plugin shows a device-code endpoint; otherwise
+  provide a generic builder + `qwen` preset only (do not invent endpoints).
+- `pub struct DeviceCode { device_code, user_code, verification_uri, interval_secs, expires_in_secs }`;
+  `pub async fn start_device_flow(http: &HttpClient, p: &OAuthProvider) -> Result<DeviceCode, HttpError>`
+  (POST form to device_code_url, parse JSON);
+  `pub async fn poll_token(http: &HttpClient, p: &OAuthProvider, code: &DeviceCode) -> Result<OAuthTokens, HttpError>`
+  (POST form grant_type=urn:ietf:params:oauth:grant-type:device_code, handle
+  authorization_pending/slow_down/expired/denied error strings → Transient/Protocol);
+  `pub async fn refresh(http, p, refresh_token) -> Result<OAuthTokens, HttpError>`
+  (grant_type=refresh_token, keep old refresh_token if response omits it).
+  `pub struct OAuthTokens { access_token, refresh_token: Option<String>, expires_at_epoch_secs: Option<u64>, token_type }`.
+- Durable token store: `pub struct TokenStore { path: PathBuf }` with `load(provider)->Result<Option<OAuthTokens>, String>`,
+  `save(provider,&OAuthTokens)->Result<(),String>` (JSON file, 0600 perms unix via std::os::unix::fs::PermissionsExt, atomic temp+rename, never log tokens), `remove(provider)`.
+- Timeline: token expiry helper `is_expired(&OAuthTokens, now_epoch)` with 60 s skew.
+- Tests: pure parsing of device-code/token JSON, error mapping for authorization_pending/slow_down/access_denied/expired_token, refresh keeping refresh_token, TokenStore round-trip/0600/atomic; no network (factor response parsing functions).
+- Do not wire into provider config (lead does). Push feat/oauth. Summary under 20 lines.
