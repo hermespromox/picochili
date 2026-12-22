@@ -7,6 +7,8 @@ pub enum BackendEvent {
     Delta(String),
     /// A tool invocation, rendered as a one-line timeline entry.
     ToolCall { name: String, summary: String },
+    /// A tool approval request awaiting user action.
+    ApprovalRequest { id: String, summary: String },
     /// Final assistant text for the current turn.
     Done { text: String },
     /// A backend or tool error.
@@ -18,4 +20,11 @@ pub enum BackendEvent {
 pub trait ChatBackend: Send {
     /// Process `prompt`, reporting progress via `on_event`.
     fn submit(&mut self, prompt: &str, on_event: &mut dyn FnMut(BackendEvent));
+
+    /// Execute a slash command (for example `/approve <id>` or `/deny <id>`)
+    /// without starting a model turn. Returns a human-readable result.
+    fn submit_command(&mut self, command: &str) -> Result<String, String> {
+        let _ = command;
+        Err("command not supported by this backend".into())
+    }
 }

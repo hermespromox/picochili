@@ -18,7 +18,7 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 
 const TRUNCATION_MARKER: &str = "\n… [truncated]";
 
-const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve  pass approval through to the backend\n  /deny     pass denial through to the backend";
+const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request";
 
 /// Result of handling a key press.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,7 @@ enum Role {
     User,
     Assistant,
     Tool,
+    Approval,
     System,
     Error,
 }
@@ -48,6 +49,7 @@ impl Role {
             Role::User => "you> ",
             Role::Assistant => "bot> ",
             Role::Tool => "tool> ",
+            Role::Approval => "approval> ",
             Role::System => "sys> ",
             Role::Error => "err> ",
         }
@@ -171,6 +173,12 @@ impl TuiApp {
         self.push_message(Role::System, &text);
     }
 
+    /// Append an error message to scrollback.
+    pub fn push_error(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.push_message(Role::Error, &text);
+    }
+
     fn push_message(&mut self, role: Role, text: &str) {
         self.streaming = false;
         self.messages.push(Message {
@@ -207,6 +215,10 @@ impl TuiApp {
             BackendEvent::ToolCall { name, summary } => {
                 self.streaming = false;
                 self.push_message(Role::Tool, &format!("{name}: {summary}"));
+            }
+            BackendEvent::ApprovalRequest { id, summary } => {
+                self.streaming = false;
+                self.push_message(Role::Approval, &format!("{id}: {summary}"));
             }
             BackendEvent::Done { text } => {
                 if self.streaming
@@ -478,6 +490,21 @@ fn message_lines(message: &Message) -> usize {
     message.text.split('\n').count().max(1)
 }
 
+/// True when `command` is exactly `/approve <id>` or `/deny <id>` (trimmed).
+pub fn is_approval_command(command: &str) -> bool {
+    let mut parts = command.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return false;
+    };
+    let Some(id) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() || id.is_empty() {
+        return false;
+    }
+    matches!(cmd.to_ascii_lowercase().as_str(), "/approve" | "/deny")
+}
+
 fn line_color(line: &str) -> Color {
     if line.starts_with("you> ") {
         Color::Yellow
@@ -485,6 +512,8 @@ fn line_color(line: &str) -> Color {
         Color::Green
     } else if line.starts_with("tool> ") {
         Color::Magenta
+    } else if line.starts_with("approval> ") {
+        Color::LightMagenta
     } else if line.starts_with("err> ") {
         Color::Red
     } else if line.starts_with("sys> ") {
