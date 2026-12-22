@@ -1092,3 +1092,104 @@ still refused.
 - Tests: config parse/defaults/validation; disabled → tool not exposed; enabled →
   ssh_exec tool spec present and goes through approval gate (fake approver denies →
   no spawn); doctor line; voice config with ca_file passes it to VoiceClient config.
+
+---
+
+# Addendum v15 — user experience wave: full web UI + approvals, TUI completion, OpenAI Codex auth, auto semantic memory, setup wizard (2026-12-22)
+
+All existing tests stay green. No new external crates unless strictly necessary
+(see codex-auth note); bounds/limits on every input/output; no secrets logged.
+
+## `pico-ext::webui` — tools panel + approval management (owner: webui-v15)
+
+- Extend `WebChatBackend` with **defaulted** methods (existing impls keep compiling):
+  `fn tools(&self) -> Vec<WebToolInfo> { Vec::new() }`,
+  `fn pending_approvals(&self) -> Vec<WebApproval> { Vec::new() }`,
+  `fn decide_approval(&self, id: &str, approve: bool) -> Result<String, String> { Err("approvals not supported by this backend".into()) }`;
+  new `pub struct WebToolInfo { pub name: String, pub description: String }`,
+  `pub struct WebApproval { pub id: String, pub summary: String }` (summary is the
+  human-readable tool+args notice; never secrets; bounded lengths).
+- Endpoints (same auth as existing):
+  - `GET {path}api/tools` → 200 `{"tools":[{"name":"..","description":".."}]}` (max 64),
+  - `GET {path}api/approvals` → 200 `{"approvals":[{"id":"..","summary":".."}]}` (max 32),
+  - `POST {path}api/approvals/{id}` body `{"approve":true|false}` → 200 `{"result":".."}`,
+    400 bad JSON, 404 unknown/decide error → 404? (use 502 for backend error except
+    unknown id: `decide_approval` returning Err → 502 JSON `{"error":".."}`; id not in
+    pending list → 404; body > 4 KiB → 413).
+- HTML page: add Tools panel (list) and Approvals panel (poll `api/approvals` every
+  2 s, Approve/Deny buttons POST `api/approvals/{id}`), keep inline-only assets, no
+  external URLs, page < 32 KiB, escape everything.
+- Tests: new endpoints status/JSON shapes/caps, 404/413/502, HTML contains panels.
+
+## `pico-tui` — approvals + commands (owner: tui-v15)
+
+- `ChatBackend` gains defaulted `fn submit_command(&mut self, command: &str) -> Result<String, String> { Err("command not supported by this backend".into()) }`.
+- `TuiApp`: input lines starting with `/approve` or `/deny` (exactly `/approve <id>`
+  or `/deny <id>`, trimmed) are sent to `submit_command` and the result/error is shown
+  in the transcript instead of being sent as a prompt/model call; all other input keeps
+  existing behavior. Add a help line mentioning them. Handle/display existing
+  backend events for tool calls and approval requests sensibly (at minimum they render
+  in scrollback with a distinguishing prefix, bounded).
+- Tests: `/approve abc` routes to submit_command and no submit event; `/deny` same;
+  unsupported backend shows error line; normal prompt unchanged; other `/x` remains a
+  prompt (existing behavior).
+
+## `pico-wire::oauth` — OpenAI Codex auth (owner: codex-auth)
+
+- Add OAuth 2.0 **authorization-code + PKCE (S256)** support alongside the existing
+  device-code flow: `pub struct AuthCodeFlow { pub name: String, pub client_id: String,
+  pub authorization_url: String, pub token_url: String, pub scopes: Vec<String>,
+  pub redirect_uri: String (default "http://localhost:1455/auth/callback") }`;
+  pure helpers `pkce_pair(verifier_len 43..=128) -> (verifier, challenge, state)`
+  (S256 = BASE64URL(SHA-256(verifier)) no padding), `build_authorize_url(&flow, state, challenge)`,
+  `parse_callback_query(query) -> Result<AuthCode{code,state}, String>` (reject error=,
+  missing code/state), `exchange_code(&flow, code, verifier) -> Result<OAuthTokens, HttpError>`
+  (form POST grant_type=authorization_code + code_verifier + redirect_uri; reuse existing
+  token response parser), `refresh_with(&flow, refresh_token)`.
+- Preset `openai-codex`: research the public Codex CLI OAuth endpoints/client id with
+  web search and cite the source in a comment; if the client id cannot be verified,
+  leave it empty and require config instead of guessing. Mark `openai-codex` in the
+  provider presets as native-auth supported by this flow (update `preset_requires_native_auth`
+  caller expectations/tests in pico-wire only if it lives there; otherwise report).
+- Loopback callback listener helper `wait_for_callback(bind_addr, timeout_secs) -> Result<AuthCode, String>`
+  using std TcpListener (single GET request, 400 on bad, 200 "you can close this window",
+  bounded request line 4 KiB). Tests: PKCE S256 against a known test vector (RFC 7636
+  Appendix B), URL building, callback parse, loopback listener with a threaded client,
+  exchange/refresh against pico-wire's existing mock HTTPS test server.
+
+## `picohermes` — integration v15 (owner: integration-v15)
+
+Code against the contract APIs above even if those branches are not merged yet
+(the lead merges them; if a symbol is missing at compile time, keep code contract-exact
+and say so). Own ONLY crates/picohermes/**.
+1. **`picohermes setup`**: interactive wizard (stdin/stdout injectable for tests) that
+   asks provider preset (from pico-wire presets), base_url/model, API key (never echoed;
+   stored in a 0600 secret file referenced via key_file, or env var name option),
+   optional Telegram, optional tools (web/terminal/ssh), optional webui, then writes
+   config.toml 0600 atomically and runs doctor. Flags: `--output PATH` (default
+   config path), `--non-interactive` (accept defaults + env vars `PICOHERMES_*`),
+   `--force` to overwrite. Validate everything before writing; abort leaves no file.
+2. **Semantic memory auto-refresh**: `[memory.semantic]` gains `auto_refresh: bool`
+   (default true; only active when semantic enabled). After a completed turn (run and
+   daemon), schedule a debounced background re-index of memories + that session
+   summary through the existing embedder abstraction (single worker, coalesce bursts
+   within 60 s, bounded queue 1, failures logged at debug without secrets, never blocks
+   the reply path). Tests with fake embedder: turn → refresh scheduled once; burst
+   coalesced; disabled → no call.
+3. **Web UI backend**: implement `tools()` (tool registry names/descriptions),
+   `pending_approvals()` (live ApprovalBroker pending items, summary with host+command
+   or path, bounded), `decide_approval()` (routes to the broker's approve/deny for that
+   id; unknown id error) for the daemon `[webui]` backend.
+4. **TUI backend**: implement `submit_command` for `/approve <id>` / `/deny <id>`
+   against the daemon's approval broker (same store as Telegram).
+5. **Codex auth**: `picohermes auth login openai-codex` → PKCE flow: print URL,
+   `wait_for_callback` on the redirect port (or `--manual` paste code), `exchange_code`,
+   store in `TokenStore` (0600), print expiry without tokens; `auth status` lists it.
+   `[provider]` preset `openai-codex` uses the stored token: base_url/model defaults
+   suitable for the Codex responses API, request path/bearer from token store, refresh
+   on expiry (reuse existing OAuth wiring for xai-oauth). Doctor shows `oauth:
+   openai-codex stored=yes|no`.
+6. Doctor lines for setup/webui tools/approvals/auto-refresh unchanged otherwise.
+Tests: wizard scripted input → valid config (and abort), auto-refresh timing/coalesce,
+webui tools/approvals/decide against fake broker, tui submit_command, codex auth login
+with a local mock HTTPS token server + loopback callback (or --manual path).
