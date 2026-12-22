@@ -1,37 +1,38 @@
-//! Native SSH client support (Addendum v8, P1).
+//! Native SSH client support (Addendum v13).
 //!
-//! **Backend status: blocked on pure-Rust feasibility.** `russh` (checked
-//! 0.63.1 and 0.66.2) has no pure-Rust crypto backend: both versions emit a
-//! `compile_error!` unless one of the `ring` or `aws-lc-rs` features is
-//! selected, and both backends compile and link C/assembly code through `cc`
-//! (`ring` / `aws-lc-sys`). Per Addendum v8, the dependency was **not** added
-//! and `crates/pico-tools/Cargo.toml` was left unchanged.
+//! The default `ssh` cargo feature compiles the real client on `russh` 0.66
+//! with the `ring` crypto backend (selected per Addendum v13 dependency
+//! policy: C/assembly is allowed for audited security-critical crates while
+//! PicoHermes code stays 100% Rust). Without the feature a stub returns
+//! `Denied("ssh feature not built (no pure-Rust SSH backend)")`.
 //!
-//! This module therefore ships the pure, network-free parts that a future
-//! pure-Rust backend (or an accepted C-backed feature) can build on:
+//! The module keeps its pure, network-free parsers:
 //!
 //! * [`HostSpec`] / [`parse_host_spec`]: `user@host[:port]` parsing, including
 //!   bracketed IPv6 literals, with port 22 as the default.
-//! * [`KnownHosts`] / [`parse_known_hosts`]: `known_hosts` parsing and strict
-//!   host-key matching by host pattern + port + key type + decoded key blob.
-//!   Wildcards and negated patterns are supported; hashed host names are
-//!   intentionally unsupported and never match (fail closed); `@revoked` keys
-//!   are rejected; `@cert-authority` lines are ignored rather than trusted.
+//! * [`KnownHosts`]: `known_hosts` parsing and strict host-key matching by
+//!   host pattern + port + key type + decoded key blob. Wildcards and negated
+//!   patterns are supported; hashed host names are intentionally unsupported
+//!   and never match (fail closed); `@revoked` keys are rejected;
+//!   `@cert-authority` lines are ignored rather than trusted.
 //! * [`fingerprint_sha256`] / [`fingerprint_base64`]: OpenSSH
 //!   `SHA256:<base64-no-padding>` fingerprint formatting.
 //! * [`check_key_file_permissions`]: private-key file check (regular file,
 //!   no group/other permission bits).
-//! * [`SshConfig`] with the documented defaults and [`SshTool`], which
-//!   advertises the `ssh_exec` tool spec and returns
-//!   `Denied("ssh feature not built (no pure-Rust SSH backend)")` for valid
-//!   calls because no backend is compiled.
+//! * [`SshConfig`] with the documented defaults and [`SshTool`].
 //!
-//! The intended execution contract once a pure-Rust backend exists: one
-//! `exec` channel, the remote command passed as-is (no local shell
-//! expansion), host key required in `known_hosts` (never auto-accept), key
-//! authentication from `key_file` (mode 0600), combined stdout/stderr bounded
-//! by `max_output_bytes`, overall timeout `timeout_secs`, channel closed on
-//! completion or timeout.
+//! Execution contract: one `exec` channel, the remote command passed as-is
+//! (no local shell expansion), host key strictly verified against
+//! `known_hosts_file` (unknown host, mismatch and `@revoked` are refused;
+//! never accept-on-first-use), public-key authentication from `key_file`
+//! (mode 0600 required; passphrase-protected keys are rejected with a clear
+//! message), combined stdout+stderr bounded by `max_output_bytes` with excess
+//! drained rather than buffered, overall timeout `timeout_secs` (default 15)
+//! disconnecting the session and reporting `timed_out: true`, and JSON output
+//! `{"exit_code":Option<u32>,"stdout":"...","stderr":"...","timed_out":bool,
+//! "truncated":bool}`. The async session runs on a dedicated worker thread
+//! with its own current-thread runtime and a bounded result channel so the
+//! synchronous [`ToolExecutor`] is safe to call from inside a Tokio runtime.
 
 use std::fmt;
 use std::net::Ipv6Addr;
@@ -468,6 +469,14 @@ impl KnownHosts {
         Self { entries }
     }
 
+    /// Whether any entry (public key or revocation) applies to `host:port`.
+    /// Used to fail closed on unknown hosts before opening a TCP connection.
+    pub fn has_host(&self, host: &str, port: u16) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry_host_matches(entry, host, port))
+    }
+
     /// Load and parse a `known_hosts` file.
     pub fn load(path: &Path) -> Result<Self, SshError> {
         let text = std::fs::read_to_string(path).map_err(|error| {
@@ -626,9 +635,12 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 /// Configuration for [`SshTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshConfig {
+    /// Whether `ssh_exec` is enabled (disabled by default; opt-in config
+    /// wiring in the binary is separate).
+    pub enabled: bool,
     /// Path to the `known_hosts` file used for strict host-key verification.
     pub known_hosts_file: PathBuf,
-    /// Optional private key for public-key authentication.
+    /// Private key for public-key authentication (mode 0600 required).
     pub key_file: Option<PathBuf>,
     /// Overall operation timeout in seconds (default 15).
     pub timeout_secs: u64,
@@ -639,6 +651,7 @@ pub struct SshConfig {
 impl Default for SshConfig {
     fn default() -> Self {
         Self {
+            enabled: false,
             known_hosts_file: default_known_hosts_path(),
             key_file: None,
             timeout_secs: 15,
@@ -718,8 +731,8 @@ fn ssh_exec_parameters() -> Value {
 
 /// `ToolExecutor` exposing `ssh_exec`.
 ///
-/// No SSH backend is compiled in (see module docs), so valid calls return
-/// `ToolOutcome::Denied("ssh feature not built (no pure-Rust SSH backend)")`.
+/// Disabled unless [`SshConfig::enabled`] is set. With the default `ssh`
+/// feature the call runs a real russh session; without it, calls are denied.
 #[derive(Debug, Clone)]
 pub struct SshTool {
     config: SshConfig,
@@ -739,7 +752,7 @@ impl ToolExecutor for SshTool {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec::new(
             "ssh_exec",
-            "Execute one command on a remote SSH host with pinned known_hosts verification and bounded output. Requires an optional pure-Rust SSH backend that is not built in this binary.",
+            "Execute one command on a remote SSH host with strict known_hosts verification, public-key authentication and bounded output.",
             ssh_exec_parameters(),
         )]
     }
@@ -762,9 +775,10 @@ fn execute_ssh(config: &SshConfig, arguments_json: &str) -> ToolOutcome {
             return ToolOutcome::Err(format!("invalid ssh_exec arguments: {error}"));
         }
     };
-    if let Err(error) = parse_host_spec(&args.host) {
-        return ToolOutcome::Err(format!("invalid ssh_exec host: {error}"));
-    }
+    let spec = match parse_host_spec(&args.host) {
+        Ok(spec) => spec,
+        Err(error) => return ToolOutcome::Err(format!("invalid ssh_exec host: {error}")),
+    };
     if args.command.trim().is_empty() {
         return ToolOutcome::Err("ssh_exec command must not be empty".to_string());
     }
@@ -776,10 +790,459 @@ fn execute_ssh(config: &SshConfig, arguments_json: &str) -> ToolOutcome {
     if args.command.contains('\0') {
         return ToolOutcome::Err("ssh_exec command must not contain NUL".to_string());
     }
-    // Configuration is kept validated and ready for a future pure-Rust
-    // backend (known_hosts path, key_file 0600 check, timeout, output cap).
-    let _ = &config;
-    ToolOutcome::Denied(SSH_BACKEND_UNAVAILABLE.to_string())
+    if !config.enabled {
+        return ToolOutcome::Denied("ssh tool is disabled".to_string());
+    }
+    #[cfg(not(feature = "ssh"))]
+    {
+        let _ = spec;
+        ToolOutcome::Denied(SSH_BACKEND_UNAVAILABLE.to_string())
+    }
+    #[cfg(feature = "ssh")]
+    backend::execute(config, spec, args.command)
+}
+
+#[cfg(feature = "ssh")]
+mod backend {
+    use super::*;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
+    use russh::client::{self, Handler};
+    use russh::keys::{load_secret_key, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+    use russh::{ChannelMsg, Disconnect};
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Instant};
+
+    #[derive(Debug)]
+    struct ExecResult {
+        exit_code: Option<u32>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        timed_out: bool,
+        truncated: bool,
+    }
+
+    struct StrictHostKeyHandler {
+        spec: HostSpec,
+        known_hosts: KnownHosts,
+        refusal: Arc<Mutex<Option<String>>>,
+    }
+
+    impl Handler for StrictHostKeyHandler {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            server_public_key: &PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            match server_public_key {
+                PublicKeyOrCertificate::PublicKey { key, .. } => {
+                    match verify_host_public_key(&self.known_hosts, &self.spec, key) {
+                        Ok(()) => Ok(true),
+                        Err(error) => {
+                            if let Ok(mut slot) = self.refusal.lock() {
+                                *slot = Some(error.to_string());
+                            }
+                            Ok(false)
+                        }
+                    }
+                }
+                PublicKeyOrCertificate::Certificate(_) => {
+                    // Only pinned plain host keys in known_hosts are trusted.
+                    if let Ok(mut slot) = self.refusal.lock() {
+                        *slot = Some(
+                            "host certificates are not accepted; pin the host key in known_hosts"
+                                .to_string(),
+                        );
+                    }
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    pub(super) fn verify_host_public_key(
+        known_hosts: &KnownHosts,
+        spec: &HostSpec,
+        key: &russh::keys::ssh_key::PublicKey,
+    ) -> Result<(), HostKeyError> {
+        let key_type = key.algorithm().as_str().to_string();
+        let blob = key
+            .to_bytes()
+            .map_err(|error| HostKeyError::InvalidKey(error.to_string()))?;
+        let key_base64 = encode_base64(&blob);
+        known_hosts.verify(spec, &key_type, &key_base64)
+    }
+
+    struct Capture {
+        max_bytes: usize,
+        total: usize,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        truncated: bool,
+        exit_code: Option<u32>,
+    }
+
+    impl Capture {
+        fn new(max_bytes: usize) -> Self {
+            Self {
+                max_bytes,
+                total: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                truncated: false,
+                exit_code: None,
+            }
+        }
+
+        fn push(&mut self, data: &[u8], stderr: bool) {
+            if data.is_empty() {
+                return;
+            }
+            let remaining = self.max_bytes.saturating_sub(self.total);
+            let take = data.len().min(remaining);
+            if take > 0 {
+                if stderr {
+                    self.stderr.extend_from_slice(&data[..take]);
+                } else {
+                    self.stdout.extend_from_slice(&data[..take]);
+                }
+                self.total += take;
+            }
+            if take < data.len() {
+                self.truncated = true;
+            }
+        }
+
+        fn snapshot(&self, timed_out: bool) -> ExecResult {
+            ExecResult {
+                exit_code: self.exit_code,
+                stdout: self.stdout.clone(),
+                stderr: self.stderr.clone(),
+                timed_out,
+                truncated: self.truncated,
+            }
+        }
+    }
+
+    pub(super) fn execute(config: &SshConfig, spec: HostSpec, command: String) -> ToolOutcome {
+        let known_hosts = match KnownHosts::load(&config.known_hosts_file) {
+            Ok(known_hosts) => known_hosts,
+            Err(error) => {
+                return ToolOutcome::Err(format!("ssh_exec failed: {error}"));
+            }
+        };
+        if !known_hosts.has_host(&spec.host, spec.port) {
+            let error = HostKeyError::UnknownHost {
+                host: spec.host.clone(),
+                port: spec.port,
+            };
+            return ToolOutcome::Denied(format!("ssh_exec refused: {error}"));
+        }
+        let Some(key_path) = config.key_file.as_deref() else {
+            return ToolOutcome::Denied(
+                "ssh_exec refused: no key_file configured for public-key authentication"
+                    .to_string(),
+            );
+        };
+        if let Err(error) = check_key_file_permissions(key_path) {
+            return match error {
+                SshError::Io(message) => ToolOutcome::Err(format!("ssh_exec failed: {message}")),
+                other => ToolOutcome::Denied(format!("ssh_exec refused: {other}")),
+            };
+        }
+        let key = match load_secret_key(key_path, None) {
+            Ok(key) => Arc::new(key),
+            Err(russh::keys::Error::KeyIsEncrypted) => {
+                return ToolOutcome::Denied(
+                    "ssh_exec refused: passphrase-protected key files are not supported"
+                        .to_string(),
+                );
+            }
+            Err(error) => {
+                return ToolOutcome::Err(format!(
+                    "ssh_exec failed: cannot load key file {}: {error}",
+                    key_path.display()
+                ));
+            }
+        };
+
+        let refusal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let timeout_secs = config.timeout_secs.max(1);
+        let max_output_bytes = config.max_output_bytes;
+
+        // Dedicated worker thread + own current-thread runtime: the sync
+        // ToolExecutor may itself be called from inside a Tokio runtime.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker_refusal = refusal.clone();
+        let worker = std::thread::Builder::new()
+            .name("pico-ssh".to_string())
+            .spawn(move || {
+                let result = run_worker(
+                    spec,
+                    command,
+                    known_hosts,
+                    key,
+                    worker_refusal,
+                    timeout_secs,
+                    max_output_bytes,
+                );
+                let _ = tx.send(result);
+            });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(error) => {
+                return ToolOutcome::Err(format!("ssh_exec failed: cannot spawn worker: {error}"));
+            }
+        };
+        let result = match rx.recv() {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = worker.join();
+                return ToolOutcome::Err(
+                    "ssh_exec failed: SSH worker thread terminated unexpectedly".to_string(),
+                );
+            }
+        };
+        let _ = worker.join();
+
+        match result {
+            Ok(result) => {
+                let output = json!({
+                    "exit_code": result.exit_code,
+                    "stdout": String::from_utf8_lossy(&result.stdout),
+                    "stderr": String::from_utf8_lossy(&result.stderr),
+                    "timed_out": result.timed_out,
+                    "truncated": result.truncated,
+                });
+                ToolOutcome::Ok(output.to_string())
+            }
+            Err(error) => {
+                let refusal_reason = refusal.lock().ok().and_then(|mut slot| slot.take());
+                match refusal_reason {
+                    Some(reason) => ToolOutcome::Denied(format!("ssh_exec refused: {reason}")),
+                    None => ToolOutcome::Err(format!("ssh_exec failed: {error}")),
+                }
+            }
+        }
+    }
+
+    fn run_worker(
+        spec: HostSpec,
+        command: String,
+        known_hosts: KnownHosts,
+        key: Arc<PrivateKey>,
+        refusal: Arc<Mutex<Option<String>>>,
+        timeout_secs: u64,
+        max_output_bytes: usize,
+    ) -> Result<ExecResult, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("failed to start SSH runtime: {error}"))?;
+        runtime.block_on(run_session(
+            spec,
+            command,
+            known_hosts,
+            key,
+            refusal,
+            timeout_secs,
+            max_output_bytes,
+        ))
+    }
+
+    async fn run_session(
+        spec: HostSpec,
+        command: String,
+        known_hosts: KnownHosts,
+        key: Arc<PrivateKey>,
+        refusal: Arc<Mutex<Option<String>>>,
+        timeout_secs: u64,
+        max_output_bytes: usize,
+    ) -> Result<ExecResult, String> {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let remaining = |deadline: Instant| {
+            deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or(Duration::ZERO)
+        };
+        let capture = Arc::new(Mutex::new(Capture::new(max_output_bytes)));
+
+        let handler = StrictHostKeyHandler {
+            spec: spec.clone(),
+            known_hosts,
+            refusal: refusal.clone(),
+        };
+        let connect_spec = spec.clone();
+        let connect_fut = async move {
+            let addrs: Vec<_> =
+                tokio::net::lookup_host((connect_spec.host.as_str(), connect_spec.port))
+                    .await
+                    .map_err(|error| {
+                        format!("DNS resolution failed for `{}`: {error}", connect_spec.host)
+                    })?
+                    .collect();
+            if addrs.is_empty() {
+                return Err(format!(
+                    "DNS resolution returned no addresses for `{}`",
+                    connect_spec.host
+                ));
+            }
+            let mut stream = None;
+            let mut last_error = None;
+            for addr in addrs {
+                match TcpStream::connect(addr).await {
+                    Ok(connected) => {
+                        stream = Some(connected);
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            let stream = stream.ok_or_else(|| match last_error {
+                Some(error) => format!("TCP connect failed: {error}"),
+                None => "TCP connect failed".to_string(),
+            })?;
+            let config = Arc::new(client::Config::default());
+            client::connect_stream(config, stream, handler)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        let mut session = match timeout(remaining(deadline), connect_fut).await {
+            Ok(Ok(session)) => session,
+            Ok(Err(error)) => {
+                if let Some(reason) = refusal.lock().ok().and_then(|mut slot| slot.take()) {
+                    return Err(reason);
+                }
+                return Err(format!("SSH handshake failed: {error}"));
+            }
+            Err(_) => {
+                return Ok(capture
+                    .lock()
+                    .map(|cap| cap.snapshot(true))
+                    .unwrap_or(ExecResult {
+                        exit_code: None,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        timed_out: true,
+                        truncated: false,
+                    }));
+            }
+        };
+
+        let auth_fut = async {
+            let rsa_hash = session
+                .best_supported_rsa_hash()
+                .await
+                .map_err(|error| error.to_string())?
+                .flatten();
+            let result = session
+                .authenticate_publickey(
+                    spec.user.clone(),
+                    PrivateKeyWithHashAlg::new(key, rsa_hash),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            if !result.success() {
+                return Err("public key authentication failed".to_string());
+            }
+            Ok::<(), String>(())
+        };
+        match timeout(remaining(deadline), auth_fut).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    session.disconnect(Disconnect::ByApplication, "", "auth failed"),
+                )
+                .await;
+                return Err(format!("SSH authentication failed: {error}"));
+            }
+            Err(_) => {
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    session.disconnect(Disconnect::ByApplication, "", "timeout"),
+                )
+                .await;
+                return Ok(capture
+                    .lock()
+                    .map(|cap| cap.snapshot(true))
+                    .unwrap_or(ExecResult {
+                        exit_code: None,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        timed_out: true,
+                        truncated: false,
+                    }));
+            }
+        }
+
+        let exec_fut = async {
+            let mut channel = session
+                .channel_open_session()
+                .await
+                .map_err(|error| error.to_string())?;
+            channel
+                .exec(false, command.into_bytes())
+                .await
+                .map_err(|error| error.to_string())?;
+            loop {
+                match channel.wait().await {
+                    Some(ChannelMsg::Data { data }) => {
+                        if let Ok(mut cap) = capture.lock() {
+                            cap.push(&data, false);
+                        }
+                    }
+                    Some(ChannelMsg::ExtendedData { data, ext }) => {
+                        if let Ok(mut cap) = capture.lock() {
+                            cap.push(&data, ext == 1);
+                        }
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        if let Ok(mut cap) = capture.lock() {
+                            cap.exit_code = Some(exit_status);
+                        }
+                    }
+                    Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                    _ => {}
+                }
+            }
+            let _ = channel.close().await;
+            Ok::<(), String>(())
+        };
+        let timed_out = match timeout(remaining(deadline), exec_fut).await {
+            Ok(Ok(())) => {
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    session.disconnect(Disconnect::ByApplication, "", "done"),
+                )
+                .await;
+                false
+            }
+            Ok(Err(error)) => {
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    session.disconnect(Disconnect::ByApplication, "", "exec failed"),
+                )
+                .await;
+                return Err(format!("SSH exec failed: {error}"));
+            }
+            Err(_) => {
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    session.disconnect(Disconnect::ByApplication, "", "timeout"),
+                )
+                .await;
+                true
+            }
+        };
+
+        let cap = capture
+            .lock()
+            .map_err(|_| "ssh capture lock poisoned".to_string())?;
+        Ok(cap.snapshot(timed_out))
+    }
 }
 
 #[cfg(test)]
@@ -790,6 +1253,8 @@ mod tests {
 
     const ED25519_KEY: &str =
         "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    const OTHER_ED25519_KEY: &str =
+        "AAAAC3NzaC1lZDI1NTE5AAAAIDIfeY+ggRmcR7EwomNgX74Ez3/SOJmPt4oSLEwf1fBn";
     const RSA_KEY: &str = "c3NoLXJzYQAAAAdzc2gtcnNhAAAAAwEAAQ==";
 
     fn spec(host: &str) -> HostSpec {
@@ -998,6 +1463,7 @@ mod tests {
     #[test]
     fn config_defaults() {
         let config = SshConfig::default();
+        assert!(!config.enabled);
         assert_eq!(config.timeout_secs, 15);
         assert_eq!(config.max_output_bytes, 16 * 1024);
         assert!(config.key_file.is_none());
@@ -1028,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_tool_exposes_spec_and_denies_when_backend_missing() {
+    fn ssh_tool_exposes_spec_and_denies_when_disabled() {
         let mut tool = SshTool::new(SshConfig::default());
         let specs = tool.specs();
         assert_eq!(specs.len(), 1);
@@ -1041,7 +1507,7 @@ mod tests {
         let outcome = tool.execute("ssh_exec", &valid);
         assert_eq!(
             outcome,
-            ToolOutcome::Denied("ssh feature not built (no pure-Rust SSH backend)".to_string())
+            ToolOutcome::Denied("ssh tool is disabled".to_string())
         );
 
         let bad_host = json!({"host": "not-a-host", "command": "id"}).to_string();
@@ -1067,5 +1533,100 @@ mod tests {
             tool.execute("other_tool", "{}"),
             ToolOutcome::Denied(_)
         ));
+    }
+
+    fn enabled_config(dir: &Path, known_hosts: &str) -> SshConfig {
+        let known_hosts_path = dir.join("known_hosts");
+        fs::write(&known_hosts_path, known_hosts).unwrap();
+        SshConfig {
+            enabled: true,
+            known_hosts_file: known_hosts_path,
+            key_file: None,
+            timeout_secs: 1,
+            max_output_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn ssh_refuses_unknown_host_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = enabled_config(
+            dir.path(),
+            &format!("example.com ssh-ed25519 {ED25519_KEY}\n"),
+        );
+        let mut tool = SshTool::new(config);
+        let args = json!({"host": "alice@other.example", "command": "id"}).to_string();
+        let outcome = tool.execute("ssh_exec", &args);
+        match outcome {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("not present in known_hosts"), "{reason}")
+            }
+            other => panic!("expected unknown-host denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ssh_refuses_host_key_mismatch_and_revoked_entries() {
+        let text = format!(
+            "example.com ssh-ed25519 {ED25519_KEY}\n\
+             revoked.example ssh-ed25519 {ED25519_KEY}\n\
+             @revoked revoked.example ssh-ed25519 {ED25519_KEY}\n"
+        );
+        let parsed = KnownHosts::parse(&text);
+        let by_name = spec("alice@example.com");
+        let good_key =
+            russh::keys::ssh_key::PublicKey::from_openssh(&format!("ssh-ed25519 {ED25519_KEY}"))
+                .unwrap();
+        let other_key = russh::keys::ssh_key::PublicKey::from_openssh(&format!(
+            "ssh-ed25519 {OTHER_ED25519_KEY}"
+        ))
+        .unwrap();
+
+        assert!(matches!(
+            super::backend::verify_host_public_key(&parsed, &by_name, &good_key),
+            Ok(())
+        ));
+        assert!(matches!(
+            super::backend::verify_host_public_key(&parsed, &by_name, &other_key),
+            Err(HostKeyError::KeyMismatch { .. })
+        ));
+        let revoked = spec("alice@revoked.example");
+        assert!(matches!(
+            super::backend::verify_host_public_key(&parsed, &revoked, &good_key),
+            Err(HostKeyError::RevokedKey { .. })
+        ));
+    }
+
+    #[test]
+    fn ssh_refuses_bad_key_permissions_and_missing_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("id_ed25519");
+        fs::write(&key_path, "dummy").unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut config = enabled_config(
+            dir.path(),
+            &format!("example.com ssh-ed25519 {ED25519_KEY}\n"),
+        );
+        config.key_file = Some(key_path.clone());
+        let mut tool = SshTool::new(config);
+        let args = json!({"host": "alice@example.com", "command": "id"}).to_string();
+        match tool.execute("ssh_exec", &args) {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("mode 0644"), "{reason}")
+            }
+            other => panic!("expected key-permission denial, got {other:?}"),
+        }
+
+        let config = enabled_config(
+            dir.path(),
+            &format!("example.com ssh-ed25519 {ED25519_KEY}\n"),
+        );
+        let mut tool = SshTool::new(config);
+        match tool.execute("ssh_exec", &args) {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("no key_file configured"), "{reason}")
+            }
+            other => panic!("expected missing-key denial, got {other:?}"),
+        }
     }
 }

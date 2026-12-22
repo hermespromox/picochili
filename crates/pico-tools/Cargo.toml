@@ -12,7 +12,12 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 pico-agent = { path = "../pico-agent" }
 pico-wire = { path = "../pico-wire" }
-tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util", "sync"] }
+russh = { version = "0.66", optional = true, default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "kex-ecdh", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1"] }
+
+[features]
+default = ["ssh"]
+ssh = ["dep:russh"]
 
 [dev-dependencies]
 tempfile = "3.15"
