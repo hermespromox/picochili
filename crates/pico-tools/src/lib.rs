@@ -20,6 +20,7 @@
 pub mod approval;
 pub mod documents;
 pub mod memory;
+pub mod office;
 pub mod pending;
 pub mod policy;
 pub mod probe;
