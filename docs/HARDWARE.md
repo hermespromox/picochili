@@ -50,10 +50,19 @@ Docker-built artifact. Binary history: 3,955,328 B (v11), 4,212,680 B (v12),
 5,442,008 B (v14, `ssh_exec` linked in), 5,530,296 B (v15), 5,649,544 B (v16).
 Idle cgroup peak stays around 4.9–5.6 MB across all versions.
 
-**Cross-compiled artifact**: `riscv64gc-unknown-linux-gnu` release binary built
-with `cross` = 4,366,760 bytes (ELF 64-bit RISC-V; not yet run on hardware).
-An `armv7-unknown-linux-gnueabihf` attempt failed in the cross image build-script
-stage and is not yet reproduced; see the build notes.
+**Cross-compiled artifacts** (built with `cross` 0.2.5 from the v16 tree; not yet
+run on hardware — no emulator or board validation in this repo):
+
+| Target | Size | Notes |
+|---|---|---|
+| `riscv64gc-unknown-linux-gnu` | 4,366,760 bytes | glibc dynamic, ELF 64-bit RISC-V |
+| `armv7-unknown-linux-musleabihf` | 4,557,092 bytes | statically linked, stripped |
+| `aarch64-unknown-linux-musl` | 4,605,600 bytes | statically linked, stripped |
+
+Known cross-build failures at the time of writing: `armv7-unknown-linux-gnueabihf`
+(the 0.2.5 cross image fails running build scripts: `GLIBC_2.25 not found`) and
+`riscv64gc-unknown-linux-musl` (toolchain/linker error in `zeroize`/`cfg-if`).
+Workarounds: use the musl targets above, or a newer `cross` image.
 
 **What these numbers exclude:** OS and kernel memory, filesystem/page cache
 outside the measured cgroup, init and other userspace processes, and the remote
