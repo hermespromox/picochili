@@ -21,6 +21,20 @@ fn usage_error(message: impl Into<String>) -> CliError {
     CliError::usage("usage", message)
 }
 
+fn wire_voice_config(voice: &crate::config::VoiceConfig) -> WireVoiceConfig {
+    WireVoiceConfig {
+        base_url: voice.base_url.trim().to_string(),
+        stt_model: voice.stt_model.trim().to_string(),
+        tts_model: voice.tts_model.trim().to_string(),
+        voice: voice.voice.trim().to_string(),
+        timeout_secs: voice.timeout_secs,
+        ca_file: voice
+            .ca_file
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    }
+}
+
 fn build_client(config: &Config) -> Result<VoiceClient, CliError> {
     let voice = &config.voice;
     let key_file = voice
@@ -30,14 +44,7 @@ fn build_client(config: &Config) -> Result<VoiceClient, CliError> {
     let key = read_secret_file(key_file)
         .map_err(|e| usage_error(format!("voice.key_file: {e}")))?
         .ok_or_else(|| usage_error("voice.key_file is missing or empty"))?;
-    let wire = WireVoiceConfig {
-        base_url: voice.base_url.trim().to_string(),
-        stt_model: voice.stt_model.trim().to_string(),
-        tts_model: voice.tts_model.trim().to_string(),
-        voice: voice.voice.trim().to_string(),
-        timeout_secs: voice.timeout_secs,
-    };
-    Ok(VoiceClient::new(wire, key))
+    Ok(VoiceClient::new(wire_voice_config(voice), key))
 }
 
 fn blocking_runtime() -> Result<tokio::runtime::Runtime, CliError> {
@@ -233,6 +240,53 @@ mod tests {
         );
         assert_eq!(filename_for_path(Path::new("/tmp/x.wav")), "x.wav");
         assert!(write_audio_file(Path::new(""), b"x", false).is_err());
+    }
+
+    #[test]
+    fn voice_ca_file_is_passed_through_to_wire_config() {
+        let tmp = TempDir::new().unwrap();
+        let config_text = format!(
+            r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "m"
+key_file = "/nonexistent/key"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/token"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+[voice]
+base_url = "https://voice.internalhost.net/v1"
+stt_model = "whisper-1"
+tts_model = "tts-1"
+voice = "alloy"
+ca_file = "/etc/picohermes/voice-ca.pem"
+"#,
+            tmp.path().join("data").display(),
+            tmp.path().join("work").display()
+        );
+        let config = Config::parse_str(&config_text).unwrap();
+        let wire = wire_voice_config(&config.voice);
+        assert_eq!(
+            wire.ca_file.as_deref(),
+            Some("/etc/picohermes/voice-ca.pem")
+        );
+        assert_eq!(wire.base_url, "https://voice.internalhost.net/v1");
+
+        let mut without_ca = config.clone();
+        without_ca.voice.ca_file = None;
+        assert!(wire_voice_config(&without_ca.voice).ca_file.is_none());
     }
 
     #[test]

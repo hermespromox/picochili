@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_tools::approval::Approval;
 use pico_tools::schema::{validate_raw_arguments, ToolName, ValidatedArgs};
+use pico_tools::ssh::SshTool;
 use pico_tools::terminal::TerminalTool;
 use pico_tools::workspace::Workspace;
 
@@ -44,6 +45,7 @@ struct PendingWrite {
 enum PendingAction {
     Workspace { name: String, arguments: String },
     Terminal { arguments: String },
+    Ssh { arguments: String },
 }
 
 struct ApprovalState {
@@ -106,6 +108,30 @@ impl ApprovalBroker {
             &digest,
             &description,
             PendingAction::Terminal {
+                arguments: arguments_json.to_string(),
+            },
+        )
+    }
+
+    /// Register a pending approval for an approval-gated SSH call. The owner
+    /// notice shows the full host and command (bounded), and the digest binds
+    /// the canonical argument JSON.
+    fn request_ssh(
+        &self,
+        arguments_json: &str,
+        host: &str,
+        command: &str,
+    ) -> Result<String, String> {
+        let digest = pico_tools::schema::sha256_hex(arguments_json.as_bytes());
+        let description = bound_text(
+            &format!("ssh host={host} command={command}"),
+            MAX_DESCRIPTION_BYTES,
+        );
+        self.enqueue(
+            "ssh_exec",
+            &digest,
+            &description,
+            PendingAction::Ssh {
                 arguments: arguments_json.to_string(),
             },
         )
@@ -188,6 +214,15 @@ impl ApprovalBroker {
                 );
                 let outcome = terminal.execute("terminal", &arguments);
                 ("terminal".to_string(), outcome)
+            }
+            PendingAction::Ssh { arguments } => {
+                if approval.operation != "ssh_exec" {
+                    return Err("approval is for a different operation".to_string());
+                }
+                let tool_config = crate::agent_tools::ssh_tool_config(&self.config.tools.ssh);
+                let mut ssh = SshTool::new(tool_config);
+                let outcome = ssh.execute("ssh_exec", &arguments);
+                ("ssh_exec".to_string(), outcome)
             }
         };
         let rendered = match outcome {
@@ -375,6 +410,104 @@ impl ToolExecutor for GatedTerminal {
                 match broker.request_terminal(&canonical, &command) {
                     Ok(nonce) => ToolOutcome::Denied(format!(
                         "owner approval required for terminal: nonce={nonce}; the owner has been notified and the command will not execute until /approve {nonce} is received"
+                    )),
+                    Err(err) => ToolOutcome::Denied(format!("approval request failed: {err}")),
+                }
+            }
+        }
+    }
+}
+
+/// Validate SSH arguments before queuing an approval and produce the
+/// canonical JSON bound by the approval digest.
+fn validate_ssh_arguments(arguments_json: &str) -> Result<(String, String, String), String> {
+    if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
+        return Err(format!(
+            "serialized arguments are {} bytes, limit is {}",
+            arguments_json.len(),
+            pico_tools::schema::MAX_ARGS_BYTES
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid ssh_exec arguments: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "ssh_exec arguments must be a JSON object".to_string())?;
+    for key in object.keys() {
+        if key != "host" && key != "command" {
+            return Err(format!("unknown field `{key}` for tool `ssh_exec`"));
+        }
+    }
+    let host = object
+        .get("host")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "invalid ssh_exec arguments: missing `host`".to_string())?;
+    let command = object
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "invalid ssh_exec arguments: missing `command`".to_string())?;
+    if let Err(err) = pico_tools::ssh::parse_host_spec(host) {
+        return Err(format!("invalid ssh_exec host: {err}"));
+    }
+    if command.trim().is_empty() {
+        return Err("ssh_exec command is empty".to_string());
+    }
+    if command.len() > pico_tools::ssh::MAX_COMMAND_BYTES {
+        return Err(format!(
+            "ssh_exec command exceeds {} bytes",
+            pico_tools::ssh::MAX_COMMAND_BYTES
+        ));
+    }
+    let mut canonical = serde_json::Map::new();
+    canonical.insert(
+        "host".to_string(),
+        serde_json::Value::String(host.to_string()),
+    );
+    canonical.insert(
+        "command".to_string(),
+        serde_json::Value::String(command.to_string()),
+    );
+    let canonical_json = serde_json::Value::Object(canonical).to_string();
+    Ok((canonical_json, host.to_string(), command.to_string()))
+}
+
+/// Wrapper that puts the native SSH tool behind the same owner approval gate
+/// as the terminal tool: pending under `Broker`, denied without an explicit
+/// approval, and executed only when `AutoApprove` is selected.
+pub struct GatedSsh {
+    inner: SshTool,
+    gate: WriteGate,
+}
+
+impl GatedSsh {
+    pub fn new(inner: SshTool, gate: WriteGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl ToolExecutor for GatedSsh {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if name != "ssh_exec" {
+            return self.inner.execute(name, arguments_json);
+        }
+        match &self.gate {
+            WriteGate::Denied => ToolOutcome::Denied(
+                "ssh_exec is a privileged tool and requires owner approval; rerun `picohermes run` with --approve-writes to allow approved commands"
+                    .to_string(),
+            ),
+            WriteGate::AutoApprove => self.inner.execute(name, arguments_json),
+            WriteGate::Broker(broker) => {
+                let (canonical, host, command) = match validate_ssh_arguments(arguments_json) {
+                    Ok(parsed) => parsed,
+                    Err(err) => return ToolOutcome::Err(err),
+                };
+                match broker.request_ssh(&canonical, &host, &command) {
+                    Ok(nonce) => ToolOutcome::Denied(format!(
+                        "owner approval required for ssh_exec: nonce={nonce}; the owner has been notified and the command will not execute until /approve {nonce} is received"
                     )),
                     Err(err) => ToolOutcome::Denied(format!("approval request failed: {err}")),
                 }
@@ -687,5 +820,90 @@ storage_mib = 4
         );
         assert!(matches!(outcome, ToolOutcome::Ok(_)), "{outcome:?}");
         assert!(tmp.path().join("work/gate-auto.txt").exists());
+    }
+
+    fn ssh_setup() -> (TempDir, Config, RuntimePaths) {
+        let (tmp, mut config, paths) = test_setup();
+        config.tools.ssh.enabled = true;
+        config.tools.ssh.known_hosts_file = Some(tmp.path().join("known_hosts"));
+        config.tools.ssh.key_file = Some(tmp.path().join("id_ed25519"));
+        std::fs::write(
+            tmp.path().join("known_hosts"),
+            "other.example ssh-ed25519 AAAA\n",
+        )
+        .unwrap();
+        (tmp, config, paths)
+    }
+
+    fn ssh_tool(config: &Config) -> SshTool {
+        SshTool::new(crate::agent_tools::ssh_tool_config(&config.tools.ssh))
+    }
+
+    #[test]
+    fn gated_ssh_broker_deny_refuses_without_connecting() {
+        let (_tmp, config, paths) = ssh_setup();
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut gated = GatedSsh::new(ssh_tool(&config), WriteGate::Broker(broker.clone()));
+        let args =
+            serde_json::json!({"host": "alice@example.com", "command": "uname -a"}).to_string();
+
+        let nonce = denied_nonce(gated.execute("ssh_exec", &args));
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, 77);
+        assert!(
+            notices[0]
+                .1
+                .contains("ssh host=alice@example.com command=uname -a"),
+            "{}",
+            notices[0].1
+        );
+        assert!(notices[0].1.contains(&nonce), "{}", notices[0].1);
+
+        let reply = broker.deny("42", &nonce, now_unix()).unwrap();
+        assert!(reply.contains(&nonce));
+        assert!(broker.approve("42", &nonce, now_unix()).is_err());
+    }
+
+    #[test]
+    fn gated_ssh_approve_dispatches_to_ssh_tool_without_network() {
+        let (_tmp, config, paths) = ssh_setup();
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut gated = GatedSsh::new(ssh_tool(&config), WriteGate::Broker(broker.clone()));
+        let args =
+            serde_json::json!({"host": "alice@example.com", "command": "uname -a"}).to_string();
+        let nonce = denied_nonce(gated.execute("ssh_exec", &args));
+        let _ = broker.drain_notices();
+
+        // Approving runs the tool, which refuses the unknown host before any
+        // TCP connection.
+        let confirmation = broker.approve("42", &nonce, now_unix()).unwrap();
+        assert!(confirmation.contains("ssh_exec"), "{confirmation}");
+        assert!(confirmation.contains("denied:"), "{confirmation}");
+        assert!(
+            confirmation.contains("not present in known_hosts"),
+            "{confirmation}"
+        );
+    }
+
+    #[test]
+    fn gated_ssh_denied_and_auto_approve_gates() {
+        let (_tmp, config, _paths) = ssh_setup();
+        let args =
+            serde_json::json!({"host": "alice@example.com", "command": "uname -a"}).to_string();
+
+        let mut denied = GatedSsh::new(ssh_tool(&config), WriteGate::Denied);
+        match denied.execute("ssh_exec", &args) {
+            ToolOutcome::Denied(reason) => assert!(reason.contains("owner approval"), "{reason}"),
+            other => panic!("expected Denied, got {other:?}"),
+        }
+
+        let mut auto = GatedSsh::new(ssh_tool(&config), WriteGate::AutoApprove);
+        match auto.execute("ssh_exec", &args) {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("not present in known_hosts"), "{reason}")
+            }
+            other => panic!("expected unknown-host denial, got {other:?}"),
+        }
     }
 }
