@@ -343,3 +343,14 @@ idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864
   Raw output and reproduce script: `docs/reports/vm-64mb-demo.md`,
   `scripts/vm-64mb-demo.sh`. Physical SBC validation (Milk-V Duo, Luckfox
   Pico) remains pending — no board available.
+
+### Comparator benchmark (2026-12-22)
+
+Same host, same harness (`scripts/compare-bench.sh`, raw outputs under
+`docs/reports/bench-comparators-2026-12-22/`), pinned release artifacts:
+PicoChili v0.2.0 vs PicoClaw v0.3.1, ZeroClaw v0.9.1, Hermes Agent v1.0.8 and
+OpenClaw 2026.12.18. PicoChili 6.0 MB footprint / 1.95 ms CLI startup /
+4,524 kB idle RSS vs PicoClaw 36.8 MB / 20.3 ms / 29.7 MB, ZeroClaw 82.4 MB /
+28.9 ms / 39.6 MB, Hermes 495.9 MB + 108 MB Python / 356 ms / 281 MB, OpenClaw
+630.0 MB + 202 MB Node / 137 ms / 1,770 MB. Caveats (runtime floors, install
+methods, readiness times, not-measured turns) are in `docs/BENCHMARK-COMPARATORS.md`.

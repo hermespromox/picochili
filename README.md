@@ -225,8 +225,10 @@ See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md)
 ## Known gaps (honest list)
 
 - Live end-to-end runs exist on a 95 MiB reference test VM (mocked provider/Telegram,
-  20/20 checks) and on the x86_64 build host; no physical 64 MB board validation, no
-  7-day soak, no annotated release yet.
+  20/20 checks), in a real 64 MiB RAM QEMU VM (agent turn over TLS, 4.6 MB idle RSS)
+  and on the x86_64 build host; no physical 64 MB board validation, no 7-day soak,
+  no annotated release yet. Comparator numbers vs PicoClaw, ZeroClaw, Hermes and
+  OpenClaw are in [docs/BENCHMARK-COMPARATORS.md](docs/BENCHMARK-COMPARATORS.md).
 - TLS uses `rustls` with the audited, maintained `ring` provider by default (native
   C/assembly); opt-in pure-Rust `rustls-rustcrypto` remains experimental (pre-release,
   unaudited). See the dependency-policy note below.

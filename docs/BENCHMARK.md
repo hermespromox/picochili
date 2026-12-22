@@ -128,3 +128,8 @@ Binary: target/release/picochili
 Daemon shutdown: clean SIGTERM
 Run output: OK.
 ```
+
+
+Comparator results against PicoClaw, OpenClaw, Hermes Agent and ZeroClaw
+are in [BENCHMARK-COMPARATORS.md](BENCHMARK-COMPARATORS.md)
+(harness: `scripts/compare-bench.sh`).
