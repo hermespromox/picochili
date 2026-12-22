@@ -1597,6 +1597,303 @@ mod tests {
         ));
     }
 
+    /// In-process loopback russh SSH server for end-to-end tests.
+    #[cfg(feature = "ssh")]
+    mod loopback {
+        use super::*;
+        use std::net::SocketAddr;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use russh::keys::{Algorithm, PrivateKey};
+        use russh::server::{
+            self, Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey,
+        };
+        use russh::{Channel, ChannelId};
+        use tokio::net::TcpListener;
+
+        pub struct TestServer {
+            pub port: u16,
+            pub host_key: PrivateKey,
+            pub client_key: PrivateKey,
+        }
+
+        #[derive(Clone)]
+        struct TestHandler {
+            authorized: russh::keys::ssh_key::PublicKey,
+        }
+
+        impl server::Server for TestHandler {
+            type Handler = Self;
+
+            fn new_client(&mut self, _: Option<SocketAddr>) -> Self {
+                self.clone()
+            }
+        }
+
+        impl server::Handler for TestHandler {
+            type Error = russh::Error;
+
+            async fn auth_publickey(
+                &mut self,
+                _user: &str,
+                key: VerifiedPublicKey<'_>,
+            ) -> Result<Auth, Self::Error> {
+                let offered = key.public_key.to_bytes().ok();
+                let expected = self.authorized.to_bytes().ok();
+                if offered.is_some() && offered == expected {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(Auth::reject())
+                }
+            }
+
+            async fn channel_open_session(
+                &mut self,
+                _channel: Channel<Msg>,
+                reply: ChannelOpenHandle,
+                _session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                reply.accept().await;
+                Ok(())
+            }
+
+            async fn exec_request(
+                &mut self,
+                channel: ChannelId,
+                data: &[u8],
+                session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                let command = String::from_utf8_lossy(data).into_owned();
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    let status = if command.starts_with("sleep") {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        0
+                    } else if command == "big" {
+                        let _ = handle.data(channel, vec![b'A'; 4096]).await;
+                        0
+                    } else {
+                        let _ = handle
+                            .data(channel, b"hello from loopback\n".to_vec())
+                            .await;
+                        let _ = handle
+                            .extended_data(channel, 1, b"warn from loopback\n".to_vec())
+                            .await;
+                        7
+                    };
+                    let _ = handle.exit_status_request(channel, status).await;
+                    let _ = handle.eof(channel).await;
+                    let _ = handle.close(channel).await;
+                });
+                Ok(())
+            }
+        }
+
+        pub fn start() -> TestServer {
+            let mut rng = rand::rng();
+            let host_key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+            let client_key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+            let authorized = client_key.public_key().clone();
+            let server_key = host_key.clone();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("loopback-ssh".to_string())
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    runtime.block_on(async move {
+                        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                        let port = listener.local_addr().unwrap().port();
+                        tx.send(port).unwrap();
+                        let config = Arc::new(server::Config {
+                            keys: vec![server_key],
+                            auth_rejection_time: Duration::from_millis(20),
+                            ..Default::default()
+                        });
+                        let mut server = TestHandler { authorized };
+                        let _ = server.run_on_socket(config, &listener).await;
+                    });
+                })
+                .unwrap();
+            let port = rx.recv().unwrap();
+            TestServer {
+                port,
+                host_key,
+                client_key,
+            }
+        }
+
+        pub fn known_hosts_line(key: &PrivateKey, port: u16) -> String {
+            let public = key.public_key();
+            let blob = public.to_bytes().unwrap();
+            format!(
+                "[127.0.0.1]:{port} {} {}",
+                public.algorithm().as_str(),
+                encode_base64(&blob)
+            )
+        }
+
+        pub fn write_client_key(key: &PrivateKey, dir: &Path) -> PathBuf {
+            let path = dir.join("id_ed25519");
+            let pem = key
+                .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                .unwrap();
+            fs::write(&path, pem.as_bytes()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        }
+
+        pub fn config(dir: &Path, known_hosts: &str, key: &PrivateKey) -> SshConfig {
+            let known_hosts_path = dir.join("known_hosts");
+            fs::write(&known_hosts_path, known_hosts).unwrap();
+            SshConfig {
+                enabled: true,
+                known_hosts_file: known_hosts_path,
+                key_file: Some(write_client_key(key, dir)),
+                timeout_secs: 5,
+                max_output_bytes: 1024,
+            }
+        }
+
+        pub fn parse_ok(outcome: ToolOutcome) -> Value {
+            match outcome {
+                ToolOutcome::Ok(text) => serde_json::from_str(&text).unwrap(),
+                other => panic!("expected Ok, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn loopback_ssh_exec_succeeds_with_exit_code_stdout_stderr() {
+        let server = loopback::start();
+        let dir = tempfile::tempdir().unwrap();
+        let config = loopback::config(
+            dir.path(),
+            &loopback::known_hosts_line(&server.host_key, server.port),
+            &server.client_key,
+        );
+        let mut tool = SshTool::new(config);
+        let args = json!({
+            "host": format!("alice@127.0.0.1:{}", server.port),
+            "command": "run",
+        })
+        .to_string();
+        let output = loopback::parse_ok(tool.execute("ssh_exec", &args));
+        assert_eq!(output["exit_code"], json!(7));
+        assert_eq!(output["stdout"], json!("hello from loopback\n"));
+        assert_eq!(output["stderr"], json!("warn from loopback\n"));
+        assert_eq!(output["timed_out"], json!(false));
+        assert_eq!(output["truncated"], json!(false));
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn loopback_ssh_refuses_host_key_mismatch() {
+        let server = loopback::start();
+        let dir = tempfile::tempdir().unwrap();
+        // Pin a different ed25519 host key for the same host:port.
+        let other_key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let config = loopback::config(
+            dir.path(),
+            &loopback::known_hosts_line(&other_key, server.port),
+            &server.client_key,
+        );
+        let mut tool = SshTool::new(config);
+        let args = json!({
+            "host": format!("alice@127.0.0.1:{}", server.port),
+            "command": "run",
+        })
+        .to_string();
+        let outcome = tool.execute("ssh_exec", &args);
+        let message = match outcome {
+            ToolOutcome::Denied(reason) => reason,
+            // The handshake records the refusal inside the worker and it may
+            // surface as an error; either way no session is established.
+            ToolOutcome::Err(reason) => reason,
+            other => panic!("expected host-key mismatch refusal, got {other:?}"),
+        };
+        assert!(message.contains("does not match known_hosts"), "{message}");
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn loopback_ssh_refuses_unknown_host() {
+        let server = loopback::start();
+        let dir = tempfile::tempdir().unwrap();
+        // known_hosts only pins a different host.
+        let config = loopback::config(
+            dir.path(),
+            &format!("other.example ssh-ed25519 {ED25519_KEY}\n"),
+            &server.client_key,
+        );
+        let mut tool = SshTool::new(config);
+        let args = json!({
+            "host": format!("alice@127.0.0.1:{}", server.port),
+            "command": "run",
+        })
+        .to_string();
+        match tool.execute("ssh_exec", &args) {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("not present in known_hosts"), "{reason}")
+            }
+            other => panic!("expected unknown-host denial, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn loopback_ssh_exec_times_out_on_sleeping_command() {
+        let server = loopback::start();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = loopback::config(
+            dir.path(),
+            &loopback::known_hosts_line(&server.host_key, server.port),
+            &server.client_key,
+        );
+        config.timeout_secs = 1;
+        let mut tool = SshTool::new(config);
+        let args = json!({
+            "host": format!("alice@127.0.0.1:{}", server.port),
+            "command": "sleep 30",
+        })
+        .to_string();
+        let output = loopback::parse_ok(tool.execute("ssh_exec", &args));
+        assert_eq!(output["timed_out"], json!(true));
+        assert_eq!(output["exit_code"], json!(null));
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn loopback_ssh_exec_truncates_output_at_max_output_bytes() {
+        let server = loopback::start();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = loopback::config(
+            dir.path(),
+            &loopback::known_hosts_line(&server.host_key, server.port),
+            &server.client_key,
+        );
+        config.max_output_bytes = 64;
+        let mut tool = SshTool::new(config);
+        let args = json!({
+            "host": format!("alice@127.0.0.1:{}", server.port),
+            "command": "big",
+        })
+        .to_string();
+        let output = loopback::parse_ok(tool.execute("ssh_exec", &args));
+        assert_eq!(output["truncated"], json!(true));
+        assert_eq!(output["exit_code"], json!(0));
+        assert_eq!(output["stdout"].as_str().unwrap().len(), 64);
+        assert_eq!(output["stdout"].as_str().unwrap(), "A".repeat(64));
+    }
+
     #[test]
     fn ssh_refuses_bad_key_permissions_and_missing_key_file() {
         let dir = tempfile::tempdir().unwrap();
