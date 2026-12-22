@@ -6,7 +6,7 @@ designed to run on devices with as little as 100 MB of RAM.**
 General-purpose agent (CLI, TUI, channels, tools, MCP, providers) — not tied to one
 use case. The core stays within 100 MB of physical RAM (reference guest 95 MiB,
 agent cgroup `memory.max = 32 MiB`, swap disabled); heavier capabilities are opt-in
-Cargo features and may run remotely. Proxmox supervision is one optional extension.
+Cargo features and may run remotely. Host monitoring is one optional extension.
 
 - Roadmap & architecture: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Specification: [`docs/spec/PicoHermes-Spec.md`](docs/spec/PicoHermes-Spec.md) (rev 0.1)
@@ -14,15 +14,15 @@ Cargo features and may run remotely. Proxmox supervision is one optional extensi
 - Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
   [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
 - Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md),
-  [`docs/reports/memory-ct124.md`](docs/reports/memory-ct124.md),
-  [`docs/reports/vm144-live.md`](docs/reports/vm144-live.md) (reference VM, 95 MiB guest)
+  [`docs/reports/memory-baseline.md`](docs/reports/memory-baseline.md),
+  [`docs/reports/low-memory-vm-live.md`](docs/reports/low-memory-vm-live.md) (reference test VM, 95 MiB RAM)
 
 ## What works
 
 | Area | Behavior |
 |---|---|
 | One-shot | `picohermes run --prompt "..."` → streaming chat (OpenAI-compatible, Anthropic, Gemini), tool loop, persisted session, bounded exit codes |
-| Daemon | `picohermes daemon --config ...` → Telegram long poll (owner + chat filter), per-host Proxmox monitor + incidents + alerts, UTC/interval scheduler, durable outbox, `status.json`, graceful SIGTERM |
+| Daemon | `picohermes daemon --config ...` → Telegram long poll (owner + chat filter), per-host optional host monitoring extension (HTTP API probe, disabled by default) + incidents + alerts, UTC/interval scheduler, durable outbox, `status.json`, graceful SIGTERM |
 | Sessions | segmented versioned JSONL store, checksums, chunking, recovery/quarantine, offset index rebuild, reverse recent turns, paged keyword search, summaries |
 | Context | stable identity, tool schemas, MEMORY.md/USER.md (8 KiB), skill catalog (8 KiB paged), active skill body (32 KiB), summary, recent complete turns, reserved output tokens; visible truncation notices |
 | Memory | Hermes-compatible `MEMORY.md` / `USER.md`, add/replace/remove with revision checks, atomic writes |
@@ -32,7 +32,7 @@ Cargo features and may run remotely. Proxmox supervision is one optional extensi
 | Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
 | Channels (v5) | Webhook-driven: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework) — bounded loopback HTTP webhook server with shared secret; polling/TCP: ntfy, IRC, Email (IMAP 993 + SMTP 465/587) |
 | Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; native-auth names detected (bedrock, vertex, azure-foundry, openai-codex) |
-| Proxmox | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
+| Host monitoring (optional) | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
 | Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
 | Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
 
@@ -116,9 +116,9 @@ Host harness (`xtask`, not shipped): `xtask inventory`, `xtask cgroup`,
 |---|---|
 | `pico-core` | typed events, budgets, cancellation, clock, pure state transitions |
 | `pico-store` | versioned segmented JSONL, indexes, recovery, quotas, memory, skills, import, summaries |
-| `pico-wire` | bounded TLS/HTTP/1.1, SSE codecs, OpenAI-compatible client, Telegram Bot API, Proxmox client |
+| `pico-wire` | bounded TLS/HTTP/1.1, SSE codecs, OpenAI-compatible client, Telegram Bot API, optional host-monitoring API client |
 | `pico-agent` | context planning, turn runner, tool-call assembly, retry/cancel/repeat limits, memory proposals |
-| `pico-tools` | tool schemas, policy intersection, approvals, workspace file access, Proxmox probe classification |
+| `pico-tools` | tool schemas, policy intersection, approvals, workspace file access, optional host-probe classification |
 | `pico-gateway` | Telegram service, durable outbox, scheduler, incident state machine, monitor service |
 | `picohermes` | CLI, config, run pipeline, daemon, diagnostics |
 | `xtask` | host-only harness: cgroup measurement, negative control, fixture replay, memory report |
@@ -132,7 +132,7 @@ event 64 KiB, turn timeout 180 s (5 s connect, 30 s stream idle), storage 64 MiB
 ## Known gaps (honest list)
 
 - No 95 MiB VM / physical-board qualification, no 7-day soak; memory numbers in
-  `docs/reports/memory-ct124.md` are measured in reference-host only.
+  `docs/reports/memory-baseline.md` were measured on the x86_64 build host container only.
 - TLS provider decision open: default build uses `ring` (native C/asm); opt-in
   pure-Rust `rustls-rustcrypto` is pre-release and unaudited.
 - Context replay sends user/assistant text (tool results are persisted but not replayed).

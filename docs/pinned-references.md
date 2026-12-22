@@ -52,7 +52,7 @@ No Spec §7 path is missing as of the pinned SHAs.
 | Tool schemas | `tools/schemas.py` (tool-definition assembly from the registry, with cache and deferral), `tools/schema_sanitizer.py`, `tools/registry.py`; individual tool modules such as `tools/memory_tool.py` expose their own schemas/handlers. |
 | Provider adapters | OpenAI-compatible transport and chat helpers: `agent/transports/chat_completions.py`, `agent/chat_completion_helpers.py`, `agent/chat_completion_helpers_tool_calls.py`, `agent/chat_completion_local.py`. Non-OpenAI adapters: `agent/anthropic_adapter.py`, `agent/bedrock_adapter.py`, `agent/vertex_adapter.py`, `agent/codex_responses_adapter.py`. Registry/model metadata: `agent/provider_registry.py`, `agent/provider_base.py`, `providers/base.py`, `providers/model.py`. Adding a provider is documented in `apps/docs/content/en/developer-guide/adding-providers.md`. Example config: `cli-config.yaml.example` (`provider: "auto"`, `base_url: "https://openrouter.ai/api/v1"` default example). |
 | Telegram | Platform adapter under `plugins/platforms/telegram/` (`adapter.py`, `plugin.yaml`, `standalone.py`, chunking/addressing helpers); docs `apps/docs/content/en/user-guide/messaging/telegram.md`. The adapter is a plugin in upstream, not the same shape as PicoHermes' built-in single-owner gateway. |
-| Proxmox | No core Proxmox implementation path. `plugin-catalog/proxmox.yaml` is only a community plugin catalog entry pointing at a separate repository (`cgray2222/hermes-proxmox`, SHA `a760374f32b957449cf2abd7f484b90777ee4ff8`), with six `pve_*` tools including write actions (`pve_snapshot`, `pve_guest_exec`). It was not fetched or reviewed for PicoHermes; it is not a v1 behavioral dependency. |
+| Host monitoring | No core host-monitoring implementation path. A community plugin catalog entry points at a separate repository with six host-management tools including write actions. It was not fetched or reviewed for PicoHermes; it is not a v1 behavioral dependency. |
 
 ### Lumio-Research/hermes-agent-rs (`9a145877cacfde43efa07115536b71c51344de75`)
 
@@ -65,10 +65,10 @@ No Spec §7 path is missing as of the pinned SHAs.
 | Session storage | `crates/hermes-agent/src/session_persistence.rs`: `~/.hermes/sessions.db` via `rusqlite` with bundled SQLite/FTS5, plus `~/.hermes/sessions/` markdown logs and `~/.hermes/trajectories/`. `Cargo.lock` pins `rusqlite 0.32.1` and `libsqlite3-sys 0.30.1` (bundled C SQLite engine). |
 | Provider adapters | `crates/hermes-agent/src/provider.rs` (OpenAI-compatible chat completions; Anthropic and OpenRouter variants), `providers_extra.rs` (OpenAI-compatible DashScope/Qwen, Moonshot/Kimi, MiniMax), `crates/hermes-cli/src/providers.rs` (`known_providers()`). HTTP client in the workspace uses `reqwest 0.12.28` with `rustls-tls`; `Cargo.lock` pins `rustls 0.23.37` and `ring 0.17.14` (native crypto backend). |
 | Telegram | `crates/hermes-gateway/src/platforms/telegram.rs` (alongside 17 platform adapters in that directory). |
-| Proxmox | No Proxmox path found in the pinned tree. |
+| Host monitoring | No host-monitoring path found in the pinned tree. |
 
 ## Verified vs assumed / limits of this pin
 
 - **Verified:** the two HEAD SHAs (two independent methods), default branches, LICENSE file contents and GitHub license metadata, existence of every Spec §7 path, and the file/path facts in the tables above by reading files at the pinned SHAs.
-- **Not verified:** runtime behavior, upstream wire protocol details, fixture compatibility (no fixtures exist yet), Proxmox plugin behavior, and whether upstream commands/config are stable across releases. PicoHermes makes no upstream CLI or plugin compatibility promise.
+- **Not verified:** runtime behavior, upstream wire protocol details, fixture compatibility (no fixtures exist yet), optional host-monitoring plugin behavior, and whether upstream commands/config are stable across releases. PicoHermes makes no upstream CLI or plugin compatibility promise.
 - **Never write to a live Hermes home.** The paths above are reference facts only; PicoHermes reads copies for `import-hermes` and stores its own state under its configured `data_dir`.

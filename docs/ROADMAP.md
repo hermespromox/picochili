@@ -3,10 +3,10 @@
 > A full-featured, ultra-lightweight AI agent framework written entirely in Rust,
 > designed to run on devices with as little as 100 MB of RAM.
 
-PicoHermes is no longer positioned as a Telegram + Proxmox companion. It is a
+PicoHermes is no longer positioned as a Telegram + host monitoring companion. It is a
 general-purpose open-source AI agent framework: the **core stays ≤ 100 MB RAM**
 (non-negotiable), everything heavy is an opt-in Cargo feature and may run remotely.
-Hermes Agent is the behavioural reference; Proxmox is one optional extension.
+Hermes Agent is the behavioural reference; Host monitoring is one optional extension.
 
 ## Crate map
 

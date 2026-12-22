@@ -112,7 +112,7 @@ incident. It also asserts `duplicate_alerts == 0`.
 From the repository root:
 
 ```sh
-export CARGO_TARGET_DIR=target
+export CARGO_TARGET_DIR=<shared-target-dir>
 cargo build --locked -p xtask
 "$CARGO_TARGET_DIR/debug/xtask" replay fixtures/golden/p0.2-01-text-turn.json
 ```

@@ -1,8 +1,10 @@
 # PicoHermes | Engineering specification
 
+> Reference spec, kept for history.
+
 **Revision 0.1 · 20 December 2026 · Proposed v1 release contract**
 
-Build a single-user Rust agent that runs continuously on a Linux device with **100,000,000 bytes of physical RAM**. The first deployment monitors a separate Proxmox host, answers questions over Telegram, remembers decisions and reuses procedures. It must keep monitoring when the model, WAN or Proxmox host becomes unavailable.
+Build a single-user Rust agent that runs continuously on a Linux device with **100,000,000 bytes of physical RAM**. The first deployment monitors a separate host over an optional host-monitoring extension (HTTP API probe, disabled by default), answers questions over Telegram, remembers decisions and reuses procedures. It must keep monitoring when the model, WAN or monitored host becomes unavailable.
 
 The principal engineering risk is memory at peak load. Prove a complete HTTPS round trip under a hard limit before investing in broad compatibility. All numbers below are design requirements or experiments. No PicoHermes benchmark has been run.
 
@@ -21,7 +23,7 @@ When the owner asks “What happened?”, the agent retrieves the relevant obser
 | Interaction | CLI, one private Telegram owner, cancel/status, resumable sessions | Discord, multi-tenant routing, dashboard |
 | Agent | Text streaming, tool calls, retry limits, remote OpenAI-compatible endpoint, second tested endpoint | Native protocols for other providers, multimodal |
 | Persistence | Markdown memory, searchable history, summaries, reusable skills, scheduled checks | Vector search, full Hermes database migration |
-| Operations | Read-only Proxmox checks, deterministic alerts, local diagnostics | Controlled SSH actions, remote MCP, delegated agents |
+| Operations | Read-only host-monitoring API checks, deterministic alerts, local diagnostics | Controlled SSH actions, remote MCP, delegated agents |
 | Platform | Linux x86_64 reference VM and one named physical target | Other ARM64 and RISC-V boards validated separately |
 | Excluded locally | Model weights, browser, Python, Node.js, arbitrary shell, embedded compiler | Evaluate remote workers independently |
 
@@ -75,7 +77,7 @@ Start a fresh Cargo workspace. Use upstream Hermes as the behavioral reference a
 | pico-store | Storage | Durable records, indexes, quotas, recovery, migration |
 | pico-wire | Networking | TLS, bounded HTTP, streaming codecs, provider adapters |
 | pico-agent | Runtime | Context planning, model loop, tool/result pairing |
-| pico-tools | Integrations | Schemas, permissions, file access, Proxmox probes |
+| pico-tools | Integrations | Schemas, permissions, file access, host-monitoring probes |
 | pico-gateway | Integrations | Telegram, scheduler, incident and delivery queues |
 | picohermes | Platform | CLI, configuration, lifecycle, diagnostics |
 | xtask and fixtures | QA | Host-only replay, fault injection, VM and memory reports |
@@ -166,11 +168,11 @@ Each phase ends with a tagged commit, a runnable demo, an automated regression s
 
 **Exit:** Replay duplicate updates, restart between receipt and offset advance, 429 backoff, 100 jobs, clock jumps and a 24-hour simulated outage. Zero unauthorized turns. No duplicate tool execution from a repeated update. A suspended model must not block a probe.
 
-### Phase 6 — Proxmox supervision MVP
+### Phase 6 — Host-monitoring supervision MVP (optional extension)
 
 **Lead:** integrations + operations. **Dependency:** P5. Probe development can start after P1.
 
-- P6.1 Use a dedicated read-only API token and verified TLS with a configured private CA where needed. Pin the supported Proxmox version and record required permissions per endpoint. Begin with node status and VM/container state. Treat GPU and training metrics as optional external telemetry with freshness timestamps.
+- P6.1 Use a dedicated read-only API token and verified TLS with a configured private CA where needed. Pin the supported API version and record required permissions per endpoint. Begin with node status and VM/container state. Treat GPU and training metrics as optional external telemetry with freshness timestamps.
 - P6.2 Check every 30 seconds with a 5-second overall timeout per probe. Track DNS, TCP, TLS, authentication, API health and workload health separately. A failed authentication is a configuration incident. A missing metric is unknown. A failed API alone never proves host power loss.
 - P6.3 Persist healthy, suspect, open and recovering states per host and check. Open on the third consecutive failure, resolve after two consecutive successes, reset recovery on failure. Suppress duplicate notifications for 30 minutes per incident. Preserve changes in severity.
 - P6.4 Send a templated alert with evidence regardless of model availability. Only provide sanitized, bounded observations to the optional diagnosis tool. Keep private logs local by default. Never restart, stop or power-cycle equipment in v1.
@@ -247,10 +249,10 @@ storage_mib = 64
 
 [[hosts]]
 alias = "lab"
-url = "https://pve.example.invalid:8006"
-node = "pve"
-ca_file = "/etc/picohermes/pve-ca.pem"
-token_file = "/etc/picohermes/secrets/pve"
+url = "https://monitor.example.invalid"
+node = "node-a"
+ca_file = "/etc/picohermes/monitoring-ca.pem"
+token_file = "/etc/picohermes/secrets/monitoring-token"
 interval_secs = 30
 failures_to_open = 3
 successes_to_close = 2
@@ -267,7 +269,7 @@ Example values are placeholders. Provision the real owner IDs locally. Reject pl
 | Q03 | Nightly | 10,000 synthetic turns, 1,000 skills, 100 schedules, large history. No lost committed events or monotonic memory growth |
 | Q04 | Nightly | Offer a 100 MiB response, oversized SSE fragment and deeply nested JSON. Abort at configured bounds before buffering the body. Next request succeeds |
 | Q05 | Nightly | Kill at each persistence boundary, truncate tail, corrupt index, exhaust disk. No duplicated effect or silent loss of acknowledged input |
-| Q06 | Release | Real TLS and tool smoke tests, private Telegram test bot, read-only Proxmox probe. Use consenting test accounts and synthetic content |
+| Q06 | Release | Real TLS and tool smoke tests, private Telegram test bot, read-only host-monitoring API probe. Use consenting test accounts and synthetic content |
 | Q07 | Release | Seven days of 30 s probes, hourly synthetic model turns, daily outages. No OOM, unexpected restart or unbounded queue. Final-day median idle anonymous memory within 2 MiB of day one |
 | Q08 | Experimental | Repeat Q02 and Q07 at 64 MiB. Publish failed cases as well as successes |
 
@@ -305,5 +307,4 @@ Pin exact revisions and endpoint versions in Phase 0. These links are starting p
 - [NousResearch architecture](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/architecture.md) and [conversation loop](https://github.com/NousResearch/hermes-agent/blob/main/agent/conversation_loop.py)
 - [Memory tool](https://github.com/NousResearch/hermes-agent/blob/main/tools/memory_tool.py), [skill management](https://github.com/NousResearch/hermes-agent/blob/main/tools/skill_manager_tool.py) and [session search](https://github.com/NousResearch/hermes-agent/blob/main/tools/session_search_tool.py)
 - [Lumio Rust port](https://github.com/Lumio-Research/hermes-agent-rs), [CLI dependencies](https://github.com/Lumio-Research/hermes-agent-rs/blob/main/crates/hermes-cli/Cargo.toml) and [loop implementation](https://github.com/Lumio-Research/hermes-agent-rs/blob/main/crates/hermes-agent/src/agent_loop.rs)
-- [Linux cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory), [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates), [Proxmox API viewer](https://pve.proxmox.com/pve-docs/api-viewer/) and [rustls CryptoProvider](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html)
-
+- [Linux cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory), [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates) and [rustls CryptoProvider](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html)

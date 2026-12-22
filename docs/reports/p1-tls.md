@@ -1,13 +1,12 @@
 # P1.2/P1.3 report — bounded codecs and rustls TLS provider
 
 Date: 2026-12-20
-Worktree: `worktrees/wire`, branch `feat/wire`
+Worktree: local checkout, branch `feat/wire`
 Scope: `crates/pico-wire`, plus this report. ADR `docs/decisions/0001-tls-provider.md`
 is owned by another agent and was not edited.
 
 All numbers below come from commands run in this worktree on this host
-(x86_64 Linux, rustc/cargo 1.100.1, shared target dir
-`target`). Where something was not built, run or
+(x86_64 Linux, rustc/cargo 1.100.1, shared target dir). Where something was not built, run or
 reviewed, it is marked **unverified** rather than inferred.
 
 ## What was implemented
@@ -95,8 +94,7 @@ reviewed, it is marked **unverified** rather than inferred.
 
 ## Test results (real output)
 
-Commands in `worktrees/wire` with
-`CARGO_TARGET_DIR=target`:
+Commands in the `wire` worktree with a shared `CARGO_TARGET_DIR`:
 
 Default provider (`ring`):
 

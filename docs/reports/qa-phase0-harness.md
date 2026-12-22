@@ -7,10 +7,10 @@
   `git log -1 --format=%H`). Host-only `xtask` debug build, workspace
   `--locked`; target inspected is the host/container ELF `x86_64-unknown-linux-gnu`,
   **not** the 95 MiB reference VM or physical board.
-- **Measured environment (reference-host container on 4 vCPU / 32 GiB host):**
-  `Linux 6.17.13-2-pve`, `x86_64`, 4 logical CPUs, `MemTotal` 33,554,432 kB
+- **Measured environment (x86_64 build host container on 4 vCPU / 32 GiB host):**
+  `Linux 6.17.13`, `x86_64`, 4 logical CPUs, `MemTotal` 33,554,432 kB
   (32 GiB), cgroup v2 mounted read-write at `/sys/fs/cgroup` with the `memory`
-  controller available. All numbers below were observed in this reference-host container;
+  controller available. All numbers below were observed in this build-host container;
   none are device benchmarks or 95 MiB VM results.
 - **Reference commits and fixture versions:** upstream reference commits are
   not pinned in this work order. Golden fixture schema version `"1"`; nine
@@ -70,22 +70,22 @@
 ## Reproduction command and artifact location
 
 ```sh
-cd worktrees/qa
-export CARGO_TARGET_DIR=target
+cd <picohermes checkout>
+export CARGO_TARGET_DIR=<shared-target-dir>
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # xtask: 9 tests passed
 cargo build --locked -p picohermes -p xtask
-QA_OUT_DIR=scratch/qa-out scripts/q02-smoke.sh
+QA_OUT_DIR=<qa-out> scripts/q02-smoke.sh
 # negative control directly, full JSON:
 "$CARGO_TARGET_DIR/debug/xtask" negative-control
 ```
 
 Observed artifacts from this run were written under
-`scratch/qa-out/` and `scratch/qa-runs/`
+`<qa-out>/` and `<qa-runs>/`
 (ephemeral, not committed); rerunning the script regenerates them.
 
-## Measured results (reference-host, host container)
+## Measured results (x86_64 build host container)
 
 | Measurement | Observed result |
 |---|---|
@@ -102,7 +102,7 @@ Observed artifacts from this run were written under
 
 ### Real negative-control output excerpt
 
-From the three host runs in reference-host (one representative verdict):
+From the three host runs on the x86_64 build host (one representative verdict):
 
 ```json
 {
@@ -168,7 +168,7 @@ with `xtask negative-control` for the exact full schema.)
 
 - **Decision:** Phase 0 host harness and P0.2 golden fixtures are ready to gate
   CI fixture replay and resource-measurement plumbing. Negative control is
-  proven in reference-host with real cgroup v2 OOM evidence. Numbers are host-container
+  proven on the x86_64 build host with real cgroup v2 OOM evidence. Numbers are host-container
   numbers only and must not be presented as device results.
 - **Owner:** QA (harness/fixtures), with platform for P0.3 VM image and P0.4
   baselines.

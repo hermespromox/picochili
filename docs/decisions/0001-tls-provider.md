@@ -39,7 +39,7 @@ Crates.io search also surfaced wrapper/proxy crates (`typeduck-codex-utils-rustl
 
 1. Depend on `rustls 0.23` with `default-features = false` (no `aws_lc_rs`, no `ring`, no `fips`, no `prefer-post-quantum`), enabling only features actually needed (at least `std`; `tls12` only if an endpoint requires it). Build configs with `ClientConfig::builder_with_provider(...)` or install one explicit process default via `CryptoProvider::install_default()`; consider `custom-provider` so no built-in provider can be selected implicitly.
 2. Use a provider whose implementation and transitive crypto dependencies require no C compiler, assembler, `cc` build script, `asm!`/`global_asm!`, or `ring`/`aws-lc-sys`. On current evidence the only candidates are `rustls-rustcrypto` and `rustls-pure` (each with material caveats above); `rustls-graviola` still contains assembly and is not strict-clean.
-3. Preserve verification: trusted root set (`webpki-roots` bundled Mozilla roots or explicitly configured private CA such as the Proxmox CA), hostname verification through rustls/webpki, correct system-clock handling, and tests for expired roots/wrong clock/invalid certificates. Never use an accept-all verifier, and never disable verification or hostname checks for a gate.
+3. Preserve verification: trusted root set (`webpki-roots` bundled Mozilla roots or explicitly configured private CA such as a private monitoring CA), hostname verification through rustls/webpki, correct system-clock handling, and tests for expired roots/wrong clock/invalid certificates. Never use an accept-all verifier, and never disable verification or hostname checks for a gate.
 4. Produce a per-target dependency and linked-object inventory: `cargo tree`/`cargo metadata`, build in a clean environment without a C compiler/assembler to expose native build scripts, inspect sources/dependencies for inline assembly, and record linked objects/symbols. Check both the x86_64 reference VM and the named board.
 5. Obtain independent security review of the selected provider and its crypto primitives, as Spec §1 requires. Neither pure-Rust candidate documents an external audit; `rustls-rustcrypto` explicitly warns against production use, and `rustls-pure` explicitly says it has not had an outside audit and omits RSA certificate verification.
 
@@ -60,7 +60,7 @@ Selection gate: maintained provider, compatible license and attribution, require
 
 `crates/pico-wire/Cargo.toml` now sets `default = ["rustcrypto"]`; `ring` remains an optional non-default feature selected with `--no-default-features --features ring`. The `tls.rs` public API is unchanged.
 
-Verification on branch `feat/tls-rust` (`CARGO_TARGET_DIR=target`, `--locked`):
+Verification on branch `feat/tls-rust` with a shared `CARGO_TARGET_DIR` (`--locked`):
 
 - `cargo test --workspace`: **573 passed, 0 failed, 1 ignored** across 51 test binaries. `pico-wire` unit tests: **142 passed** including `tls::tests::provider_is_compiled_in`, certificate/hostname rejection cases and `hundred_sequential_local_tls_round_trips`; `picohermes` `tests/e2e.rs`: **11 passed**.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean. `cargo fmt --all --check`: clean.
@@ -83,5 +83,5 @@ Remaining caveats from the evidence table still apply: `rustls-rustcrypto 0.1.0-
 - "Pure Rust" claims for `rustls-rustcrypto`, `rustls-pure`, `ic-rustls` and libcrux come from crate metadata/README and source scans, not an independent audit or binary-level inventory; transitive dependencies still need per-target verification.
 - No real endpoint certificate chains were tested for this ADR; RSA-chain compatibility, private-CA chains, and post-quantum group negotiation are unknown until Phase 1.
 - Crate versions and publication dates are as observed on crates.io on 2026-12-20; a later release could change features or licensing.
-- The Proxmox supported version/permissions are still to be pinned in P6.1; this ADR only requires verified TLS/private CA handling for probes.
+- The optional host-monitoring extension's supported API version and permissions are still to be pinned in P6.1; this ADR only requires verified TLS/private CA handling for probes.
 - `docs/reports/p1-tls.md` is the designated measurement record and did not exist at the time of writing.

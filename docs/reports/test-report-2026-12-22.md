@@ -1,7 +1,7 @@
 # Test report — 2026-12-22
 
-Environment: reference-host (Linux 6.17 host, 71 GiB root disk), Rust toolchain in
-`~/.cargo/bin`, shared `CARGO_TARGET_DIR=target`,
+Environment: x86_64 build host container (Linux 6.17, 71 GiB root disk), Rust
+toolchain, shared `CARGO_TARGET_DIR=<shared-target-dir>`,
 `CARGO_INCREMENTAL=0`, `[profile.dev] debug = 0`, pure-Rust TLS provider
 (`rustcrypto`, the default).
 

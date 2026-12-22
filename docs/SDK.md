@@ -39,7 +39,7 @@ Crate roles:
 |---|---|
 | `picohermes` | Full CLI/config/run pipeline as a library: load config, execute a persisted turn (`config`, `paths`, `run` modules). |
 | `pico-agent` | Provider-neutral turn loop, context planning, tool-call assembly, retries/cancellation/repeat limits. |
-| `pico-wire` | Bounded TLS/HTTP/1.1 client, SSE codec, OpenAI-compatible/Anthropic/Gemini/Telegram/Proxmox clients. |
+| `pico-wire` | Bounded TLS/HTTP/1.1 client, SSE codec, OpenAI-compatible/Anthropic/Gemini/Telegram clients and optional host-monitoring API client. |
 
 ## `picohermes`: persisted turn with a config file
 

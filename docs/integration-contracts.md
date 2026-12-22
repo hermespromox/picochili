@@ -58,9 +58,9 @@ pub mod telegram {
     }
 }
 
-pub mod proxmox {
+pub mod host_monitor {
     pub struct Client; // new(http: HttpClient, base_url: String, token_id: String, token_secret: String)
-    // Auth header: `Authorization: PVEAPIToken=<token_id>=<token_secret>`
+    // Auth header: implementation-defined read-only API token
     impl Client {
         pub async fn node_status(&self, node: &str) -> Result<serde_json::Value, HttpError>;
         pub async fn node_resources(&self, node: &str) -> Result<serde_json::Value, HttpError>;
@@ -202,7 +202,7 @@ impl Store {
 - `xtask mem [--json]`: runs the release `picohermes` binary inside a fresh cgroup
   (memory.max = 32 MiB, swap 0) against in-process mock OpenAI-compatible TLS and mock
   Telegram servers; reports idle RSS after start, peak cgroup memory, run --prompt peak
-  and whether any OOM occurred. Writes `docs/reports/memory-ct124.md` with real numbers
+  and whether any OOM occurred. Writes `docs/reports/memory-baseline.md` with real numbers
   and the exact command. Never fabricate numbers; missing metrics => fail loudly.
 
 ---
@@ -388,8 +388,8 @@ Goal: cover every Hermes model-provider and the remaining pure-Rust-compatible
 platforms. Same rules: no new crates/deps, `#![forbid(unsafe_code)]`, all network via
 `pico_wire::HttpClient` (or the new bounded webhook server / raw TCP helpers), all
 payloads bounded. Reference behaviour lives in
-`plugins/model-providers/*` and
-`plugins/platforms/*` — read them for field names.
+the upstream Hermes Agent repository (`plugins/model-providers/*` and
+`plugins/platforms/*`) — read them for field names.
 
 ## `pico-wire` — provider presets (owner: presets-all)
 
@@ -599,7 +599,7 @@ lead after merge.
 
 # Addendum v7 — M1 continued: MCP, TUI, OAuth (2026-12-21)
 
-Reference behaviour: `.hermes/hermes-agent` (MCP client/server, CLI/TUI, OAuth
+Reference behaviour: upstream Hermes Agent (MCP client/server, CLI/TUI, OAuth
 provider plugins). Rust-only; verification never disabled; payloads bounded.
 
 ## `pico-mcp` — MCP client + server (owner: mcp)
@@ -665,7 +665,7 @@ them). `#![forbid(unsafe_code)]`.
 - `pub fn run_scripted` not needed; tests must not require a TTY: test TuiApp state
   machine, key handling (use crossterm KeyEvent::new), render into a ratatui TestBackend
   buffer and assert some text appears.
-- Verify: export CARGO_TARGET_DIR=target; cd worktree;
+- Verify: export CARGO_TARGET_DIR=<shared-target-dir>; cd worktree;
   cargo test -p pico-tui --locked (first run may fetch crates; if network fetch fails,
   report the exact error and keep the pure-state API + unit tests compiling without
   ratatui by gating the ratatui rendering behind the feature `tui-render`? Only if fetch
@@ -679,7 +679,7 @@ New `crates/pico-wire/src/oauth.rs` (exported `pub mod oauth;`), pure HTTPS thro
 `HttpClient`, no new deps:
 - `pub struct OAuthProvider { pub name: &'static str/String, pub client_id: String, pub device_code_url: String, pub token_url: String, pub scopes: Vec<String>, pub audience: Option<String> }`
   with `pub fn presets() -> Vec<OAuthProvider>` covering at least: `qwen` (Device Code flow
-  at https://chat.qwen.ai — read plugins/model-providers/qwen-oauth
+  at https://chat.qwen.ai — read the upstream Hermes Agent `plugins/model-providers/qwen-oauth`
   and openrouter/auth docs for real endpoints/client_id; if a provider uses PKCE loopback
   rather than device code, document it and skip with a clear note) and `github-copilot`-style
   or `openai-codex` only if the Hermes plugin shows a device-code endpoint; otherwise
