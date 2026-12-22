@@ -1481,3 +1481,70 @@ import_openclaw;` in lib.rs (a merge conflict on that single line is acceptable)
   cgroup measurement, expected budget from `docs/HARDWARE.md`, physical checklist
   (boot time, SSH, --version, one-shot with mock/local provider, daemon idle RSS),
   clearly marked as a procedure NOT YET executed on hardware.
+
+---
+
+# Addendum v18 — PicoChili rebrand follow-ups (2026-12-22)
+
+Baseline commit `ef9caa5`: global rename done (PicoHermes→PicoChili, picohermes→picochili,
+PICOHERMES→PICOCHILI, crate dir crates/picochili, binary picochili, env PICOCHILI_*,
+paths /etc/picochili, /var/lib/picochili). Upstream `import-hermes` and generic
+"Hermes" comparisons stay. Official tagline: "Small size. Serious heat."
+Description: "PicoChili is an ultra-lightweight, open-source AI agent framework built
+in Rust for resource-constrained hardware." Colours: Chili red #E63946, Charcoal
+#18181B, Green #16A34A. Mascot: a small red chili pepper.
+
+## A. Visual identity & web UI branding (owner: brand-assets)
+
+Paths: `assets/brand/**` (new), `crates/pico-ext/src/webui.rs`, `README.md` (banner
+line at very top + logo line; do not restructure other sections), `docs/BRAND.md`.
+- Original SVG mascot: small red chili pepper, minimalist/technical, flat geometric
+  shapes, colours #E63946 / #18181B / #16A34A only (+white/transparent); no copied
+  marks. Must stay recognisable at 16×16: `assets/brand/favicon.svg` (viewBox 16 16
+  optimised: bold pepper silhouette with green stem, no thin strokes < 1.5 px).
+- `assets/brand/logo.svg` (light background, ~256×64 with wordmark "PicoChili" or
+  emblem only variant `emblem.svg`), `logo-dark.svg` (for dark backgrounds),
+  `banner.svg` (README banner ~1200×300: emblem + "PicoChili", tagline
+  "Small size. Serious heat.", charcoal bg), `favicon.svg`, `favicon.ico` optional
+  (generate a PNG-less ICO only if pure-python possible; otherwise skip).
+  Fix the viewBox/geometry; validate each file is well-formed XML and small (< 8 KiB).
+- Web UI: embed the emblem/favicon inline as an SVG data or inline `<svg>` in
+  `crates/pico-ext/src/webui.rs` (self-contained, no external URLs), set page title
+  "PicoChili", add `<link rel="icon" href="data:image/svg+xml,...">` (URL-encoded
+  minimal), keep total HTML < 32 KiB (existing caps/tests must still pass; adjust
+  size assertions documented in tests if the cap is asserted — hard cap stays 32 KiB).
+- README: first line `# PicoChili` preceded by `![PicoChili](assets/brand/banner.svg)`;
+  keep "PicoChili Agent" phrase naturally in intro for SEO.
+- docs/BRAND.md: palette, logo usage, files, 16×16 rule, licence (same MIT).
+- Tests: webui tests updated for title/favicon/inline svg presence, HTML size cap.
+- Verify: cargo test -p pico-ext --locked; workspace fmt/clippy/tests (run alone, see
+  shared-target rule). Commit and push feat/brand-assets.
+
+## B. Backward compatibility & migration (owner: compat-migration)
+
+Paths: `crates/picochili/src/**`, `crates/picochili/tests/**`, `docs/MIGRATION.md`,
+`README.md` NOT touched (A owns README; report the snippet for it instead).
+- Legacy env vars: every `PICOCHILI_*` env lookup must fall back to the matching
+  `PICOHERMES_*` name when the new one is unset, emitting ONE deprecation warning per
+  variable per process on stderr: `warning: PICOHERMES_X is deprecated; use PICOCHILI_X`.
+  Centralise in a small `env_compat` helper (`crates/picochili/src/env_compat.rs`:
+  `var(&str) -> Option<String>` / `var_os`) and use it everywhere env vars are read
+  (grep `env::var` in the crate; keep existing PICOCHILI names).
+- Legacy data migration: `picochili migrate [--dry-run] [--from DIR] [--config PATH]`
+  and automatic safe check on startup (doctor/run/daemon): detect legacy locations
+  (`~/.config/picohermes`, `~/.local/share/picohermes`, `/etc/picohermes/config.toml`,
+  `/var/lib/picohermes`) when the new locations are missing/empty; copy (never move,
+  never delete, never overwrite existing new files) config (rewrite legacy
+  PICOHERMES_* env references in keys? no — just copy files), sessions, memories,
+  credentials (0600 preserved), tasks, semantic index; write a manifest
+  `<data_dir>/migration/legacy-picohermes.json` (timestamp, source, files, status) and
+  a summary line. If both old and new exist: skip with explicit message listing what
+  was skipped; `--dry-run` prints the plan only. Refuse symlinks, bound 5000 files /
+  256 MiB, path checks. Tests: dry-run, copy manifest, conflict skip (no overwrite),
+  perms preserved, env fallback + warning, no legacy dirs → no-op silent.
+- docs/MIGRATION.md: breaking changes list (env names, default paths, binary name,
+  release asset names, repo URL), upgrade steps from PicoHermes, what is copied,
+  what is never touched, rollback (old dirs remain intact), timeline for legacy env
+  support (kept "for the 0.2.x line").
+- Verify: cargo test -p picochili --locked; fmt; clippy workspace -D warnings;
+  workspace tests. Commit and push feat/compat-migration.
