@@ -5,9 +5,12 @@ mod app;
 mod backend;
 mod run;
 
-pub use app::{TuiAction, TuiApp, MAX_MESSAGE_BYTES, MAX_MESSAGE_LINES, MAX_SCROLLBACK_LINES};
+pub use app::{
+    is_approval_command, TuiAction, TuiApp, MAX_MESSAGE_BYTES, MAX_MESSAGE_LINES,
+    MAX_SCROLLBACK_LINES,
+};
 pub use backend::{BackendEvent, ChatBackend};
-pub use run::run;
+pub use run::{handle_command, run};
 
 #[cfg(test)]
 mod tests {
@@ -273,5 +276,162 @@ mod tests {
             app.on_key(key(KeyCode::PageUp));
         }
         assert!(app.scroll() <= app.line_count());
+    }
+
+    struct MockBackend {
+        submits: Vec<String>,
+        commands: Vec<String>,
+        result: Result<String, String>,
+    }
+
+    impl MockBackend {
+        fn with_result(result: Result<String, String>) -> Self {
+            Self {
+                submits: Vec::new(),
+                commands: Vec::new(),
+                result,
+            }
+        }
+    }
+
+    impl ChatBackend for MockBackend {
+        fn submit(&mut self, prompt: &str, on_event: &mut dyn FnMut(BackendEvent)) {
+            self.submits.push(prompt.to_string());
+            on_event(BackendEvent::Done {
+                text: "model reply".to_string(),
+            });
+        }
+
+        fn submit_command(&mut self, command: &str) -> Result<String, String> {
+            self.commands.push(command.to_string());
+            self.result.clone()
+        }
+    }
+
+    struct DefaultBackend {
+        submits: Vec<String>,
+    }
+
+    impl ChatBackend for DefaultBackend {
+        fn submit(&mut self, prompt: &str, _on_event: &mut dyn FnMut(BackendEvent)) {
+            self.submits.push(prompt.to_string());
+        }
+    }
+
+    fn submit_line(app: &mut TuiApp, line: &str) -> TuiAction {
+        type_str(app, line);
+        app.on_key(key(KeyCode::Enter))
+    }
+
+    #[test]
+    fn approve_command_routes_to_submit_command_not_submit() {
+        let mut app = TuiApp::new();
+        let mut backend = MockBackend::with_result(Ok("approved abc".to_string()));
+        let action = submit_line(&mut app, "  /approve abc  ");
+        assert_eq!(action, TuiAction::Command("/approve abc".to_string()));
+        handle_command(&mut app, &mut backend, "/approve abc");
+        assert_eq!(backend.commands, vec!["/approve abc".to_string()]);
+        assert!(backend.submits.is_empty());
+        let rendered = app.render_lines(80).join("\n");
+        assert!(rendered.contains("approved abc"), "rendered:\n{rendered}");
+    }
+
+    #[test]
+    fn deny_command_routes_to_submit_command_not_submit() {
+        let mut app = TuiApp::new();
+        let mut backend = MockBackend::with_result(Ok("denied xyz".to_string()));
+        let action = submit_line(&mut app, "/deny xyz");
+        assert_eq!(action, TuiAction::Command("/deny xyz".to_string()));
+        handle_command(&mut app, &mut backend, "/deny xyz");
+        assert_eq!(backend.commands, vec!["/deny xyz".to_string()]);
+        assert!(backend.submits.is_empty());
+        let rendered = app.render_lines(80).join("\n");
+        assert!(rendered.contains("denied xyz"), "rendered:\n{rendered}");
+    }
+
+    #[test]
+    fn unsupported_backend_shows_error_line() {
+        let mut app = TuiApp::new();
+        let mut backend = DefaultBackend {
+            submits: Vec::new(),
+        };
+        handle_command(&mut app, &mut backend, "/approve abc");
+        assert!(backend.submits.is_empty());
+        let rendered = app.render_lines(80).join("\n");
+        assert!(
+            rendered.contains("err> command not supported by this backend"),
+            "rendered:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn normal_prompt_and_other_slash_commands_unchanged() {
+        let mut app = TuiApp::new();
+        let mut backend = MockBackend::with_result(Ok("unused".to_string()));
+        assert_eq!(
+            submit_line(&mut app, "hello there"),
+            TuiAction::Submit("hello there".to_string())
+        );
+        // Malformed approval commands and unrelated slash commands keep the
+        // legacy pass-through behavior and never hit submit_command.
+        assert_eq!(
+            submit_line(&mut app, "/deny"),
+            TuiAction::Command("/deny".to_string())
+        );
+        assert_eq!(
+            submit_line(&mut app, "/approve a b"),
+            TuiAction::Command("/approve a b".to_string())
+        );
+        assert_eq!(
+            submit_line(&mut app, "/other arg"),
+            TuiAction::Command("/other arg".to_string())
+        );
+        handle_command(&mut app, &mut backend, "/other arg");
+        assert!(backend.commands.is_empty());
+        assert!(backend.submits.is_empty());
+        let rendered = app.render_lines(80).join("\n");
+        assert!(
+            rendered.contains("sys> unhandled command: /other arg"),
+            "rendered:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn tool_and_approval_events_render_with_distinct_prefixes_and_are_bounded() {
+        let mut app = TuiApp::new();
+        app.apply_event(BackendEvent::ToolCall {
+            name: "shell".to_string(),
+            summary: "ls".to_string(),
+        });
+        app.apply_event(BackendEvent::ApprovalRequest {
+            id: "ap-1".to_string(),
+            summary: "shell: ls".to_string(),
+        });
+        let rendered = app.render_lines(80).join("\n");
+        assert!(
+            rendered.contains("tool> shell: ls"),
+            "rendered:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("approval> ap-1: shell: ls"),
+            "rendered:\n{rendered}"
+        );
+
+        let huge = (0..5000)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.apply_event(BackendEvent::ToolCall {
+            name: "shell".to_string(),
+            summary: huge.clone(),
+        });
+        app.apply_event(BackendEvent::ApprovalRequest {
+            id: "ap-2".to_string(),
+            summary: huge,
+        });
+        assert!(app.line_count() <= MAX_SCROLLBACK_LINES);
+        assert!(app.last_message_text().expect("message").len() <= MAX_MESSAGE_BYTES);
+        let rendered = app.render_lines(80).join("\n");
+        assert!(rendered.contains("[truncated]"));
     }
 }

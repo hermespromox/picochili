@@ -12,8 +12,24 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::app::{TuiAction, TuiApp};
+use crate::app::{is_approval_command, TuiAction, TuiApp};
 use crate::backend::ChatBackend;
+
+/// Apply a slash command routed by the TUI against `backend`.
+///
+/// Approval commands (`/approve <id>`, `/deny <id>`) go through
+/// [`ChatBackend::submit_command`] and never start a model turn; any other
+/// command keeps the legacy "unhandled command" transcript line.
+pub fn handle_command(app: &mut TuiApp, backend: &mut dyn ChatBackend, command: &str) {
+    if is_approval_command(command) {
+        match backend.submit_command(command) {
+            Ok(result) => app.push_system(result),
+            Err(error) => app.push_error(error),
+        }
+    } else {
+        app.push_system(format!("unhandled command: {command}"));
+    }
+}
 
 /// Restores the terminal on drop, including on early error returns.
 struct RestoreGuard;
@@ -64,7 +80,7 @@ pub fn run(mut backend: impl ChatBackend + 'static, title: &str) -> io::Result<(
                         app.set_status("ready");
                     }
                     TuiAction::Command(command) => {
-                        app.push_system(format!("unhandled command: {command}"));
+                        handle_command(&mut app, &mut backend, &command);
                     }
                 },
                 _ => {}
