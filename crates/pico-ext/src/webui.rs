@@ -11,10 +11,19 @@
 //!
 //! Routes handled by [`WebUi`] (relative to [`WebUiConfig::path`]):
 //!
-//! * `GET {path}` — the chat page (200 `text/html`);
+//! * `GET {path}` — the chat page (200 `text/html`) with tools and approvals
+//!   panels;
 //! * `POST {path}api/chat` — JSON `{ "prompt": "..." }` → 200
 //!   `{ "reply": "..." }` (502 on backend error, 413 prompt too large,
 //!   400 bad JSON or empty prompt);
+//! * `GET {path}api/tools` — 200 `{ "tools": [{ "name": "..", "description": ".." }] }`
+//!   (at most [`MAX_TOOLS`] entries, bounded strings);
+//! * `GET {path}api/approvals` — 200
+//!   `{ "approvals": [{ "id": "..", "summary": ".." }] }` (at most
+//!   [`MAX_APPROVALS`] entries, bounded strings);
+//! * `POST {path}api/approvals/{id}` — JSON `{ "approve": true|false }` → 200
+//!   `{ "result": ".." }` (400 bad JSON, 404 unknown id, 413 body over 4 KiB,
+//!   502 on backend error);
 //! * anything else — 404, or 405 for an unsupported method/route combination.
 
 use std::fmt;
@@ -33,8 +42,23 @@ pub const DEFAULT_TITLE: &str = "PicoHermes";
 pub const DEFAULT_MAX_PROMPT_BYTES: usize = 4096;
 /// Default accepted reply size in bytes.
 pub const DEFAULT_MAX_REPLY_BYTES: usize = 32_768;
-/// Upper bound on the rendered single-page UI HTML (24 KiB).
+/// Upper bound on the rendered single-page UI HTML (24 KiB, below the 32 KiB
+/// contract limit).
 pub const MAX_PAGE_BYTES: usize = 24 * 1024;
+/// Maximum number of tools listed by `GET {path}api/tools`.
+pub const MAX_TOOLS: usize = 64;
+/// Maximum number of pending approvals listed by `GET {path}api/approvals`.
+pub const MAX_APPROVALS: usize = 32;
+/// Maximum accepted approval decision request body in bytes (4 KiB).
+pub const MAX_APPROVAL_BODY_BYTES: usize = 4 * 1024;
+/// Bound on tool names returned by the API and rendered in the UI.
+pub const MAX_TOOL_NAME_BYTES: usize = 128;
+/// Bound on tool descriptions returned by the API and rendered in the UI.
+pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 1024;
+/// Bound on approval ids returned by the API and rendered in the UI.
+pub const MAX_APPROVAL_ID_BYTES: usize = 128;
+/// Bound on approval summaries returned by the API and rendered in the UI.
+pub const MAX_APPROVAL_SUMMARY_BYTES: usize = 1024;
 
 /// Configuration for [`WebUi`].
 #[derive(Clone, PartialEq, Eq)]
@@ -83,10 +107,44 @@ impl fmt::Debug for WebUiConfig {
     }
 }
 
+/// A tool exposed to the web UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebToolInfo {
+    /// Tool name.
+    pub name: String,
+    /// Human-readable description.
+    pub description: String,
+}
+
+/// A pending approval request exposed to the web UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebApproval {
+    /// Opaque approval id used to approve or deny the request.
+    pub id: String,
+    /// Human-readable notice (tool + args); never secrets.
+    pub summary: String,
+}
+
 /// Chat backend invoked for each accepted prompt.
 pub trait WebChatBackend: Send + Sync {
     /// Produce a reply for `prompt` or return an error message.
     fn reply(&self, prompt: &str) -> Result<String, String>;
+
+    /// Tools available to the chat, listed in the web UI (bounded to
+    /// [`MAX_TOOLS`]).
+    fn tools(&self) -> Vec<WebToolInfo> {
+        Vec::new()
+    }
+
+    /// Pending approvals, listed in the web UI (bounded to [`MAX_APPROVALS`]).
+    fn pending_approvals(&self) -> Vec<WebApproval> {
+        Vec::new()
+    }
+
+    /// Approve or deny a pending approval by `id`.
+    fn decide_approval(&self, _id: &str, _approve: bool) -> Result<String, String> {
+        Err("approvals not supported by this backend".into())
+    }
 }
 
 /// Web UI handler implementing [`WebhookHandler`].
@@ -111,9 +169,29 @@ impl WebUi {
         format!("{}api/chat", self.config.path)
     }
 
+    /// Path of the tools API endpoint (`{path}api/tools`).
+    pub fn tools_path(&self) -> String {
+        format!("{}api/tools", self.config.path)
+    }
+
+    /// Path of the approvals API endpoint (`{path}api/approvals`).
+    pub fn approvals_path(&self) -> String {
+        format!("{}api/approvals", self.config.path)
+    }
+
+    /// Prefix of the approval decision endpoint (`{path}api/approvals/`).
+    pub fn approval_decision_prefix(&self) -> String {
+        format!("{}api/approvals/", self.config.path)
+    }
+
     /// Render the single-page HTML chat UI.
     pub fn page_html(&self) -> String {
-        render_page(&self.config.title, &self.chat_path())
+        render_page(
+            &self.config.title,
+            &self.chat_path(),
+            &self.tools_path(),
+            &self.approvals_path(),
+        )
     }
 
     /// Webhook server configuration matching this UI (bind, path, secret and a
@@ -157,6 +235,76 @@ impl WebUi {
             }
         }
     }
+
+    fn handle_tools(&self) -> WebhookResponse {
+        let tools: Vec<Value> = self
+            .backend
+            .tools()
+            .into_iter()
+            .take(MAX_TOOLS)
+            .map(|tool| {
+                serde_json::json!({
+                    "name": truncate_with_marker(&tool.name, MAX_TOOL_NAME_BYTES),
+                    "description": truncate_with_marker(
+                        &tool.description,
+                        MAX_TOOL_DESCRIPTION_BYTES,
+                    ),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(200, &serde_json::json!({ "tools": tools }))
+    }
+
+    fn handle_approvals(&self) -> WebhookResponse {
+        let approvals: Vec<Value> = self
+            .backend
+            .pending_approvals()
+            .into_iter()
+            .take(MAX_APPROVALS)
+            .map(|approval| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&approval.id, MAX_APPROVAL_ID_BYTES),
+                    "summary": truncate_with_marker(
+                        &approval.summary,
+                        MAX_APPROVAL_SUMMARY_BYTES,
+                    ),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(200, &serde_json::json!({ "approvals": approvals }))
+    }
+
+    fn handle_decide(&self, id: &str, req: &WebhookRequest) -> WebhookResponse {
+        if req.body.len() > MAX_APPROVAL_BODY_BYTES {
+            return Self::error(413, "request body too large");
+        }
+        let value: Value = match serde_json::from_slice(&req.body) {
+            Ok(value) => value,
+            Err(_) => return Self::error(400, "invalid JSON body"),
+        };
+        let Some(approve) = value.get("approve").and_then(Value::as_bool) else {
+            return Self::error(400, "missing boolean field 'approve'");
+        };
+        let known = self
+            .backend
+            .pending_approvals()
+            .into_iter()
+            .take(MAX_APPROVALS)
+            .any(|approval| approval.id == id);
+        if !known {
+            return Self::error(404, "unknown approval id");
+        }
+        match self.backend.decide_approval(id, approve) {
+            Ok(result) => {
+                let result = truncate_with_marker(&result, self.config.max_reply_bytes);
+                WebhookResponse::json_body(200, &serde_json::json!({ "result": result }))
+            }
+            Err(message) => {
+                let message = truncate_with_marker(&message, self.config.max_reply_bytes);
+                WebhookResponse::json_body(502, &serde_json::json!({ "error": message }))
+            }
+        }
+    }
 }
 
 impl WebhookHandler for WebUi {
@@ -180,6 +328,28 @@ impl WebhookHandler for WebUi {
         if req.path == chat_path {
             if method == "POST" {
                 return self.handle_chat(req);
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.tools_path() {
+            if method == "GET" {
+                return self.handle_tools();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.approvals_path() {
+            if method == "GET" {
+                return self.handle_approvals();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let prefix = self.approval_decision_prefix();
+        if let Some(id) = req.path.strip_prefix(&prefix) {
+            if id.is_empty() {
+                return Self::error(404, "not found");
+            }
+            if method == "POST" {
+                return self.handle_decide(id, req);
             }
             return Self::error(405, "method not allowed");
         }
@@ -228,10 +398,19 @@ pub fn truncate_with_marker(text: &str, max_bytes: usize) -> String {
     out
 }
 
-fn render_page(title: &str, chat_path: &str) -> String {
+fn js_string(value: &str) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "\"\"".to_owned())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+fn render_page(title: &str, chat_path: &str, tools_path: &str, approvals_path: &str) -> String {
     let title_html = escape_html(title);
-    let chat_path_js =
-        serde_json::to_string(chat_path).unwrap_or_else(|_| "\"/api/chat\"".to_owned());
+    let chat_path_js = js_string(chat_path);
+    let tools_path_js = js_string(tools_path);
+    let approvals_path_js = js_string(approvals_path);
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -244,6 +423,19 @@ fn render_page(title: &str, chat_path: &str) -> String {
 body{{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0f1115;color:#e6e8ee;display:flex;flex-direction:column;min-height:100vh}}
 header{{padding:.75rem 1rem;border-bottom:1px solid #262b36;font-weight:600}}
 header h1{{margin:0;font-size:1.05rem}}
+#panels{{display:flex;gap:.75rem;padding:.75rem 1rem;border-bottom:1px solid #262b36;flex-wrap:wrap}}
+.panel{{flex:1 1 16rem;min-width:14rem;background:#151922;border:1px solid #262b36;border-radius:.5rem;padding:.5rem .75rem}}
+.panel h2{{margin:.1rem 0 .4rem;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:#9aa3b2}}
+.panel ul{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.35rem;max-height:10rem;overflow-y:auto}}
+.panel li{{font-size:.8rem;line-height:1.35;word-wrap:break-word}}
+.panel .empty{{color:#7c8594}}
+.tool-name{{font-weight:600}}
+.tool-desc{{color:#9aa3b2}}
+.approval{{display:flex;flex-direction:column;gap:.3rem}}
+.approval .actions{{display:flex;gap:.35rem}}
+.approval button{{padding:.25rem .6rem;border:0;border-radius:.35rem;font:inherit;font-size:.75rem;cursor:pointer;color:#fff}}
+.approve{{background:#1f7a4d}}
+.deny{{background:#8a2f2f}}
 #log{{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}}
 .msg{{max-width:80%;padding:.55rem .75rem;border-radius:.6rem;white-space:pre-wrap;word-wrap:break-word;line-height:1.4}}
 .msg.user{{align-self:flex-end;background:#2b5cd9;color:#fff}}
@@ -257,6 +449,16 @@ header h1{{margin:0;font-size:1.05rem}}
 </head>
 <body>
 <header><h1>{title_html}</h1></header>
+<section id="panels">
+<div class="panel" id="tools-panel">
+<h2>Tools</h2>
+<ul id="tools"><li class="empty">Loading...</li></ul>
+</div>
+<div class="panel" id="approvals-panel">
+<h2>Approvals</h2>
+<ul id="approvals"><li class="empty">No pending approvals</li></ul>
+</div>
+</section>
 <main id="log" aria-live="polite"></main>
 <form id="composer">
 <textarea id="prompt" rows="2" placeholder="Message..." autocomplete="off"></textarea>
@@ -266,12 +468,17 @@ header h1{{margin:0;font-size:1.05rem}}
 (function () {{
   'use strict';
   var API = {chat_path_js};
+  var TOOLS_API = {tools_path_js};
+  var APPROVALS_API = {approvals_path_js};
   var SECRET = new URLSearchParams(location.search).get('secret') || '';
   var MAX_HISTORY = 50;
+  var POLL_MS = 2000;
   var log = document.getElementById('log');
   var form = document.getElementById('composer');
   var input = document.getElementById('prompt');
   var send = document.getElementById('send');
+  var toolsList = document.getElementById('tools');
+  var approvalsList = document.getElementById('approvals');
 
   function esc(text) {{
     return String(text).replace(/[&<>"']/g, function (ch) {{
@@ -289,6 +496,107 @@ header h1{{margin:0;font-size:1.05rem}}
     log.appendChild(item);
     log.scrollTop = log.scrollHeight;
   }}
+
+  function getJSON(url) {{
+    return fetch(url, {{ headers: {{ 'x-pico-secret': SECRET }} }}).then(function (r) {{
+      return r.json();
+    }});
+  }}
+
+  function renderTools(data) {{
+    var items = (data && Array.isArray(data.tools)) ? data.tools : [];
+    toolsList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No tools';
+      toolsList.appendChild(empty);
+      return;
+    }}
+    items.forEach(function (tool) {{
+      var li = document.createElement('li');
+      var name = document.createElement('span');
+      name.className = 'tool-name';
+      name.textContent = String(tool && tool.name !== undefined ? tool.name : '');
+      var desc = document.createElement('div');
+      desc.className = 'tool-desc';
+      desc.textContent = String(tool && tool.description !== undefined ? tool.description : '');
+      li.appendChild(name);
+      li.appendChild(desc);
+      toolsList.appendChild(li);
+    }});
+  }}
+
+  function decide(id, approve) {{
+    fetch(APPROVALS_API + '/' + encodeURIComponent(id), {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'x-pico-secret': SECRET }},
+      body: JSON.stringify({{ approve: approve }})
+    }}).then(function (r) {{
+      return r.json().catch(function () {{ return {{ error: 'HTTP ' + r.status }}; }});
+    }}).then(function (data) {{
+      if (!data || typeof data.result !== 'string') {{
+        add('error', (data && data.error) ? String(data.error) : 'Approval failed');
+      }}
+      refreshApprovals();
+    }}).catch(function () {{ add('error', 'Network error'); }});
+  }}
+
+  function renderApprovals(data) {{
+    var items = (data && Array.isArray(data.approvals)) ? data.approvals : [];
+    approvalsList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No pending approvals';
+      approvalsList.appendChild(empty);
+      return;
+    }}
+    items.forEach(function (approval) {{
+      var id = String(approval && approval.id !== undefined ? approval.id : '');
+      var li = document.createElement('li');
+      li.className = 'approval';
+      var summary = document.createElement('div');
+      summary.textContent = String(approval && approval.summary !== undefined ? approval.summary : '');
+      var actions = document.createElement('div');
+      actions.className = 'actions';
+      var yes = document.createElement('button');
+      yes.type = 'button';
+      yes.className = 'approve';
+      yes.textContent = 'Approve';
+      yes.addEventListener('click', function () {{ decide(id, true); }});
+      var no = document.createElement('button');
+      no.type = 'button';
+      no.className = 'deny';
+      no.textContent = 'Deny';
+      no.addEventListener('click', function () {{ decide(id, false); }});
+      actions.appendChild(yes);
+      actions.appendChild(no);
+      li.appendChild(summary);
+      li.appendChild(actions);
+      approvalsList.appendChild(li);
+    }});
+  }}
+
+  function refreshApprovals() {{
+    return getJSON(APPROVALS_API).then(renderApprovals).catch(function () {{
+      approvalsList.textContent = '';
+      var err = document.createElement('li');
+      err.className = 'empty';
+      err.textContent = 'Approvals unavailable';
+      approvalsList.appendChild(err);
+    }});
+  }}
+
+  getJSON(TOOLS_API).then(renderTools).catch(function () {{
+    toolsList.textContent = '';
+    var err = document.createElement('li');
+    err.className = 'empty';
+    err.textContent = 'Tools unavailable';
+    toolsList.appendChild(err);
+  }});
+  refreshApprovals();
+  setInterval(refreshApprovals, POLL_MS);
 
   form.addEventListener('submit', function (event) {{
     event.preventDefault();
@@ -628,5 +936,358 @@ mod tests {
         assert_eq!(hook.path, "/chat");
         assert_eq!(hook.secret, "s");
         assert!(hook.max_body >= 2048);
+    }
+
+    struct PanelBackend {
+        tools: Vec<WebToolInfo>,
+        approvals: Vec<WebApproval>,
+        decisions: Mutex<Vec<(String, bool)>>,
+        result: Result<String, String>,
+    }
+
+    impl PanelBackend {
+        fn new() -> Self {
+            Self {
+                tools: Vec::new(),
+                approvals: Vec::new(),
+                decisions: Mutex::new(Vec::new()),
+                result: Ok("done".to_owned()),
+            }
+        }
+
+        fn decisions(&self) -> Vec<(String, bool)> {
+            self.decisions.lock().unwrap().clone()
+        }
+    }
+
+    impl WebChatBackend for PanelBackend {
+        fn reply(&self, _prompt: &str) -> Result<String, String> {
+            Ok("ok".to_owned())
+        }
+
+        fn tools(&self) -> Vec<WebToolInfo> {
+            self.tools.clone()
+        }
+
+        fn pending_approvals(&self) -> Vec<WebApproval> {
+            self.approvals.clone()
+        }
+
+        fn decide_approval(&self, id: &str, approve: bool) -> Result<String, String> {
+            self.decisions
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), approve));
+            self.result.clone()
+        }
+    }
+
+    #[test]
+    fn backend_defaults_report_no_tools_approvals_or_support() {
+        let backend = FakeBackend::ok("hi");
+        assert!(backend.tools().is_empty());
+        assert!(backend.pending_approvals().is_empty());
+        assert!(backend.decide_approval("id", true).is_err());
+
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let resp = ui.respond(&request("GET", "/api/tools", &[]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp), serde_json::json!({ "tools": [] }));
+
+        let resp = ui.respond(&request("GET", "/api/approvals", &[]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp), serde_json::json!({ "approvals": [] }));
+
+        // Unknown id is rejected with 404 before touching the default backend.
+        let resp = ui.respond(&request(
+            "POST",
+            "/api/approvals/abc",
+            br#"{"approve":true}"#,
+        ));
+        assert_eq!(resp.status, 404);
+        assert!(json(&resp).get("error").is_some());
+    }
+
+    #[test]
+    fn tools_endpoint_returns_shaped_and_capped_list() {
+        let mut backend = PanelBackend::new();
+        backend.tools = (0..MAX_TOOLS + 5)
+            .map(|i| WebToolInfo {
+                name: format!("tool-{i}"),
+                description: format!("desc-{i}"),
+            })
+            .collect();
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(backend));
+
+        let resp = ui.respond(&request("GET", "/api/tools", &[]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/json");
+        let body = json(&resp);
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), MAX_TOOLS);
+        assert_eq!(tools[0]["name"], "tool-0");
+        assert_eq!(tools[0]["description"], "desc-0");
+        assert_eq!(
+            tools[MAX_TOOLS - 1]["name"],
+            format!("tool-{}", MAX_TOOLS - 1)
+        );
+    }
+
+    #[test]
+    fn approvals_endpoint_returns_shaped_and_capped_list() {
+        let mut backend = PanelBackend::new();
+        backend.approvals = (0..MAX_APPROVALS + 4)
+            .map(|i| WebApproval {
+                id: format!("id-{i}"),
+                summary: format!("run host-{i}"),
+            })
+            .collect();
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(backend));
+
+        let resp = ui.respond(&request("GET", "/api/approvals", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        let approvals = body["approvals"].as_array().unwrap();
+        assert_eq!(approvals.len(), MAX_APPROVALS);
+        assert_eq!(approvals[0]["id"], "id-0");
+        assert_eq!(approvals[0]["summary"], "run host-0");
+    }
+
+    #[test]
+    fn tools_and_approvals_strings_are_bounded() {
+        let mut backend = PanelBackend::new();
+        backend.tools = vec![WebToolInfo {
+            name: "n".repeat(MAX_TOOL_NAME_BYTES + 100),
+            description: "d".repeat(MAX_TOOL_DESCRIPTION_BYTES + 100),
+        }];
+        backend.approvals = vec![WebApproval {
+            id: "i".repeat(MAX_APPROVAL_ID_BYTES + 100),
+            summary: "s".repeat(MAX_APPROVAL_SUMMARY_BYTES + 100),
+        }];
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(backend));
+
+        let body = json(&ui.respond(&request("GET", "/api/tools", &[])));
+        let name = body["tools"][0]["name"].as_str().unwrap();
+        let desc = body["tools"][0]["description"].as_str().unwrap();
+        assert!(name.len() <= MAX_TOOL_NAME_BYTES);
+        assert!(desc.len() <= MAX_TOOL_DESCRIPTION_BYTES);
+        assert!(name.ends_with("[truncated]"));
+        assert!(desc.ends_with("[truncated]"));
+
+        let body = json(&ui.respond(&request("GET", "/api/approvals", &[])));
+        let id = body["approvals"][0]["id"].as_str().unwrap();
+        let summary = body["approvals"][0]["summary"].as_str().unwrap();
+        assert!(id.len() <= MAX_APPROVAL_ID_BYTES);
+        assert!(summary.len() <= MAX_APPROVAL_SUMMARY_BYTES);
+        assert!(id.ends_with("[truncated]"));
+        assert!(summary.ends_with("[truncated]"));
+    }
+
+    #[test]
+    fn decide_approval_success_and_backend_error() {
+        let mut backend = PanelBackend::new();
+        backend.approvals = vec![WebApproval {
+            id: "abc".to_owned(),
+            summary: "run ls".to_owned(),
+        }];
+        backend.result = Ok("approved".to_owned());
+        let backend = Arc::new(backend);
+        let ui = WebUi::new(WebUiConfig::default(), backend.clone());
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/api/approvals/abc",
+            br#"{"approve":true}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/json");
+        assert_eq!(json(&resp)["result"], "approved");
+        assert_eq!(backend.decisions(), vec![("abc".to_owned(), true)]);
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/api/approvals/abc",
+            br#"{"approve":false}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            backend.decisions(),
+            vec![("abc".to_owned(), true), ("abc".to_owned(), false)]
+        );
+
+        let failing = Arc::new(PanelBackend {
+            tools: Vec::new(),
+            approvals: vec![WebApproval {
+                id: "abc".to_owned(),
+                summary: "run ls".to_owned(),
+            }],
+            decisions: Mutex::new(Vec::new()),
+            result: Err("broker said no".to_owned()),
+        });
+        let ui = WebUi::new(WebUiConfig::default(), failing);
+        let resp = ui.respond(&request(
+            "POST",
+            "/api/approvals/abc",
+            br#"{"approve":true}"#,
+        ));
+        assert_eq!(resp.status, 502);
+        assert_eq!(json(&resp)["error"], "broker said no");
+    }
+
+    #[test]
+    fn decide_approval_errors_400_404_413() {
+        let mut backend = PanelBackend::new();
+        backend.approvals = vec![WebApproval {
+            id: "known".to_owned(),
+            summary: "run ls".to_owned(),
+        }];
+        let backend = Arc::new(backend);
+        let ui = WebUi::new(WebUiConfig::default(), backend.clone());
+
+        for body in [
+            &b"not json"[..],
+            &b"[]"[..],
+            &b"{}"[..],
+            &br#"{"approve":"yes"}"#[..],
+            &br#"{"approve":1}"#[..],
+            &b""[..],
+        ] {
+            let resp = ui.respond(&request("POST", "/api/approvals/known", body));
+            assert_eq!(
+                resp.status,
+                400,
+                "body: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(json(&resp).get("error").is_some());
+        }
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/api/approvals/missing",
+            br#"{"approve":true}"#,
+        ));
+        assert_eq!(resp.status, 404);
+        assert!(json(&resp).get("error").is_some());
+
+        let big = vec![b' '; MAX_APPROVAL_BODY_BYTES + 1];
+        let resp = ui.respond(&request("POST", "/api/approvals/known", &big));
+        assert_eq!(resp.status, 413);
+        assert!(json(&resp).get("error").is_some());
+
+        // Exactly at the body limit is accepted (valid JSON padded with spaces).
+        let mut at_limit = br#"{"approve":false}"#.to_vec();
+        at_limit.resize(MAX_APPROVAL_BODY_BYTES, b' ');
+        let resp = ui.respond(&request("POST", "/api/approvals/known", &at_limit));
+        assert_eq!(resp.status, 200);
+
+        // Only the valid decision reached the backend.
+        assert_eq!(backend.decisions(), vec![("known".to_owned(), false)]);
+    }
+
+    #[test]
+    fn tools_and_approvals_follow_mount_path_and_methods() {
+        let mut backend = PanelBackend::new();
+        backend.tools = vec![WebToolInfo {
+            name: "shell".to_owned(),
+            description: "Run commands".to_owned(),
+        }];
+        backend.approvals = vec![WebApproval {
+            id: "a1".to_owned(),
+            summary: "run id".to_owned(),
+        }];
+        let config = WebUiConfig {
+            path: "/ui/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = WebUi::new(config, Arc::new(backend));
+
+        assert_eq!(ui.tools_path(), "/ui/api/tools");
+        assert_eq!(ui.approvals_path(), "/ui/api/approvals");
+        assert_eq!(ui.approval_decision_prefix(), "/ui/api/approvals/");
+
+        assert_eq!(
+            ui.respond(&request("GET", "/ui/api/tools", &[])).status,
+            200
+        );
+        assert_eq!(
+            ui.respond(&request("GET", "/ui/api/approvals", &[])).status,
+            200
+        );
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/approvals/a1",
+            br#"{"approve":true}"#,
+        ));
+        assert_eq!(resp.status, 200);
+
+        // Unsupported methods and bare slash route.
+        for (method, path) in [
+            ("POST", "/ui/api/tools"),
+            ("POST", "/ui/api/approvals"),
+            ("GET", "/ui/api/approvals/a1"),
+            ("DELETE", "/ui/api/approvals/a1"),
+        ] {
+            let resp = ui.respond(&request(method, path, &[]));
+            assert_eq!(resp.status, 405, "{method} {path}");
+        }
+        for path in ["/ui/api/approvals/", "/api/tools", "/api/approvals"] {
+            let resp = ui.respond(&request("GET", path, &[]));
+            assert_eq!(resp.status, 404, "GET {path}");
+        }
+    }
+
+    #[test]
+    fn html_contains_tools_and_approvals_panels_with_polling() {
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let html = ui.page_html();
+
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
+        assert!(html.len() < 32 * 1024);
+        for needle in [
+            "id=\"tools-panel\"",
+            "id=\"approvals-panel\"",
+            "id=\"tools\"",
+            "id=\"approvals\"",
+            "<h2>Tools</h2>",
+            "<h2>Approvals</h2>",
+            "var TOOLS_API = \"/api/tools\"",
+            "var APPROVALS_API = \"/api/approvals\"",
+            "var POLL_MS = 2000",
+            "setInterval(refreshApprovals, POLL_MS)",
+            "yes.textContent = 'Approve'",
+            "no.textContent = 'Deny'",
+            "method: 'POST'",
+            "'x-pico-secret': SECRET",
+            "textContent",
+        ] {
+            assert!(html.contains(needle), "missing {needle:?}");
+        }
+        for forbidden in [
+            "http://",
+            "https://",
+            "//cdn",
+            "<link",
+            "<script src",
+            "@import",
+            "url(",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "page must not contain {forbidden:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn html_escapes_mount_paths_embedded_in_script() {
+        let config = WebUiConfig {
+            path: "/<script>x/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = ui_with(FakeBackend::ok("hi"), config);
+        let html = ui.page_html();
+        assert!(!html.contains("<script>x"));
+        assert!(html.contains("\\u003cscript\\u003e"));
     }
 }
