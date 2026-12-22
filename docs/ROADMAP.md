@@ -68,20 +68,48 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 
 ## Current state (2026-12-22)
 
-Done and pushed on `main` (all Rust code, TLS via `rustls` + `ring` default, 733 tests green):
-- P0: TLS via `rustls` + `ring` default (pure-Rust `rustcrypto` opt-in experimental), web tools (`web_fetch`/`web_search`), sandboxed
-  terminal with owner approval, MCP client/server (`pico-mcp`), TUI (`pico-tui`),
-  OAuth device-code + token store (`xai-oauth` preset, 0600 store).
+Done and pushed on `main` (Rust code, standalone binary, TLS via `rustls` + `ring`
+default; 820 tests green at the v12/v13 merge; live reference-VM e2e 20/20):
+- P0: `rustls` + `ring` TLS default (`rustcrypto` opt-in experimental), web tools
+  (`web_fetch`/`web_search`), sandboxed terminal with owner approval, MCP
+  client/server (`pico-mcp`), TUI (`pico-tui`), OAuth device-code + token store.
 - P1: provider failover (transient-only), sub-agent delegation, hooks/plugins
-  (`pico-ext`), multimodal attachments (`UserContent` + `AttachmentStore`),
-  channels v4/v5, 34 provider presets + Anthropic + Gemini.
-- SSH: no longer blocked under the v13 dependency policy (C/asm allowed for
-  security-critical deps; `russh` + `ring`), native `ssh_exec` tracked separately;
-  parsers for `known_hosts`/`user@host` exist.
-- Explicitly out of scope (external bridges/runtimes): WhatsApp bridge, Signal, Simplex,
-  BlueBubbles, Buzz, Photon, Raft.
-- In progress (v11 wave): embeddings + semantic index, voice STT/TTS client,
-  A2A protocol + CDP codec/client, distribution files (Dockerfile, CI, SDK docs).
-- Not started: live end-to-end runs for MCP/TUI/voice/v4/v5 channels; web UI;
-  cross-arch CI actually executed.
-- See `docs/STATUS.md` and `docs/reports/test-report-2026-12-22.md`.
+  (`pico-ext`), multimodal attachments, channels v4/v5, 34 provider presets +
+  Anthropic + Gemini.
+- P2: embeddings + semantic index (`memory index` / `memory search`), voice STT/TTS
+  CLI, A2A protocol endpoints, CDP browser tools (`browser_navigate`/`browser_eval`),
+  inline web UI (`[webui]`) — wired into the binary (v12).
+- Dependencies (v13): C/assembly allowed for well-maintained security-critical
+  crates; native SSH via `russh` + `ring` in `pico-tools`.
+- Packaging: Dockerfile (verified build), GitHub Actions (fmt/clippy/test, release
+  x86_64, cross-smoke matrix), `docs/SDK.md`, `docs/HARDWARE.md` (cheap 64 MB
+  boards, measured memory budget, cross-compile/minimal-rootfs recipes).
+- v14 in progress: `[tools.ssh]` wiring with owner approval, voice custom CA,
+  loopback russh server tests.
+- Explicitly out of scope (external bridges/runtimes): WhatsApp bridge, Signal,
+  Simplex, BlueBubbles, Buzz, Photon, Raft.
+- Not done: hardware-board validation; live tests against real Telegram/providers/MCP;
+  cross-compiled artifacts actually built and published.
+
+## Proposed roadmap v15–v17 (recommended 2026-12-22 — not yet validated/committed to milestones)
+
+### v15 — User experience
+- Web interface with all tools and approval management.
+- TUI completion (approval prompts `/approve` / `/deny`, tool events).
+- OpenAI Codex native authentication.
+- Semantic memory refreshed automatically (index updated after turns/sessions).
+- `picohermes setup` configuration wizard.
+
+### v16 — Advanced features
+- Full browser automation (multi-step, not just navigate/eval).
+- Persistent tasks and resume after interruption.
+- Multi-agent orchestration.
+- Document handling and voice messages.
+
+### v17 — Open-source launch
+- Prebuilt multi-platform binaries.
+- One-command installation.
+- Comparative benchmark: Hermes, OpenClaw, PicoClaw.
+- Demonstration on a physical 64 MB board.
+
+See `docs/STATUS.md` and `docs/reports/` for measurements.
