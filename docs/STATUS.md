@@ -270,3 +270,30 @@ After the earlier transient stall (guest unreachable over SSH under memory
 pressure, up without reset), the same v17 binary passed the full suite:
 **20 passed, 0 failed** — one-shot peak 4,452,352 B; idle RSS 2,552 KiB;
 idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864 B.
+
+## Wave v17b (2026-12-22) — closing launch blockers
+
+- **AWS Bedrock is a real provider**: `pico-wire::bedrock::BedrockClient` signs
+  Converse requests with SigV4 over rustls (optional CA file, bounded bodies,
+  timeout, credentials from `AWS_*` env or 0600 `key_file`); `[providers.bedrock]`
+  (`region` default us-east-1, `model_id` default `amazon.nova-micro-v1:0`);
+  non-streaming single-message replies, tools not forwarded; doctor line
+  `provider: bedrock region=… model=… creds=env|file|missing`; mock HTTPS tests.
+- **`picohermes import-openclaw`**: tolerant OpenClaw-style import (JSONL
+  conversations → sessions, markdown/JSON memory files → memory store), dry-run
+  default, `--apply`, `--rollback`, `--force` re-apply keeps the original backup;
+  bounded (5000 files / 64 MiB), symlinks refused, path traversal sanitized;
+  `docs/IMPORT-OPENCLAW.md`.
+- **Benchmarks**: `scripts/bench.sh` + `scripts/mock_openai.py` measure the
+  release binary on the build host; `docs/BENCHMARK.md` holds the real numbers
+  (size 5,759,616 B, `--version` median 1.35 ms, doctor median 1.74 ms, idle
+  daemon VmRSS 6,244 kB, one-shot vs local mock 60 ms / 6,736 kB peak RSS) and
+  states that Hermes/OpenClaw/PicoClaw were not measured, with the method for a
+  fair comparison.
+- **64 MB demo runbook**: `docs/DEMO-64MB.md` (asset choice, install, minimal
+  config, cgroup check, checklist) marked NOT YET executed on hardware.
+- Gates: fmt/clippy clean, workspace **998 passed / 0 failed / 1 ignored**,
+  release binary **5,854,984 bytes** host / 5,846,624 bytes Docker; live VM e2e
+  **20/20** on the final binary (one-shot peak 4,435,968 B; idle RSS 2,604 KiB;
+  idle cgroup peak 5,668,864 B; MemAvailable min 12,236 kB; SIGTERM peak
+  6,656,000 B).

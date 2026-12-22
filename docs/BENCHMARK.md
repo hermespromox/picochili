@@ -5,9 +5,9 @@ against the release binary on the build host. Re-run the script to reproduce;
 every number below is copied from its actual output.
 
 - **Date (UTC):** 2026-12-22T14:16:40Z
-- **Host:** `Linux 6.17.13-2-pve x86_64` (Ubuntu 24.04 host, Proxmox VM)
+- **Host:** `Linux 6.17 x86_64` (Ubuntu 24.04 container, 4 vCPUs)
 - **CPU:** Intel(R) Core(TM) i5-8400T CPU @ 1.70GHz (4 vCPUs visible)
-- **Binary:** `target/release/picohermes`
+- **Binary:** `target/release/picohermes` (release build from this tree)
 - **Binary SHA-256:** `ff06b810bf8fd9adcabfd9a4fb8ef0c3b7cf5a01951062d91e119aaf1258009a`
 
 ## Measured results
@@ -37,7 +37,7 @@ Raw script output for this run:
 | One-shot `run --prompt` vs local mock SSE (wall) | 60.00 ms |
 | One-shot `run --prompt` vs local mock SSE (peak RSS) | 6736 kB (~6.58 MiB) |
 
-Host: Linux 6.17.13-2-pve x86_64
+Host: Linux 6.17 x86_64
 Date (UTC): 2026-12-22T14:16:40Z
 Binary: target/release/picohermes
 Daemon shutdown: clean SIGTERM

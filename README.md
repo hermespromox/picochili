@@ -15,6 +15,7 @@ agent cgroup `memory.max = 32 MiB`, swap disabled); heavier capabilities are opt
 Cargo features and may run remotely. Host monitoring is one optional extension.
 
 - Roadmap & architecture: [`docs/ROADMAP.md`](docs/ROADMAP.md)
+- Benchmarks (measured), 64 MB demo runbook, import guide: [`docs/BENCHMARK.md`](docs/BENCHMARK.md), [`docs/DEMO-64MB.md`](docs/DEMO-64MB.md), [`docs/IMPORT-OPENCLAW.md`](docs/IMPORT-OPENCLAW.md)
 - Specification: [`docs/spec/PicoHermes-Spec.md`](docs/spec/PicoHermes-Spec.md) (rev 0.1)
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
 - Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
@@ -39,7 +40,7 @@ Cargo features and may run remotely. Host monitoring is one optional extension.
 | Office documents | `document_read` extracts PDF (text layer), DOCX, XLSX, plus text/markdown/JSON/CSV/HTML; in-memory zip/PDF readers with caps and zip-slip refusals |
 | Tasks | `picohermes tasks list|show|add|run|resume|abandon`: persistent task store, real turn per task, checkpoint, `[tasks] auto_resume` recovery at daemon start |
 | Telegram voice | inbound voice notes are downloaded (<= 10 MiB), transcribed, and answered; optional spoken replies (`[channels.telegram] voice_replies`) |
-| Cloud auth helpers | `pico-wire::sigv4` AWS Signature V4 signer (tested against the AWS vector), Bedrock Converse body/response mapping and endpoint builder (not yet wired into a provider preset) |
+| AWS Bedrock provider | `[providers.bedrock]` (`region`, `model_id`, credentials from `AWS_*` env or a 0600 `key_file`, optional `ca_file`); SigV4-signed Converse API (`pico-wire::sigv4` tested against the AWS vector) — non-streaming replies, tools not forwarded yet |
 | Browser (CDP) | `browser_navigate` / `browser_eval` through a loopback-only CDP client (HTTP discovery + RFC 6455 WebSocket, 16 MiB frame cap) |
 | MCP | stdio + Streamable HTTP client and server (`pico-mcp`); tools exposed as `mcp__{server}__{tool}`, JSON-RPC frames capped at 1 MiB |
 | TUI | `picohermes tui`: scrollback (2000 lines), streaming events, tool/approval event rendering, `/approve <id>` / `/deny <id>` routed to the approval broker |
@@ -55,9 +56,9 @@ Cargo features and may run remotely. Host monitoring is one optional extension.
 | Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
 | Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
 | Channels (v5) | Webhook-driven: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework) — bounded loopback HTTP webhook server with shared secret; polling/TCP: ntfy, IRC, Email (IMAP 993 + SMTP 465/587) |
-| Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; `openai-codex` uses the built-in PKCE login; bedrock, vertex and azure-foundry native auth are detected but not implemented |
+| Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; `openai-codex` uses the built-in PKCE login; `bedrock` is a first-class provider (SigV4); `vertex` and `azure-foundry` native auth are detected but not implemented |
 | Host monitoring (optional) | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
-| Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
+| Migration | `import-hermes --from DIR` (Hermes) and `import-openclaw --from DIR` (OpenClaw-style JSONL sessions + markdown/JSON memories): dry-run by default, `--apply`, `--rollback`, `--force` keeps the original backup; bounded, symlinks refused, never writes to the source |
 | Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
 
 ## CLI
@@ -71,10 +72,12 @@ picohermes daemon --config /etc/picohermes/config.toml
 picohermes status --json
 picohermes sessions list | sessions show <id>
 picohermes skills list | skills propose <name> <file> | skills diff <id> | skills approve <id> | skills rollback <name>
+picohermes tasks list|show|add|run|resume|abandon
 picohermes memory show | add|replace|remove <text> | index | search "query"
 picohermes voice transcribe FILE | voice speak "text" --out FILE [--force]
 picohermes auth login [PROVIDER] | auth status | auth logout [PROVIDER]
 picohermes import-hermes --from DIR [--apply | --rollback]
+picohermes import-openclaw --from DIR [--apply | --rollback] [--force]
 picohermes probe --host ALIAS --once [--json]
 ```
 

@@ -118,3 +118,14 @@ on the same v17 Docker binary (5,751,256 bytes, sha256 `be27fbf8…`):
 - idle daemon: RSS max 2,552 KiB, cgroup peak 5,955,584 bytes
 - MemAvailable min during run: 11,568 kB
 - clean SIGTERM: cgroup peak 6,692,864 bytes, 0 OOM, leftover none
+
+### v17b final binary (2026-12-22, Bedrock provider + OpenClaw import merged)
+
+Docker-built binary 5,846,624 bytes, sha256
+`61e3a5b201ba8fd87a9dc3aa3074b7872509fa80549d3e367e3eae9bb33ad97c`.
+Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 4,435,968 bytes, 0 OOM
+- idle daemon: RSS max 2,604 KiB, cgroup peak 5,668,864 bytes
+- MemAvailable min during run: 12,236 kB
+- clean SIGTERM: cgroup peak 6,656,000 bytes, 0 OOM, leftover none

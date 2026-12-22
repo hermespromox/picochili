@@ -7,9 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ -z "${PICOHERMES_BENCH_BIN:-}" ]]; then
-  if [[ -x target/release/picohermes ]]; then
-    BIN=target/release/picohermes
-  elif [[ -x "${REPO_DIR}/target/release/picohermes" ]]; then
+  if [[ -x "${REPO_DIR}/target/release/picohermes" ]]; then
     BIN="${REPO_DIR}/target/release/picohermes"
   else
     echo "error: no release binary found; build with: cargo build --release --locked --bin picohermes" >&2
