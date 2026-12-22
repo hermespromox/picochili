@@ -617,6 +617,15 @@ pub fn run(
 ) -> Result<Vec<String>, String> {
     let mut io = StdioIo;
     let output = output.unwrap_or_else(default_config_path);
+    // Resolve relative paths so `atomic_write` always has a real parent directory
+    // to fsync (a bare "cfg.toml" would otherwise fail after writing).
+    let output = if output.is_absolute() {
+        output
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("resolve current directory: {e}"))?
+            .join(output)
+    };
     run_with(&mut io, output, non_interactive, force, &|key| {
         std::env::var(key).ok()
     })

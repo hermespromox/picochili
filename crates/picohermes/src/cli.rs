@@ -125,7 +125,7 @@ pub enum Command {
         #[command(subcommand)]
         command: VoiceCommand,
     },
-    /// Read-only Proxmox probe.
+    /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
         host: String,
