@@ -129,3 +129,19 @@ Suite: **20 passed, 0 failed**.
 - idle daemon: RSS max 2,604 KiB, cgroup peak 5,668,864 bytes
 - MemAvailable min during run: 12,236 kB
 - clean SIGTERM: cgroup peak 6,656,000 bytes, 0 OOM, leftover none
+
+### v18 PicoChili 0.2.0 binary (2026-12-22)
+
+Docker-built binary 5,903,800 bytes, sha256
+`e27c882bac88b31094c4dbfc338977e35fb66533985682f2f4ba90bda3791437`, deployed as
+`/usr/local/bin/picochili` (`picochili 0.2.0`). Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 5,521,408 bytes, 0 OOM
+- idle daemon: RSS max 3,000 KiB, cgroup peak 5,750,784 bytes
+- MemAvailable min during run: 12,920 kB
+- clean SIGTERM: cgroup peak 6,397,952 bytes, 0 OOM, leftover none
+
+Two harness-only issues were fixed during the run (not product bugs): the mock
+Telegram state file could be read while truncated, and two assertions still
+matched the old `PicoHermes state=running` banner string; both were updated in
+the lab harness.

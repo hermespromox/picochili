@@ -297,3 +297,33 @@ idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864
   **20/20** on the final binary (one-shot peak 4,435,968 B; idle RSS 2,604 KiB;
   idle cgroup peak 5,668,864 B; MemAvailable min 12,236 kB; SIGTERM peak
   6,656,000 B).
+
+## Wave v18 (2026-12-22) — PicoChili rebrand
+
+- Renamed PicoHermes -> PicoChili everywhere (crate/binary `picochili`, env
+  `PICOCHILI_*`, paths `/etc/picochili` `/var/lib/picochili`
+  `~/.config/picochili` `~/.local/share/picochili`, release assets
+  `picochili-<target>`, repo `github.com/hermespromox/picochili`, version 0.2.0).
+  `import-hermes` and upstream Hermes references unchanged.
+- Backward compatibility: legacy `PICOHERMES_*` env vars still read with one
+  deprecation warning per var; `picochili migrate [--dry-run]` plus automatic
+  startup detection copies legacy config/sessions/memories/credentials/tasks
+  without moving, overwriting or deleting anything (manifest 0600, 5000 files /
+  256 MiB caps, symlink refusal). `docs/MIGRATION.md`.
+- Brand: official PicoChili pixel mascot pack (28 state SVGs + preview) under
+  `assets/brand/mascot/`; emblem/favicon/logos/banner derived from
+  `picochili-logo.svg`; web UI embeds the pixel emblem inline + data-URI
+  favicon (page < 24 KiB); `docs/BRAND.md`.
+- Landing page: `site/` (vanilla HTML/CSS/JS, self-hosted fonts, interactive
+  mascot states, measured benchmarks, live GitHub stars/contributors with
+  fallback) + `.github/workflows/pages.yml`.
+- Gates: fmt/clippy clean, workspace **1012 passed / 0 failed / 1 ignored**.
+- Binaries: host release 5,912,160 B; Docker build 5,903,800 B; cross
+  x86_64-musl 6,023,488 B, aarch64-musl 4,798,184 B, armv7-musl 4,774,228 B,
+  riscv64-gnu 4,567,592 B.
+- Live VM e2e on the 0.2.0 binary: **20 passed, 0 failed** — one-shot peak
+  5,521,408 B, idle daemon RSS max 3,000 KiB, idle cgroup peak 5,750,784 B,
+  MemAvailable min 12,920 kB, SIGTERM peak 6,397,952 B.
+- Bench (host, 0.2.0): binary 5,912,160 B; `--version` median 1.45 ms;
+  `doctor` median 1.88 ms; idle daemon VmRSS 6,260 kB; one-shot vs local mock
+  60 ms / 6,572 kB peak RSS. No regression vs 0.1.0 (1.35-1.45 ms, 6.2 MB RSS).

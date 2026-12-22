@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PicoChili — Ultra-Lightweight Rust AI Agent</title>
-  <meta name="description" content="PicoChili is an ultra-lightweight, open-source Rust AI agent for the smallest computers: one binary, 2.54 MiB idle RSS in a VM, persistent memory, tools, channels and MCP. Small size. Serious heat.">
+  <meta name="description" content="PicoChili is an ultra-lightweight, open-source Rust AI agent for the smallest computers: one binary, 2.93 MiB idle RSS in a VM, persistent memory, tools, channels and MCP. Small size. Serious heat.">
   <meta name="theme-color" content="#101014">
   <link rel="canonical" href="https://hermespromox.github.io/picochili/">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="PicoChili">
   <meta property="og:title" content="PicoChili — Ultra-Lightweight Rust AI Agent">
-  <meta property="og:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.54 MiB idle RSS in a VM, open source and MIT licensed.">
+  <meta property="og:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.93 MiB idle RSS in a VM, open source and MIT licensed.">
   <meta property="og:url" content="https://hermespromox.github.io/picochili/">
   <meta property="og:image" content="https://hermespromox.github.io/picochili/assets/img/og.png">
   <meta property="og:image:width" content="1200">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="PicoChili pixel chili pepper mascot beside the words PicoChili — Small size. Serious heat.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="PicoChili — Ultra-Lightweight Rust AI Agent">
-  <meta name="twitter:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.54 MiB idle RSS in a VM. Small size. Serious heat.">
+  <meta name="twitter:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.93 MiB idle RSS in a VM. Small size. Serious heat.">
   <meta name="twitter:image" content="https://hermespromox.github.io/picochili/assets/img/og.png">
 
   <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
@@ -80,15 +80,15 @@
 
           <dl class="hero-stats">
             <div class="stat">
-              <dt>2.54 MiB</dt>
-              <dd>Idle RSS in VM <span>v17b · 95 MiB reference VM</span></dd>
+              <dt>2.93 MiB</dt>
+              <dd>Idle RSS in VM <span>v18 · 95 MiB reference VM</span></dd>
             </div>
             <div class="stat">
               <dt>~5.9 MB</dt>
-              <dd>Release binary <span>v17b host · 5,854,984 B</span></dd>
+              <dd>Release binary <span>v18 host · 5,912,160 B</span></dd>
             </div>
             <div class="stat">
-              <dt>1.35 ms</dt>
+              <dt>1.45 ms</dt>
               <dd>CLI startup median <span>--version · 20 runs</span></dd>
             </div>
           </dl>
@@ -108,7 +108,7 @@
               <img class="hero-mascot" src="assets/mascot/picochili-idle.svg" width="256" height="256" alt="">
             </div>
             <div class="stage-foot">
-              <span>RSS 2.54 MiB</span>
+              <span>RSS 2.93 MiB</span>
               <span>0700 data</span>
               <span>v0.2.0</span>
             </div>
@@ -471,16 +471,16 @@
                 <tr><th scope="col">Measurement</th><th scope="col">Value</th></tr>
               </thead>
               <tbody>
-                <tr><td>Binary size (<code>picochili</code> release)</td><td>5,759,616 bytes (~5.49 MiB)</td></tr>
-                <tr><td><code>--version</code> startup, median of 20 runs</td><td>1.35 ms (p95 1.50 ms)</td></tr>
-                <tr><td><code>doctor</code> startup, median of 20 runs</td><td>1.74 ms (p95 1.82 ms)</td></tr>
-                <tr><td>Idle <code>daemon</code> VmRSS after 3 s</td><td>6,244 kB (~6.10 MiB)</td></tr>
-                <tr><td>Idle <code>daemon</code> cgroup v2 <code>memory.peak</code></td><td>1,048,576 bytes (~1.00 MiB)*</td></tr>
+                <tr><td>Binary size (<code>picochili</code> release)</td><td>5,912,160 bytes (~5.64 MiB)</td></tr>
+                <tr><td><code>--version</code> startup, median of 20 runs</td><td>1.45 ms (p95 1.58 ms)</td></tr>
+                <tr><td><code>doctor</code> startup, median of 20 runs</td><td>1.88 ms (p95 2.04 ms)</td></tr>
+                <tr><td>Idle <code>daemon</code> VmRSS after 3 s</td><td>6,260 kB (~6.11 MiB)</td></tr>
+                <tr><td>Idle <code>daemon</code> cgroup v2 <code>memory.peak</code></td><td>991,232 bytes (~0.95 MiB)*</td></tr>
                 <tr><td>One-shot <code>run --prompt</code> vs local mock SSE (wall)</td><td>60.00 ms</td></tr>
-                <tr><td>One-shot <code>run --prompt</code> vs local mock SSE (peak RSS)</td><td>6,736 kB (~6.58 MiB)</td></tr>
+                <tr><td>One-shot <code>run --prompt</code> vs local mock SSE (peak RSS)</td><td>6,572 kB (~6.42 MiB)</td></tr>
               </tbody>
             </table>
-            <p class="bench-note">Date (UTC): 2026-12-22T14:16:40Z · Host: Linux 6.17 x86_64, Ubuntu 24.04 container, 4 vCPUs · CPU: Intel Core i5-8400T @ 1.70 GHz · Binary SHA-256: <code>ff06b810…58009a</code></p>
+            <p class="bench-note">Date (UTC): 2026-12-22T15:22:49Z · Host: Linux 6.17 x86_64, Ubuntu 24.04 container, 4 vCPUs · CPU: Intel Core i5-8400T @ 1.70 GHz · Binary SHA-256: <code>4228d372…f857be8</code></p>
             <p class="fineprint">*On this host the cgroup charged only anon/kernel memory; treat <code>memory.peak</code> as a lower bound and VmRSS as the process footprint. Full raw output: <a href="https://github.com/hermespromox/picochili/blob/main/docs/BENCHMARK.md" rel="noopener">docs/BENCHMARK.md</a> · harness: <a href="https://github.com/hermespromox/picochili/blob/main/scripts/bench.sh" rel="noopener">scripts/bench.sh</a>.</p>
           </div>
 
@@ -491,7 +491,7 @@
             </figcaption>
             <svg class="size-chart" viewBox="0 0 480 240" role="img" aria-labelledby="chart-title chart-desc">
               <title id="chart-title">PicoChili release binary size by version</title>
-              <desc id="chart-desc">Host release binary size in megabytes: v11 3.95, v12 4.21, v14 5.44, v15 5.53, v16 5.65, v17 5.75, v17b 5.85. v18 has not been measured yet.</desc>
+              <desc id="chart-desc">Host release binary size in megabytes: v11 3.95, v12 4.21, v14 5.44, v15 5.53, v16 5.65, v17 5.75, v17b 5.85, v18 5.91.</desc>
               <!-- vertical value grid: 0, 2, 4, 6 MB at 50 px per MB from x=118 -->
               <g stroke="#FFF8E7" stroke-opacity=".12" stroke-width="1">
                 <line x1="118" y1="16" x2="118" y2="208"/>
@@ -522,12 +522,12 @@
                 <text x="70" y="170" fill="#FFF8E7" text-anchor="end">v17</text>
                 <rect x="118" y="158" width="288" height="16" fill="#e63946"/>
                 <text x="426" y="170" fill="#B7B0A2">5.75</text>
-                <text x="70" y="196" fill="#FF8261" text-anchor="end">v17b</text>
-                <rect x="118" y="184" width="293" height="16" fill="#FF8261"/>
-                <text x="426" y="196" fill="#FF8261">5.85</text>
+                <text x="70" y="196" fill="#FF8261" text-anchor="end">v18</text>
+                <rect x="118" y="184" width="296" height="16" fill="#FF8261"/>
+                <text x="426" y="196" fill="#FF8261">5.91</text>
               </g>
             </svg>
-            <p class="fineprint">Host build · latest measured: v17b (5,854,984 B) · v18 not yet measured · Docker v17b: 5,846,624 B.</p>
+            <p class="fineprint">Host build · latest measured: v18 (5,912,160 B) · Docker v18: 5,903,800 B.</p>
             <p class="fineprint">Sources: <a href="https://github.com/hermespromox/picochili/blob/main/docs/HARDWARE.md" rel="noopener">docs/HARDWARE.md</a> (v11–v16) and <a href="https://github.com/hermespromox/picochili/blob/main/docs/STATUS.md" rel="noopener">docs/STATUS.md</a> (v17, v17b host builds).</p>
           </figure>
         </div>

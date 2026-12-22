@@ -73,7 +73,7 @@ Build each target locally with cross:
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_INCREMENTAL=0
-export CARGO_TARGET_DIR=~/projects/picochili/target
+export CARGO_TARGET_DIR="$PWD/target"
 export CROSS_CONTAINER_ENGINE=docker
 
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
@@ -88,7 +88,7 @@ Collect the assets and checksums (also works with pre-built binaries named
 ```sh
 scripts/release-assemble.sh dist \
   target/x86_64-unknown-linux-musl \
-  scratch/dist
+  $HOME/picochili-dist
 ```
 
 Create the release manually if the workflow cannot run:

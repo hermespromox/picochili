@@ -257,8 +257,8 @@ echo "| One-shot \`run --prompt\` vs local mock SSE (wall) | ${RUN_WALL_MS} ms |
 echo "| One-shot \`run --prompt\` vs local mock SSE (peak RSS) | ${RUN_RSS_KB} kB (~${RUN_RSS_MIB} MiB) |"
 
 echo
-echo "Host: $(uname -srm)"
+echo "Host: $(uname -s) $(uname -m) (kernel $(uname -r | cut -d- -f1))"
 echo "Date (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "Binary: ${BIN}"
+echo "Binary: ${BIN#"${REPO_DIR}/"}"
 echo "Daemon shutdown: ${DAEMON_EXIT_NOTE}"
 echo "Run output: $(head -c 120 "${WORK}/run.out" | tr '\n' ' ')"

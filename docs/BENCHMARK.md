@@ -101,3 +101,30 @@ For a fair comparison, measure each application on the same host with:
 Report those numbers with the raw harness and scripts so others can reproduce
 them. Until then, do not quote PicoChili numbers as a speed/memory win over
 Hermes, OpenClaw or PicoClaw.
+
+
+## PicoChili 0.2.0 (2026-12-22, rebrand)
+
+Re-measured on the final 0.2.0 binary (same harness, after the PicoChili
+rebrand and legacy-migration code). No regression: startup and RSS are flat
+within noise; the release binary grew ~52 KiB for `import-openclaw`, the
+Bedrock provider and legacy migration support.
+
+```text
+| Measurement | Value |
+|---|---|
+| Binary size (`picochili` release) | 5912160 bytes (~5.64 MiB) |
+| Binary SHA-256 | `4228d372a385e60a9c1bb84162e3e6d11b2f23e59fea9f298d7fcd8b7f857be8` |
+| `--version` startup, median of 20 runs | 1.45 ms (p95 1.58 ms) |
+| `doctor --config <minimal>` startup, median of 20 runs | 1.88 ms (p95 2.04 ms) |
+| Idle `daemon` VmRSS after 3 s | 6260 kB (~6.11 MiB) |
+| Idle `daemon` cgroup v2 `memory.peak` | 991232 bytes (~0.95 MiB) |
+| One-shot `run --prompt` vs local mock SSE (wall) | 60.00 ms |
+| One-shot `run --prompt` vs local mock SSE (peak RSS) | 6572 kB (~6.42 MiB) |
+
+Host: Linux x86_64 (kernel 6.17.13)
+Date (UTC): 2026-12-22T15:22:49Z
+Binary: target/release/picochili
+Daemon shutdown: clean SIGTERM
+Run output: OK.
+```

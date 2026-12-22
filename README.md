@@ -128,14 +128,17 @@ checksum verification, and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ### Prebuilt binaries
 
-Release `v0.1.0` ships static Linux binaries (musl where supported):
+Release `v0.2.0` ships the renamed `picochili-*` Linux binaries (musl where
+supported):
 
 | Asset | Size |
 |---|---|
-| `picochili-x86_64-unknown-linux-musl` | 5,765,376 B |
-| `picochili-aarch64-unknown-linux-musl` | 4,605,600 B |
-| `picochili-armv7-unknown-linux-musleabihf` | 4,557,092 B |
-| `picochili-riscv64gc-unknown-linux-gnu` | 4,366,760 B |
+| `picochili-x86_64-unknown-linux-musl` | 6,023,488 B |
+| `picochili-aarch64-unknown-linux-musl` | 4,798,184 B |
+| `picochili-armv7-unknown-linux-musleabihf` | 4,774,228 B |
+| `picochili-riscv64gc-unknown-linux-gnu` | 4,567,592 B |
+
+(The earlier `v0.1.0` release keeps the historical `picohermes-*` asset names.)
 
 Plus `SHA256SUMS`: <https://github.com/hermespromox/picochili/releases/latest>
 (how releases are cut: [`docs/RELEASE.md`](docs/RELEASE.md)). The binaries are

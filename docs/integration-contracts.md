@@ -1029,7 +1029,7 @@ still refused.
   disabled/unknown-host/mismatch refusal paths and bad key-file permissions that fail
   before any network connect; a loopback SSH server test is optional (russh server
   feature) — only if straightforward with an ephemeral key and in-process config.
-- Verify: export PATH=~/.cargo/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=~/projects/picochili/target;
+- Verify: export PATH="$HOME/.cargo/bin:$PATH" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$REPO/target";
   cargo test -p pico-tools --locked; cargo fmt --all; cargo clippy --workspace --all-targets --locked -- -D warnings;
   cargo test --workspace --locked; cargo build --release --locked --bin picochili and report
   binary size delta. Push feat/ssh-russh.
