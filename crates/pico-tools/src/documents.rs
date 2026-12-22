@@ -44,6 +44,9 @@ pub enum DocFormat {
     Csv,
     Html,
     Log,
+    Pdf,
+    Docx,
+    Xlsx,
 }
 
 impl DocFormat {
@@ -55,6 +58,9 @@ impl DocFormat {
             DocFormat::Csv => "csv",
             DocFormat::Html => "html",
             DocFormat::Log => "log",
+            DocFormat::Pdf => "pdf",
+            DocFormat::Docx => "docx",
+            DocFormat::Xlsx => "xlsx",
         }
     }
 }
@@ -85,6 +91,26 @@ pub fn extract_bytes(
     hint: Option<&str>,
     max_bytes: usize,
 ) -> Result<ExtractedDoc, String> {
+    let cap = if max_bytes == 0 {
+        DEFAULT_DOCUMENT_MAX_BYTES
+    } else {
+        max_bytes
+    };
+    if let Some(format) = sniff_office_format(data, hint)? {
+        let raw = match format {
+            DocFormat::Pdf => crate::office::extract_pdf(data)?,
+            DocFormat::Docx => crate::office::extract_docx(data)?,
+            DocFormat::Xlsx => crate::office::extract_xlsx(data)?,
+            _ => unreachable!("office sniff only returns PDF/DOCX/XLSX"),
+        };
+        let (text, truncated) = cap_text(raw, cap);
+        return Ok(ExtractedDoc {
+            format,
+            text,
+            truncated,
+            bytes_read: data.len(),
+        });
+    }
     if is_binary(data) {
         return Err(BINARY_DOCUMENT_ERROR.to_string());
     }
@@ -96,12 +122,13 @@ pub fn extract_bytes(
             Ok(value) => serde_json::to_string_pretty(&value).unwrap_or(raw),
             Err(_) => raw,
         },
-        DocFormat::Text | DocFormat::Markdown | DocFormat::Csv | DocFormat::Log => raw,
-    };
-    let cap = if max_bytes == 0 {
-        DEFAULT_DOCUMENT_MAX_BYTES
-    } else {
-        max_bytes
+        DocFormat::Text
+        | DocFormat::Markdown
+        | DocFormat::Csv
+        | DocFormat::Log
+        | DocFormat::Pdf
+        | DocFormat::Docx
+        | DocFormat::Xlsx => raw,
     };
     let (text, truncated) = cap_text(text, cap);
     Ok(ExtractedDoc {
@@ -110,6 +137,43 @@ pub fn extract_bytes(
         truncated,
         bytes_read: data.len(),
     })
+}
+
+/// Sniff PDF (`%PDF-`) and zip (`PK\x03\x04`) magic bytes. For zip archives
+/// the `hint` extension picks DOCX vs XLSX; anything else is refused with a
+/// clear error rather than decoded as text.
+fn sniff_office_format(data: &[u8], hint: Option<&str>) -> Result<Option<DocFormat>, String> {
+    if data.starts_with(b"%PDF-") {
+        return Ok(Some(DocFormat::Pdf));
+    }
+    if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
+        let ext = hint
+            .and_then(|hint| {
+                let lower = hint.trim().to_ascii_lowercase();
+                let mime = lower.split(';').next().unwrap_or(&lower).trim();
+                match mime {
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+                        return Some("docx".to_string());
+                    }
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => {
+                        return Some("xlsx".to_string());
+                    }
+                    _ => {}
+                }
+                let base = mime.rsplit(['/', '\\']).next().unwrap_or(mime);
+                base.rsplit_once('.').map(|(_, ext)| ext.to_string())
+            })
+            .unwrap_or_default();
+        return match ext.as_str() {
+            "docx" => Ok(Some(DocFormat::Docx)),
+            "xlsx" => Ok(Some(DocFormat::Xlsx)),
+            _ => Err(
+                "unsupported zip document (expected .docx or .xlsx; provide a file name hint)"
+                    .to_string(),
+            ),
+        };
+    }
+    Ok(None)
 }
 
 fn is_binary(data: &[u8]) -> bool {
@@ -705,5 +769,121 @@ mod tests {
         assert_eq!(specs[0].name, "document_read");
         assert_eq!(specs[0].parameters["required"], json!(["path"]));
         assert_eq!(specs[0].parameters["additionalProperties"], json!(false));
+    }
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out: Vec<u8> = Vec::new();
+        let mut central: Vec<u8> = Vec::new();
+        for (name, data) in entries {
+            let local_offset = out.len() as u32;
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(data).unwrap();
+            let compressed = enc.finish().unwrap();
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&compressed);
+            central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&8u16.to_le_bytes());
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn office_formats_detected_by_magic_and_hint() {
+        let empty_pdf = b"%PDF-1.4\n%%EOF\n";
+        let err = extract_bytes(empty_pdf, Some("x.docx"), 0).unwrap_err();
+        assert!(err.contains("text layer"), "{err}");
+        let pdf_doc = extract_bytes(
+            b"%PDF-1.4\n1 0 obj\n<<>>\nstream\nBT (Hi) Tj ET\nendstream\n%%EOF\n",
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(pdf_doc.format, DocFormat::Pdf);
+        assert_eq!(pdf_doc.text, "Hi");
+
+        let xml =
+            r#"<w:document><w:body><w:p><w:r><w:t>Office</w:t></w:r></w:p></w:body></w:document>"#;
+        let docx = build_zip(&[("word/document.xml", xml.as_bytes())]);
+        let out = extract_bytes(&docx, Some("report.docx"), 0).unwrap();
+        assert_eq!(out.format, DocFormat::Docx);
+        assert_eq!(out.text, "Office");
+        let mime = extract_bytes(
+            &docx,
+            Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            0,
+        )
+        .unwrap();
+        assert_eq!(mime.format, DocFormat::Docx);
+
+        let err = extract_bytes(&docx, Some("archive.zip"), 0).unwrap_err();
+        assert!(err.contains("unsupported zip"), "{err}");
+        let err = extract_bytes(&docx, None, 0).unwrap_err();
+        assert!(err.contains("unsupported zip"), "{err}");
+
+        let shared = r#"<sst><si><t>Hello</t></si></sst>"#;
+        let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>5</v></c></row></sheetData></worksheet>"#;
+        let xlsx = build_zip(&[
+            ("xl/sharedStrings.xml", shared.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ]);
+        let out = extract_bytes(&xlsx, Some("book.xlsx"), 0).unwrap();
+        assert_eq!(out.format, DocFormat::Xlsx);
+        assert_eq!(out.text, "Hello\t5");
+
+        // Truncation applies to office output on a character boundary.
+        let truncated = extract_bytes(&docx, Some("report.docx"), 3).unwrap();
+        assert_eq!(truncated.format, DocFormat::Docx);
+        assert!(truncated.truncated);
+        assert_eq!(truncated.text, "Off");
+    }
+
+    #[test]
+    fn document_read_handles_pdf_office_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = b"%PDF-1.4\nstream\nBT (Hello PDF) Tj ET\nendstream\n%%EOF\n";
+        fs::write(dir.path().join("doc.pdf"), pdf).unwrap();
+        let mut tool = DocumentTool::new(dir.path(), enabled_config(0));
+        let output = parse_ok(tool.execute("document_read", r#"{"path":"doc.pdf"}"#));
+        assert_eq!(output["format"], json!("pdf"));
+        assert_eq!(output["text"], json!("Hello PDF"));
+        assert_eq!(output["truncated"], json!(false));
     }
 }
