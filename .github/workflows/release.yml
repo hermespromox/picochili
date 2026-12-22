@@ -1,0 +1,124 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: fmt + clippy + tests (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: "rust toolchain (rust-toolchain.toml: 1.100.1)"
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: tests
+        run: cargo test --workspace --locked
+
+  build:
+    name: cross build (${{ matrix.target }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - riscv64gc-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - name: "rust toolchain (rust-toolchain.toml: 1.100.1)"
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-${{ matrix.target }}
+      - name: install cross 0.2.5
+        run: cargo install cross --version 0.2.5 --locked
+      - name: cross build
+        env:
+          CROSS_CONTAINER_ENGINE: docker
+        run: cross build --release --locked --target ${{ matrix.target }} --bin picohermes
+      - name: stage asset
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/picohermes" \
+             "dist/picohermes-${{ matrix.target }}"
+          chmod 755 "dist/picohermes-${{ matrix.target }}"
+          file "dist/picohermes-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: picohermes-${{ matrix.target }}
+          path: dist/picohermes-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: collect assets + SHA256SUMS
+        run: |
+          mkdir -p dist
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                   armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-gnu; do
+            cp "artifacts/picohermes-$t" "dist/picohermes-$t"
+            chmod 755 "dist/picohermes-$t"
+          done
+          (cd dist && sha256sum picohermes-* > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: compose release notes
+        run: |
+          {
+            echo "Static/cross-built picohermes binaries for ${{ github.ref_name }}."
+            echo
+            echo "## Checksums (SHA256SUMS)"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+            echo
+            echo "## README"
+            cat README.md
+            if [ -f LICENSE ]; then
+              echo
+              echo "## LICENSE"
+              cat LICENSE
+            fi
+          } > release-notes.md
+      - name: create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "picohermes ${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md \
+            dist/picohermes-x86_64-unknown-linux-musl \
+            dist/picohermes-aarch64-unknown-linux-musl \
+            dist/picohermes-armv7-unknown-linux-musleabihf \
+            dist/picohermes-riscv64gc-unknown-linux-gnu \
+            dist/SHA256SUMS
