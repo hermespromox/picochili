@@ -345,8 +345,7 @@ impl TelegramHandler for DaemonTelegramHandler {
             match turn_tx.try_send(request) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
-                    let busy =
-                        "PicoChili is busy: the turn queue is full. Health checks continue.";
+                    let busy = "PicoChili is busy: the turn queue is full. Health checks continue.";
                     let _ = enqueue_outbox(&outbox_tx, chat_id, "control:busy", busy, false).await;
                 }
                 Err(TrySendError::Closed(_)) => {

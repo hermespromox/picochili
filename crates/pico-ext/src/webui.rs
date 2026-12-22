@@ -39,7 +39,7 @@ pub const DEFAULT_PATH: &str = "/";
 /// Default page title.
 pub const DEFAULT_TITLE: &str = "PicoChili";
 /// Minimal URL-encoded SVG favicon (PicoChili emblem, chili-red and green palette).
-pub const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2016%2016'%3E%3Cpath%20d%3D'M9.6%201.2c.2%201.2-.1%202.3-.8%203.3'%20fill%3D'none'%20stroke%3D'%2316A34A'%20stroke-width%3D'2.4'%20stroke-linecap%3D'round'%2F%3E%3Cpath%20d%3D'M6.9%204.1c4.1-.9%207.2%201.8%206.9%205.5-.3%203.4-3.2%205.5-7.8%205.6-1.1%200-1.4-1.3-.5-1.9%202.4-1.7%202.9-3.8%201.5-6.1-.8-1.3-.8-2.8.1-3.1Z'%20fill%3D'%23E63946'%20stroke%3D'%2318181B'%20stroke-width%3D'1.5'%20stroke-linejoin%3D'round'%2F%3E%3C%2Fsvg%3E";
+pub const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20shape-rendering%3D%22crispEdges%22%3E%3Cpath%20fill%3D%22%23361B26%22%20d%3D%22M19%201h4v1H19zM17%202h2v1H17zM23%202h1v1H23zM16%203h1v1H16zM23%203h1v1H23zM15%204h1v1H15zM20%204h3v1H20zM15%205h1v1H15zM19%205h1v1H19zM14%206h7v1H14zM12%207h2v1H12zM21%207h2v1H21zM11%208h1v1H11zM23%208h1v1H23zM10%209h1v1H10zM24%209h1v1H24zM9%2010h1v1H9zM25%2010h1v1H25zM9%2011h1v1H9zM25%2011h1v1H25zM9%2012h1v1H9zM25%2012h1v1H25zM9%2013h1v1H9zM25%2013h1v1H25zM9%2014h1v1H9zM25%2014h1v1H25zM9%2015h1v1H9zM24%2015h1v1H24zM9%2016h1v1H9zM24%2016h1v1H24zM8%2017h1v1H8zM23%2017h1v1H23zM8%2018h1v1H8zM23%2018h1v1H23zM7%2019h1v1H7zM22%2019h1v1H22zM6%2020h1v1H6zM21%2020h1v1H21zM5%2021h1v1H5zM20%2021h1v1H20zM4%2022h1v1H4zM19%2022h1v1H19zM3%2023h1v1H3zM17%2023h2v1H17zM2%2024h1v1H2zM14%2024h3v1H14zM2%2025h1v1H2zM11%2025h3v1H11zM2%2026h1v1H2zM7%2026h4v1H7zM3%2027h4v1H3z%22%20%2F%3E%3Cpath%20fill%3D%22%23176341%22%20d%3D%22M19%202h1v1H19zM17%203h1v1H17zM16%204h1v1H16zM16%205h1v1H16zM15%207h5v1H15z%22%20%2F%3E%3Cpath%20fill%3D%22%23319A57%22%20d%3D%22M20%202h3v1H20zM18%203h1v1H18zM22%203h1v1H22zM17%204h1v1H17zM19%204h1v1H19zM17%205h2v1H17zM17%208h2v1H17z%22%20%2F%3E%3Cpath%20fill%3D%22%2383D66B%22%20d%3D%22M19%203h3v1H19zM18%204h1v1H18z%22%20%2F%3E%3Cpath%20fill%3D%22%23EF4136%22%20d%3D%22M14%207h1v1H14zM12%208h2v1H12zM19%208h2v1H19zM11%209h2v1H11zM16%209h6v1H16zM10%2010h2v1H10zM15%2010h8v1H15zM11%2011h1v1H11zM15%2011h8v1H15zM11%2012h1v1H11zM13%2012h10v1H13zM11%2013h1v1H11zM13%2013h10v1H13zM11%2014h12v1H11zM11%2015h11v1H11zM11%2016h11v1H11zM10%2017h11v1H10zM10%2018h11v1H10zM9%2019h11v1H9zM8%2020h11v1H8zM7%2021h9v1H7zM6%2022h2v1H6zM9%2022h6v1H9zM5%2023h2v1H5zM8%2023h5v1H8zM4%2024h1v1H4zM7%2024h3v1H7zM5%2025h2v1H5z%22%20%2F%3E%3Cpath%20fill%3D%22%23B52532%22%20d%3D%22M20%207h1v1H20zM21%208h2v1H21zM22%209h2v1H22zM23%2010h2v1H23zM23%2011h2v1H23zM23%2012h2v1H23zM23%2013h2v1H23zM23%2014h2v1H23zM22%2015h2v1H22zM22%2016h2v1H22zM21%2017h2v1H21zM21%2018h2v1H21zM20%2019h2v1H20zM19%2020h2v1H19zM16%2021h4v1H16zM15%2022h4v1H15zM13%2023h4v1H13zM10%2024h4v1H10zM7%2025h4v1H7zM3%2026h4v1H3z%22%20%2F%3E%3Cpath%20fill%3D%22%23FF8261%22%20d%3D%22M14%208h3v1H14zM13%209h3v1H13zM12%2010h1v1H12zM14%2010h1v1H14zM13%2011h2v1H13zM8%2022h1v1H8zM7%2023h1v1H7zM5%2024h2v1H5zM4%2025h1v1H4z%22%20%2F%3E%3Cpath%20fill%3D%22%23FFA58A%22%20d%3D%22M13%2010h1v1H13zM12%2011h1v1H12zM12%2012h1v1H12zM12%2013h1v1H12z%22%20%2F%3E%3Cpath%20fill%3D%22%23D92F34%22%20d%3D%22M10%2011h1v1H10zM10%2012h1v1H10zM10%2013h1v1H10zM10%2014h1v1H10zM10%2015h1v1H10zM10%2016h1v1H10zM9%2017h1v1H9zM9%2018h1v1H9zM8%2019h1v1H8zM7%2020h1v1H7zM6%2021h1v1H6zM5%2022h1v1H5zM4%2023h1v1H4zM3%2024h1v1H3zM3%2025h1v1H3z%22%20%2F%3E%3C%2Fsvg%3E";
 /// Default accepted prompt size in bytes.
 pub const DEFAULT_MAX_PROMPT_BYTES: usize = 4096;
 /// Default accepted reply size in bytes.
@@ -453,7 +453,7 @@ header h1{{margin:0;font-size:1.05rem}}
 </style>
 </head>
 <body>
-<header><svg viewBox="0 0 16 16" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9.6 1.2c.2 1.2-.1 2.3-.8 3.3" fill="none" stroke="#16A34A" stroke-width="2.4" stroke-linecap="round"/><path d="M6.9 4.1c4.1-.9 7.2 1.8 6.9 5.5-.3 3.4-3.2 5.5-7.8 5.6-1.1 0-1.4-1.3-.5-1.9 2.4-1.7 2.9-3.8 1.5-6.1-.8-1.3-.8-2.8.1-3.1Z" fill="#E63946" stroke="#18181B" stroke-width="1.5" stroke-linejoin="round"/></svg><h1>{title_html}</h1></header>
+<header><svg viewBox="0 0 32 32" width="28" height="28" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill="#361B26" d="M19 1h4v1H19zM17 2h2v1H17zM23 2h1v1H23zM16 3h1v1H16zM23 3h1v1H23zM15 4h1v1H15zM20 4h3v1H20zM15 5h1v1H15zM19 5h1v1H19zM14 6h7v1H14zM12 7h2v1H12zM21 7h2v1H21zM11 8h1v1H11zM23 8h1v1H23zM10 9h1v1H10zM24 9h1v1H24zM9 10h1v1H9zM25 10h1v1H25zM9 11h1v1H9zM25 11h1v1H25zM9 12h1v1H9zM25 12h1v1H25zM9 13h1v1H9zM25 13h1v1H25zM9 14h1v1H9zM25 14h1v1H25zM9 15h1v1H9zM24 15h1v1H24zM9 16h1v1H9zM24 16h1v1H24zM8 17h1v1H8zM23 17h1v1H23zM8 18h1v1H8zM23 18h1v1H23zM7 19h1v1H7zM22 19h1v1H22zM6 20h1v1H6zM21 20h1v1H21zM5 21h1v1H5zM20 21h1v1H20zM4 22h1v1H4zM19 22h1v1H19zM3 23h1v1H3zM17 23h2v1H17zM2 24h1v1H2zM14 24h3v1H14zM2 25h1v1H2zM11 25h3v1H11zM2 26h1v1H2zM7 26h4v1H7zM3 27h4v1H3z" /><path fill="#176341" d="M19 2h1v1H19zM17 3h1v1H17zM16 4h1v1H16zM16 5h1v1H16zM15 7h5v1H15z" /><path fill="#319A57" d="M20 2h3v1H20zM18 3h1v1H18zM22 3h1v1H22zM17 4h1v1H17zM19 4h1v1H19zM17 5h2v1H17zM17 8h2v1H17z" /><path fill="#83D66B" d="M19 3h3v1H19zM18 4h1v1H18z" /><path fill="#EF4136" d="M14 7h1v1H14zM12 8h2v1H12zM19 8h2v1H19zM11 9h2v1H11zM16 9h6v1H16zM10 10h2v1H10zM15 10h8v1H15zM11 11h1v1H11zM15 11h8v1H15zM11 12h1v1H11zM13 12h10v1H13zM11 13h1v1H11zM13 13h10v1H13zM11 14h12v1H11zM11 15h11v1H11zM11 16h11v1H11zM10 17h11v1H10zM10 18h11v1H10zM9 19h11v1H9zM8 20h11v1H8zM7 21h9v1H7zM6 22h2v1H6zM9 22h6v1H9zM5 23h2v1H5zM8 23h5v1H8zM4 24h1v1H4zM7 24h3v1H7zM5 25h2v1H5z" /><path fill="#B52532" d="M20 7h1v1H20zM21 8h2v1H21zM22 9h2v1H22zM23 10h2v1H23zM23 11h2v1H23zM23 12h2v1H23zM23 13h2v1H23zM23 14h2v1H23zM22 15h2v1H22zM22 16h2v1H22zM21 17h2v1H21zM21 18h2v1H21zM20 19h2v1H20zM19 20h2v1H19zM16 21h4v1H16zM15 22h4v1H15zM13 23h4v1H13zM10 24h4v1H10zM7 25h4v1H7zM3 26h4v1H3z" /><path fill="#FF8261" d="M14 8h3v1H14zM13 9h3v1H13zM12 10h1v1H12zM14 10h1v1H14zM13 11h2v1H13zM8 22h1v1H8zM7 23h1v1H7zM5 24h2v1H5zM4 25h1v1H4z" /><path fill="#FFA58A" d="M13 10h1v1H13zM12 11h1v1H12zM12 12h1v1H12zM12 13h1v1H12z" /><path fill="#D92F34" d="M10 11h1v1H10zM10 12h1v1H10zM10 13h1v1H10zM10 14h1v1H10zM10 15h1v1H10zM10 16h1v1H10zM9 17h1v1H9zM9 18h1v1H9zM8 19h1v1H8zM7 20h1v1H7zM6 21h1v1H6zM5 22h1v1H5zM4 23h1v1H4zM3 24h1v1H3zM3 25h1v1H3z" /></svg><h1>{title_html}</h1></header>
 <section id="panels">
 <div class="panel" id="tools-panel">
 <h2>Tools</h2>
@@ -728,7 +728,7 @@ mod tests {
         assert!(html.contains(&format!(
             "<link rel=\"icon\" type=\"image/svg+xml\" href=\"{FAVICON_DATA_URI}\">"
         )));
-        assert!(html.contains("<header><svg viewBox=\"0 0 16 16\""));
+        assert!(html.contains("<header><svg viewBox=\"0 0 32 32\""));
         assert_eq!(html.matches("<link").count(), 1);
         assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
 
@@ -767,9 +767,10 @@ mod tests {
         assert!(
             html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,")
         );
-        assert!(html.contains("<header><svg viewBox=\"0 0 16 16\""));
-        assert!(html.contains("fill=\"#E63946\""));
-        assert!(html.contains("stroke=\"#16A34A\""));
+        assert!(html.contains("<header><svg viewBox=\"0 0 32 32\""));
+        assert!(html.contains("fill=\"#EF4136\""));
+        assert!(html.contains("fill=\"#319A57\""));
+        assert!(html.contains("shape-rendering=\"crispEdges\""));
         assert_eq!(html.matches("<link").count(), 1);
         assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
         assert!(html.len() < 32 * 1024, "page is {} bytes", html.len());

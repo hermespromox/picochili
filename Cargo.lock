@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "pico-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "pico-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "pico-ext"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pico-wire",
  "serde",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "pico-gateway"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "pico-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pico-agent",
  "pico-wire",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "pico-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "pico-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "pico-agent",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "pico-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "pico-wire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hmac 0.12.1",
  "rcgen",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "picochili"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "pico-agent",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rcgen",
  "rustls",

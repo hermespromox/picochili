@@ -266,10 +266,7 @@ fn codex_callback_bind_addr_and_manual_query_helpers() {
         "https://auth.example/authorize",
         "https://auth.example/token",
     );
-    assert_eq!(
-        picochili::auth::callback_bind_addr(&flow),
-        "127.0.0.1:1455"
-    );
+    assert_eq!(picochili::auth::callback_bind_addr(&flow), "127.0.0.1:1455");
     assert_eq!(
         picochili::auth::manual_callback_query(
             "http://localhost:1455/auth/callback?code=abc&state=xyz#frag"

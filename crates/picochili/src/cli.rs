@@ -1711,12 +1711,7 @@ storage_mib = 4
     fn config_errors_map_to_exit_2_without_secret_contents() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let missing = dir.join("does-not-exist-config.toml");
-        let cli = parse(&[
-            "picochili",
-            "doctor",
-            "--config",
-            missing.to_str().unwrap(),
-        ]);
+        let cli = parse(&["picochili", "doctor", "--config", missing.to_str().unwrap()]);
         let err = dispatch(&cli).unwrap_err();
         assert_eq!(err.exit, ExitCode::UsageConfig);
         assert_eq!(err.kind, "config");
