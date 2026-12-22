@@ -20,4 +20,5 @@ default = ["ssh"]
 ssh = ["dep:russh"]
 
 [dev-dependencies]
+rand = "0.10"
 tempfile = "3.15"

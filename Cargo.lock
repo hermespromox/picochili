@@ -1401,6 +1401,7 @@ version = "0.1.0"
 dependencies = [
  "pico-agent",
  "pico-wire",
+ "rand",
  "russh",
  "serde",
  "serde_json",
