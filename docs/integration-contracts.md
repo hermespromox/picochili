@@ -1193,3 +1193,74 @@ and say so). Own ONLY crates/picohermes/**.
 Tests: wizard scripted input → valid config (and abort), auto-refresh timing/coalesce,
 webui tools/approvals/decide against fake broker, tui submit_command, codex auth login
 with a local mock HTTPS token server + loopback callback (or --manual path).
+
+---
+
+# Addendum v16 — advanced features wave (2026-12-22)
+
+## `pico-ext::automation` — full browser automation (owner: browser-auto)
+
+- New module `crates/pico-ext/src/automation.rs` (exported), built on `cdp::CdpClient`
+  (loopback ws only, unchanged). Script model:
+  `Step` enum (serde snake_case): `Navigate{url}`, `Click{selector}`, `Type{selector,
+  text}`, `WaitFor{selector: Option<String>, text: Option<String>, ms: Option<u64>}`
+  (exactly one of the three), `Eval{expression}`, `ExtractText`.
+  `Limits{max_steps=16, step_timeout_ms=10_000, total_timeout_ms=60_000, max_text_bytes=16_384}`.
+  `StepResult{index, ok, value: Option<String>, error: Option<String>}`.
+  `run_steps(client: &mut CdpClient, steps: &[Step], limits: &Limits) -> Vec<StepResult>`
+  executing sequentially, stopping at the first failed step, enforcing step/total
+  timeouts and text caps; JS helpers must use `Runtime.evaluate` with
+  `awaitPromise`+`returnByValue` (poll loop for WaitFor selector/text, bounded 50 ms
+  interval), inputs are JSON-escaped in expressions, selectors/text <= 1024 B.
+  `parse_script(json: &str) -> Result<Vec<Step>, String>` (reject > max_steps, unknown
+  fields, empty selector/expression, non-http(s) Navigate urls).
+- Tests against an in-process loopback mock WS/CDP server (reuse the existing mock
+  from cdp.rs tests): navigate+extract, click, type, waitFor timeout, eval error,
+  step failure stops the run, caps, parse rejections.
+
+## `pico-store::tasks` — persistent tasks with resume (owner: tasks-store)
+
+- New `crates/pico-store/src/tasks.rs`: `TaskStatus::{Pending, Running, Paused, Done,
+  Failed, Interrupted}` (kebab-case serde), `TaskStep{label, done: bool}`,
+  `Task{id, title, status, steps: Vec<TaskStep>, checkpoint: Option<String>,
+  attempts: u32, created_at: u64, updated_at: u64}`.
+  `TaskStore::new(dir)` (creates dir 0700): `put(&Task)`/`get(id)`/`list()` (sorted by
+  updated_at desc, max 500 stored, refuse beyond)/`update(id, |t| ..)`/`remove(id)`/
+  `recover_interrupted()` (any `running` task becomes `interrupted`, attempts += 1 on
+  resume)/`next_step(&Task) -> Option<usize>`/`complete_step(&mut Task, idx)`.
+  Validation: id `[A-Za-z0-9._-]{1,64}`, title <= 256 B, steps <= 64 labels <= 256 B,
+  checkpoint <= 64 KiB, timestamps non-decreasing. Atomic temp+rename 0600 files
+  `<id>.json`, bounded file 128 KiB on load, corrupt files skipped and reported.
+- Tests: round-trip, list order, caps, invalid ids/timestamps, recover_interrupted,
+  step progression, corrupt/oversized files.
+
+## `pico-agent::orchestrator` — multi-agent orchestration (owner: orchestrator)
+
+- New `crates/pico-agent/src/orchestrator.rs`: `OrchestratorMode::{Sequential, Parallel}`,
+  `FailurePolicy::{ContinueOnError, FailFast}`, `OrchestratedAgent{name, prompt,
+  spec: SubAgentSpec}`, `OrchestrationPlan{agents: Vec<OrchestratedAgent> (<= 8),
+  mode, failure_policy, budget: DelegationBudget}`,
+  `trait AgentRunner: Send + Sync { fn run(&self, agent: &OrchestratedAgent) -> Result<String, String>; }`,
+  `AgentOutcome{name, ok, summary, error}`, `OrchestrationResult{outcomes}`,
+  `Orchestrator::run(plan, runner: &dyn AgentRunner) -> OrchestrationResult`:
+  Sequential runs in order; Parallel uses scoped threads capped at 4 concurrent, each
+  with the per-agent turn limit from its spec (spec defaults 4 turns / 8192 B), shared
+  budget enforced (agents beyond budget → outcome ok=false "delegation budget exhausted"),
+  FailFast stops scheduling after first failure; results returned in plan order.
+- Tests with fake runners (threads safe): sequential order, parallel capped, budget
+  exhaustion, fail-fast vs continue, result ordering, empty plan, > 8 agents refused.
+
+## `pico-tools::documents` — document handling (owner: documents)
+
+- New `crates/pico-tools/src/documents.rs`: `DocFormat::{Text, Markdown, Json, Csv,
+  Html, Log}`, `ExtractedDoc{format, text, truncated, bytes_read}`,
+  `extract_bytes(data: &[u8], hint: Option<&str>, max_bytes) -> Result<ExtractedDoc,
+  String>`: binary sniff (NUL byte or >30% non-printable → "binary document
+  unsupported"), UTF-8 lossy decode, HTML → text (strip script/style, tags → spaces;
+  no new deps), JSON compact check + pretty pass-through, CSV/TSV pass-through,
+  caps to max_bytes (default 64 KiB) with `truncated`. `DocumentTool` ToolExecutor:
+  spec `document_read` args `{"path":"relative"}` confined to workspace (reuse the
+  workspace path policy used by read_file; refuse secret/device names), output JSON
+  `{format,text,truncated}`; disabled when not configured (ExecutionPolicy style as in
+  existing tools). Tests: each format, binary refusal, truncation, workspace escape
+  refusal, secret name refusal, bad args.
