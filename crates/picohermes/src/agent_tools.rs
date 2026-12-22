@@ -19,12 +19,14 @@ use pico_tools::Workspace;
 use serde_json::json;
 
 use crate::approvals::{GatedTerminal, GatedWorkspace, WriteGate};
+use crate::browser_tool::BrowserTools;
 use crate::config::{Config, TerminalToolsConfig, WebSearchKind};
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;
 use crate::paths::RuntimePaths;
 use crate::run::{build_tool_workspace, RunError};
+use crate::semantic_cli::MemorySearchTool;
 use crate::skill_tool::SkillToolBackend;
 use crate::subagent_tool::{delegate_spec, run_delegate};
 
@@ -35,6 +37,8 @@ pub struct AgentTools {
     skill: SkillTool<SkillToolBackend>,
     web: Option<WebTools>,
     terminal: Option<GatedTerminal>,
+    semantic: Option<MemorySearchTool>,
+    browser: Option<BrowserTools>,
     notices: Arc<Mutex<Vec<String>>>,
     hooks: Option<HookRegistry>,
     mcp: Option<McpRuntime>,
@@ -59,6 +63,8 @@ impl AgentTools {
             skill,
             web: None,
             terminal: None,
+            semantic: None,
+            browser: None,
             notices,
             hooks: None,
             mcp: None,
@@ -111,6 +117,16 @@ impl AgentTools {
                 Some(terminal) => terminal.execute(name, arguments_json),
                 None => ToolOutcome::Denied("terminal tool is disabled".to_string()),
             },
+            "memory_search" => match &self.semantic {
+                Some(tool) => tool.execute(arguments_json),
+                None => ToolOutcome::Denied(
+                    "memory_search is disabled (enable [memory.semantic])".to_string(),
+                ),
+            },
+            "browser_navigate" | "browser_eval" => match &mut self.browser {
+                Some(browser) => browser.execute(name, arguments_json),
+                None => ToolOutcome::Denied("browser tools are not enabled".to_string()),
+            },
             _ => self.workspace.execute(name, arguments_json),
         }
     }
@@ -137,6 +153,12 @@ impl ToolExecutor for AgentTools {
         }
         if let Some(mcp) = &self.mcp {
             specs.extend(mcp.specs());
+        }
+        if self.semantic.is_some() {
+            specs.push(MemorySearchTool::spec());
+        }
+        if let Some(browser) = &self.browser {
+            specs.extend(browser.specs());
         }
         if self.subagent_enabled {
             specs.push(delegate_spec());
@@ -331,6 +353,17 @@ fn build_agent_tools_inner(
         tools.terminal = Some(GatedTerminal::new(terminal, gate));
     }
 
+    if config.tools.browser.enabled {
+        tools.browser = Some(BrowserTools::new(config.tools.browser.clone()));
+    }
+
+    if config.memory.semantic.enabled {
+        let embedder = crate::semantic_cli::build_embedder(config)
+            .map_err(|msg| RunError::new(ExitCode::UsageConfig, "memory", msg))?;
+        let tool = MemorySearchTool::new(&config.memory.semantic, paths, Arc::new(embedder));
+        tools.semantic = Some(tool);
+    }
+
     Ok(tools)
 }
 
@@ -416,6 +449,7 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
     #[test]
     fn mcp_prefixed_tools_are_denied_when_not_connected() {
         let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
         let config = config_with_hooks(tmp.path(), "");
         let paths = RuntimePaths::from_config(&config);
         let mut tools =
@@ -425,5 +459,49 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
         // Unused imports in this test module are avoided by touching helpers.
         let _ = build_tool_workspace(&config, &paths);
         let _ = RunError::new(ExitCode::UsageConfig, "t", "t");
+    }
+
+    #[test]
+    fn browser_and_semantic_tools_are_gated_by_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        let mut config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+
+        let mut disabled = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&disabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        for absent in ["browser_navigate", "browser_eval", "memory_search"] {
+            assert!(!names.iter().any(|n| n == absent), "{names:?}");
+        }
+        assert!(matches!(
+            disabled.execute("browser_navigate", r#"{"url":"https://example.com"}"#),
+            ToolOutcome::Denied(_)
+        ));
+        assert!(matches!(
+            disabled.execute("browser_eval", r#"{"expression":"1"}"#),
+            ToolOutcome::Denied(_)
+        ));
+        assert!(matches!(
+            disabled.execute("memory_search", r#"{"query":"x"}"#),
+            ToolOutcome::Denied(_)
+        ));
+
+        config.tools.browser.enabled = true;
+        let mut enabled = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&enabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        for expected in ["browser_navigate", "browser_eval"] {
+            assert!(names.iter().any(|n| n == expected), "{names:?}");
+        }
+        // Invalid arguments are tool errors, not a disabled denial.
+        assert!(matches!(
+            enabled.execute("browser_navigate", r#"{"url":""}"#),
+            ToolOutcome::Err(_)
+        ));
     }
 }

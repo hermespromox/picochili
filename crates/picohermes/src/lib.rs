@@ -4,11 +4,13 @@
 //! 6 storage/recovery fault.
 #![forbid(unsafe_code)]
 
+pub mod a2a_web;
 pub mod adapters;
 pub mod agent_tools;
 pub mod approvals;
 pub mod attachments_cli;
 pub mod auth;
+pub mod browser_tool;
 pub mod cli;
 pub mod config;
 pub mod daemon;
@@ -21,17 +23,22 @@ pub mod paths;
 pub mod probe_cli;
 pub mod redact;
 pub mod run;
+pub mod semantic_cli;
 pub mod sessions;
 pub mod skill_tool;
 pub mod skills_cli;
 pub mod status;
 pub mod subagent_tool;
 pub mod tui_cmd;
+pub mod turn_runner;
+pub mod voice_cli;
+pub mod webui_web;
 
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{
-    ChannelConfig, ChannelsConfig, Config, ConfigError, HostConfig, LimitsConfig, ModelTurnsStatus,
-    ProviderConfig, TelegramConfig,
+    A2aConfig, A2aSkillConfig, BrowserToolsConfig, ChannelConfig, ChannelsConfig, Config,
+    ConfigError, HostConfig, LimitsConfig, MemoryConfig, ModelTurnsStatus, ProviderConfig,
+    SemanticConfig, TelegramConfig, VoiceConfig, WebUiConfig as WebUiSectionConfig,
 };
 pub use exit::ExitCode;
 pub use redact::{redact_secrets, Redactor, REDACTED};

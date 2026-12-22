@@ -33,6 +33,16 @@ pub struct StatusSnapshot {
     /// Active provider label `kind:model` (no secrets).
     #[serde(default)]
     pub active_provider: String,
+    #[serde(default)]
+    pub semantic_enabled: bool,
+    #[serde(default)]
+    pub voice_configured: bool,
+    #[serde(default)]
+    pub a2a_enabled: bool,
+    #[serde(default)]
+    pub browser_enabled: bool,
+    #[serde(default)]
+    pub webui_enabled: bool,
 }
 
 impl StatusSnapshot {
@@ -61,6 +71,11 @@ impl StatusSnapshot {
             queue_depth: config.limits.queue_depth,
             last_error: None,
             active_provider: format!("{}:{}", config.provider.kind, config.provider.model),
+            semantic_enabled: config.memory.semantic.enabled,
+            voice_configured: config.voice.configured(),
+            a2a_enabled: config.a2a.enabled,
+            browser_enabled: config.tools.browser.enabled,
+            webui_enabled: config.webui.enabled,
         }
     }
 }
@@ -175,6 +190,46 @@ pub fn status_lines(
                 lines.push(format!("channels: {}", snap.channels.join(", ")));
             }
             lines.push(format!("hosts: {}", snap.hosts.join(", ")));
+            lines.push(format!(
+                "semantic: {}",
+                if snap.semantic_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ));
+            lines.push(format!(
+                "voice: {}",
+                if snap.voice_configured {
+                    "configured"
+                } else {
+                    "disabled"
+                }
+            ));
+            lines.push(format!(
+                "a2a: {}",
+                if snap.a2a_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ));
+            lines.push(format!(
+                "tools.browser: {}",
+                if snap.browser_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ));
+            lines.push(format!(
+                "webui: {}",
+                if snap.webui_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ));
             if !snap.active_provider.is_empty() {
                 lines.push(format!("active_provider: {}", snap.active_provider));
             }

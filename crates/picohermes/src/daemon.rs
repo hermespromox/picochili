@@ -31,6 +31,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::oneshot;
 
+use crate::a2a_web::A2aWebhookHandler;
 use crate::adapters::{
     build_chat_api, http_client_with_ca, ChannelWebhookHandler, EmailChatApi, FileChatState,
     GoogleChatSender, IrcChatApi, LineSender, NtfyChatApi, SmsSender, TeamsSender,
@@ -49,6 +50,8 @@ use crate::paths::{
 use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_streaming, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
+use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
+use crate::webui_web::build_webui;
 
 #[derive(Debug)]
 pub struct DaemonError {
@@ -1292,6 +1295,116 @@ struct ChannelRuntime<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn start_external_webhook(
+    name: &'static str,
+    bind: String,
+    path: String,
+    secret: String,
+    handler: Arc<dyn WebhookHandler + Send + Sync>,
+    status: &Arc<Mutex<StatusSnapshot>>,
+    webhook_stop: &Arc<AtomicBool>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) {
+    let webhook_config = WebhookConfig {
+        bind,
+        path,
+        secret,
+        ..WebhookConfig::default()
+    };
+    let status_for_server = status.clone();
+    let stop_flag = Arc::clone(webhook_stop);
+    handles.push(tokio::task::spawn_local(async move {
+        if let Err(err) = pico_wire::webhook::serve(webhook_config, handler, stop_flag).await {
+            status_update(&status_for_server, |s| {
+                s.last_error = Some(format!("{name} webhook: {err}"));
+            });
+        }
+    }));
+}
+
+fn start_a2a_and_webui(
+    config: &Config,
+    paths: &RuntimePaths,
+    status: &Arc<Mutex<StatusSnapshot>>,
+    webhook_stop: &Arc<AtomicBool>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) {
+    if config.a2a.enabled {
+        let secret_path = config.a2a.secret_file.as_deref();
+        let secret = match secret_path {
+            Some(path) => required_secret(path, "a2a secret_file"),
+            None => Err("a2a.secret_file is not configured".to_string()),
+        };
+        match secret {
+            Ok(secret) => {
+                let runner: Option<Arc<dyn ReadOnlyTurnRunner>> = if config.a2a.run_turn {
+                    Some(Arc::new(DaemonTurnRunner::new(
+                        config,
+                        paths,
+                        "a2a",
+                        config.limits.turn_timeout_secs,
+                    )))
+                } else {
+                    None
+                };
+                let handler: Arc<dyn WebhookHandler + Send + Sync> =
+                    Arc::new(A2aWebhookHandler::new(config, runner));
+                start_external_webhook(
+                    "a2a",
+                    config.a2a.bind.clone(),
+                    config.a2a.path.clone(),
+                    secret,
+                    handler,
+                    status,
+                    webhook_stop,
+                    handles,
+                );
+            }
+            Err(err) => {
+                status_update(status, |s| {
+                    s.last_error = Some(format!("a2a: {err}"));
+                });
+            }
+        }
+    }
+    if config.webui.enabled {
+        let secret_path = config.webui.secret_file.as_deref();
+        let secret = match secret_path {
+            Some(path) => required_secret(path, "webui secret_file"),
+            None => Err("webui.secret_file is not configured".to_string()),
+        };
+        match secret {
+            Ok(secret) => {
+                let runner: Arc<dyn ReadOnlyTurnRunner> = Arc::new(DaemonTurnRunner::new(
+                    config,
+                    paths,
+                    "webui",
+                    config.limits.turn_timeout_secs,
+                ));
+                let server_secret = secret.clone();
+                let ui = build_webui(config, secret, runner);
+                let handler: Arc<dyn WebhookHandler + Send + Sync> = Arc::new(ui);
+                start_external_webhook(
+                    "webui",
+                    config.webui.bind.clone(),
+                    config.webui.path.clone(),
+                    server_secret,
+                    handler,
+                    status,
+                    webhook_stop,
+                    handles,
+                );
+            }
+            Err(err) => {
+                status_update(status, |s| {
+                    s.last_error = Some(format!("webui: {err}"));
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn start_webhook_channel(
     name: &'static str,
     owner_id: String,
@@ -1960,6 +2073,7 @@ async fn run_daemon_async(
             }
         }
     }
+    start_a2a_and_webui(&config, &paths, &status, &webhook_stop, &mut handles);
     status_update(&status, |s| {
         s.channels = active_channel_names.clone();
     });

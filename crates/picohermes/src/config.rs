@@ -38,6 +38,426 @@ pub struct Config {
     /// Optional lifecycle hooks (`[hooks] hooks = [...]`).
     #[serde(default)]
     pub hooks: HooksSection,
+    /// Optional semantic memory index/embedding settings.
+    #[serde(default)]
+    pub memory: MemoryConfig,
+    /// Optional OpenAI-compatible voice STT/TTS settings.
+    #[serde(default)]
+    pub voice: VoiceConfig,
+    /// Optional A2A HTTP endpoint settings.
+    #[serde(default)]
+    pub a2a: A2aConfig,
+    /// Optional local web chat UI settings.
+    #[serde(default)]
+    pub webui: WebUiConfig,
+}
+
+/// `[memory]` section containing `[memory.semantic]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConfig {
+    #[serde(default)]
+    pub semantic: SemanticConfig,
+}
+
+fn default_semantic_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_semantic_model() -> String {
+    "text-embedding-3-small".to_string()
+}
+
+fn default_semantic_top_k() -> usize {
+    5
+}
+
+/// `[memory.semantic]`: bounded embeddings index/search configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_semantic_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_semantic_model")]
+    pub model: String,
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+    #[serde(default = "default_semantic_top_k")]
+    pub top_k: usize,
+}
+
+impl Default for SemanticConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: default_semantic_base_url(),
+            model: default_semantic_model(),
+            key_file: None,
+            ca_file: None,
+            top_k: default_semantic_top_k(),
+        }
+    }
+}
+
+impl SemanticConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.top_k == 0 || self.top_k > pico_store::semantic::MAX_TOP_K {
+            return Err(validation(format!(
+                "memory.semantic.top_k must be between 1 and {}",
+                pico_store::semantic::MAX_TOP_K
+            )));
+        }
+        if let Some(path) = &self.ca_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation(
+                    "memory.semantic.ca_file must not be an empty path",
+                ));
+            }
+        }
+        if let Some(path) = &self.key_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation(
+                    "memory.semantic.key_file must not be an empty path",
+                ));
+            }
+        }
+        if self.model.trim().is_empty() {
+            return Err(validation("memory.semantic.model must not be empty"));
+        }
+        if self.enabled {
+            validate_provider_url(self.base_url.trim(), "memory.semantic.base_url")?;
+            if self
+                .key_file
+                .as_ref()
+                .is_none_or(|path| path.as_os_str().is_empty())
+            {
+                return Err(validation(
+                    "memory.semantic.key_file is required when memory.semantic.enabled = true",
+                ));
+            }
+        } else if !self.base_url.trim().is_empty() {
+            validate_provider_url(self.base_url.trim(), "memory.semantic.base_url")?;
+        }
+        Ok(())
+    }
+}
+
+fn default_voice_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_voice_stt_model() -> String {
+    "whisper-1".to_string()
+}
+
+fn default_voice_tts_model() -> String {
+    "tts-1".to_string()
+}
+
+fn default_voice_name() -> String {
+    "alloy".to_string()
+}
+
+fn default_voice_timeout_secs() -> u64 {
+    60
+}
+
+/// `[voice]`: OpenAI-compatible STT/TTS CLI configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceConfig {
+    #[serde(default = "default_voice_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    #[serde(default = "default_voice_stt_model")]
+    pub stt_model: String,
+    #[serde(default = "default_voice_tts_model")]
+    pub tts_model: String,
+    #[serde(default = "default_voice_name")]
+    pub voice: String,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+    #[serde(default = "default_voice_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_voice_base_url(),
+            key_file: None,
+            stt_model: default_voice_stt_model(),
+            tts_model: default_voice_tts_model(),
+            voice: default_voice_name(),
+            ca_file: None,
+            timeout_secs: default_voice_timeout_secs(),
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// A non-empty, readable key file marks voice as configured.
+    pub fn configured(&self) -> bool {
+        let Some(path) = &self.key_file else {
+            return false;
+        };
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        std::fs::read_to_string(path)
+            .map(|text| !text.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.timeout_secs == 0 {
+            return Err(validation("voice.timeout_secs must be at least 1"));
+        }
+        if let Some(path) = &self.key_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation("voice.key_file must not be an empty path"));
+            }
+        }
+        if let Some(path) = &self.ca_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation("voice.ca_file must not be an empty path"));
+            }
+        }
+        if self.stt_model.trim().is_empty() {
+            return Err(validation("voice.stt_model must not be empty"));
+        }
+        if self.tts_model.trim().is_empty() {
+            return Err(validation("voice.tts_model must not be empty"));
+        }
+        if self.voice.trim().is_empty() {
+            return Err(validation("voice.voice must not be empty"));
+        }
+        if self.configured() && self.base_url.trim().is_empty() {
+            return Err(validation("voice.base_url must not be empty"));
+        }
+        if !self.base_url.trim().is_empty() {
+            validate_provider_url(self.base_url.trim(), "voice.base_url")?;
+        }
+        Ok(())
+    }
+}
+
+fn default_a2a_bind() -> String {
+    "127.0.0.1:8791".to_string()
+}
+
+fn default_a2a_path() -> String {
+    "/a2a".to_string()
+}
+
+fn default_a2a_name() -> String {
+    "PicoHermes".to_string()
+}
+
+fn default_a2a_description() -> String {
+    "PicoHermes local agent".to_string()
+}
+
+fn default_a2a_url() -> String {
+    "http://127.0.0.1:8791/a2a".to_string()
+}
+
+fn default_a2a_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// One advertised A2A skill (`[[a2a.skills]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct A2aSkillConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// `[a2a]`: daemon-served Agent-to-Agent endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct A2aConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_a2a_bind")]
+    pub bind: String,
+    #[serde(default = "default_a2a_path")]
+    pub path: String,
+    #[serde(default)]
+    pub secret_file: Option<PathBuf>,
+    #[serde(default = "default_a2a_name")]
+    pub name: String,
+    #[serde(default = "default_a2a_description")]
+    pub description: String,
+    #[serde(default = "default_a2a_url")]
+    pub url: String,
+    #[serde(default = "default_a2a_version")]
+    pub version: String,
+    #[serde(default, rename = "skills", alias = "skill")]
+    pub skills: Vec<A2aSkillConfig>,
+    #[serde(default)]
+    pub run_turn: bool,
+}
+
+impl Default for A2aConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: default_a2a_bind(),
+            path: default_a2a_path(),
+            secret_file: None,
+            name: default_a2a_name(),
+            description: default_a2a_description(),
+            url: default_a2a_url(),
+            version: default_a2a_version(),
+            skills: Vec::new(),
+            run_turn: false,
+        }
+    }
+}
+
+impl A2aConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.path.trim().is_empty()
+            || !self.path.starts_with('/')
+            || self.path.contains(['?', '#'])
+            || self.path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        {
+            return Err(validation(
+                "a2a.path must start with '/' and contain no whitespace, '?' or '#'",
+            ));
+        }
+        if self.enabled {
+            if self.bind.trim().is_empty() || self.bind.bytes().any(|b| b <= 0x20) {
+                return Err(validation("a2a.bind must be a non-empty host:port"));
+            }
+            if self
+                .secret_file
+                .as_ref()
+                .is_none_or(|path| path.as_os_str().is_empty())
+            {
+                return Err(validation(
+                    "a2a.secret_file is required when a2a.enabled = true",
+                ));
+            }
+            if self.name.trim().is_empty() {
+                return Err(validation("a2a.name must not be empty"));
+            }
+            if self.description.trim().is_empty() {
+                return Err(validation("a2a.description must not be empty"));
+            }
+            if self.version.trim().is_empty() {
+                return Err(validation("a2a.version must not be empty"));
+            }
+            validate_provider_url(self.url.trim(), "a2a.url")?;
+        } else if let Some(path) = &self.secret_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation("a2a.secret_file must not be an empty path"));
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for (index, skill) in self.skills.iter().enumerate() {
+            if skill.id.trim().is_empty()
+                || skill.name.trim().is_empty()
+                || skill.description.trim().is_empty()
+            {
+                return Err(validation(format!(
+                    "a2a.skills[{index}] id, name and description must not be empty"
+                )));
+            }
+            if !ids.insert(skill.id.as_str()) {
+                return Err(validation(format!(
+                    "duplicate a2a.skills id `{}`",
+                    skill.id
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_webui_bind() -> String {
+    "127.0.0.1:8790".to_string()
+}
+
+fn default_webui_path() -> String {
+    "/".to_string()
+}
+
+fn default_webui_title() -> String {
+    "PicoHermes".to_string()
+}
+
+/// `[webui]`: local web chat UI served by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebUiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_webui_bind")]
+    pub bind: String,
+    #[serde(default = "default_webui_path")]
+    pub path: String,
+    #[serde(default)]
+    pub secret_file: Option<PathBuf>,
+    #[serde(default = "default_webui_title")]
+    pub title: String,
+}
+
+impl Default for WebUiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: default_webui_bind(),
+            path: default_webui_path(),
+            secret_file: None,
+            title: default_webui_title(),
+        }
+    }
+}
+
+impl WebUiConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.path.trim().is_empty()
+            || !self.path.starts_with('/')
+            || !self.path.ends_with('/')
+            || self.path.contains(['?', '#'])
+            || self.path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        {
+            return Err(validation(
+                "webui.path must start and end with '/' and contain no whitespace, '?' or '#'",
+            ));
+        }
+        if self.title.trim().is_empty() {
+            return Err(validation("webui.title must not be empty"));
+        }
+        if self.enabled {
+            if self.bind.trim().is_empty() || self.bind.bytes().any(|b| b <= 0x20) {
+                return Err(validation("webui.bind must be a non-empty host:port"));
+            }
+            if self
+                .secret_file
+                .as_ref()
+                .is_none_or(|path| path.as_os_str().is_empty())
+            {
+                return Err(validation(
+                    "webui.secret_file is required when webui.enabled = true",
+                ));
+            }
+        } else if let Some(path) = &self.secret_file {
+            if path.as_os_str().is_empty() {
+                return Err(validation("webui.secret_file must not be an empty path"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[mcp]` section: bounded list of stdio/HTTP MCP servers.
@@ -499,6 +919,38 @@ pub struct ToolsConfig {
     pub terminal: TerminalToolsConfig,
     #[serde(default)]
     pub subagent: SubagentConfig,
+    #[serde(default)]
+    pub browser: BrowserToolsConfig,
+}
+
+fn default_browser_cdp_url() -> String {
+    "http://127.0.0.1:9222".to_string()
+}
+
+fn default_browser_max_text_bytes() -> usize {
+    16_384
+}
+
+/// `[tools.browser]`: loopback Chrome DevTools Protocol tools.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_browser_cdp_url")]
+    pub cdp_url: String,
+    #[serde(default = "default_browser_max_text_bytes")]
+    pub max_text_bytes: usize,
+}
+
+impl Default for BrowserToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cdp_url: default_browser_cdp_url(),
+            max_text_bytes: default_browser_max_text_bytes(),
+        }
+    }
 }
 
 fn default_subagent_max_turns() -> u32 {
@@ -854,6 +1306,38 @@ fn validate_provider_url(url: &str, context: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Validate a loopback `http://` or `ws://` URL used by local-only tools.
+fn validate_loopback_tool_url(url: &str, context: &str) -> Result<(), ConfigError> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("ws://"))
+        .ok_or_else(|| validation(format!("{context} must be a loopback http:// or ws:// URL")))?;
+    if rest.is_empty() || rest.contains(['?', '#']) {
+        return Err(validation(format!("{context} is not a valid URL")));
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(' ') {
+        return Err(validation(format!("{context} is not a valid URL")));
+    }
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let end = after_bracket
+            .find(']')
+            .ok_or_else(|| validation(format!("{context} has an unterminated IPv6 host")))?;
+        &after_bracket[..end]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let loopback = host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("::1");
+    if !loopback {
+        return Err(validation(format!(
+            "{context} must use a loopback host (127.0.0.1, localhost or ::1)"
+        )));
+    }
+    Ok(())
+}
+
 impl ProviderConfig {
     /// Resolve the effective provider base URL, applying presets.
     pub fn effective_base_url(&self) -> Result<String, ConfigError> {
@@ -1015,6 +1499,13 @@ impl ToolsConfig {
                 )));
             }
         }
+        let browser = &self.browser;
+        if browser.max_text_bytes == 0 {
+            return Err(validation(
+                "tools.browser.max_text_bytes must be at least 1",
+            ));
+        }
+        validate_loopback_tool_url(&browser.cdp_url, "tools.browser.cdp_url")?;
         if let Some(cwd) = &terminal.cwd_subdir {
             let trimmed = cwd.trim();
             if trimmed.is_empty() {
@@ -1407,6 +1898,10 @@ impl Config {
         self.tools.validate()?;
         self.mcp.validate()?;
         self.hooks.parse_hooks()?;
+        self.memory.semantic.validate()?;
+        self.voice.validate()?;
+        self.a2a.validate()?;
+        self.webui.validate()?;
         if self.provider.context_tokens == 0
             || self.provider.reserve_output_tokens == 0
             || self.provider.context_tokens <= self.provider.reserve_output_tokens
@@ -2313,5 +2808,167 @@ reserve_output_tokens = 1024\n"
         let unknown = format!("{VALID_EXAMPLE}\n[mcp]\nmystery = 1\n");
         let err = Config::parse_str(&unknown).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn v12_sections_parse_with_defaults() {
+        let config = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(!config.memory.semantic.enabled);
+        assert_eq!(config.memory.semantic.model, "text-embedding-3-small");
+        assert_eq!(config.memory.semantic.top_k, 5);
+        assert_eq!(config.memory.semantic.base_url, "https://api.openai.com/v1");
+        assert!(!config.voice.configured());
+        assert_eq!(config.voice.stt_model, "whisper-1");
+        assert_eq!(config.voice.tts_model, "tts-1");
+        assert_eq!(config.voice.voice, "alloy");
+        assert!(!config.a2a.enabled);
+        assert_eq!(config.a2a.bind, "127.0.0.1:8791");
+        assert_eq!(config.a2a.path, "/a2a");
+        assert!(!config.a2a.run_turn);
+        assert!(!config.webui.enabled);
+        assert_eq!(config.webui.bind, "127.0.0.1:8790");
+        assert_eq!(config.webui.path, "/");
+        assert_eq!(config.webui.title, "PicoHermes");
+        assert!(!config.tools.browser.enabled);
+        assert_eq!(config.tools.browser.cdp_url, "http://127.0.0.1:9222");
+        assert_eq!(config.tools.browser.max_text_bytes, 16_384);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = tmp.path().join("key");
+        std::fs::write(&key, "secret\n").unwrap();
+        let full = format!(
+            "{VALID_EXAMPLE}\n\
+[memory.semantic]\n\
+enabled = true\n\
+base_url = \"https://embed.internalhost.net/v1\"\n\
+model = \"embed-model\"\n\
+key_file = \"{}\"\n\
+ca_file = \"/etc/picohermes/embed-ca.pem\"\n\
+top_k = 7\n\
+\n\
+[voice]\n\
+base_url = \"https://voice.internalhost.net/v1\"\n\
+key_file = \"{}\"\n\
+stt_model = \"whisper-x\"\n\
+tts_model = \"tts-x\"\n\
+voice = \"nova\"\n\
+timeout_secs = 12\n\
+\n\
+[a2a]\n\
+enabled = true\n\
+bind = \"127.0.0.1:8791\"\n\
+path = \"/a2a\"\n\
+secret_file = \"/etc/picohermes/a2a-secret\"\n\
+name = \"Pico\"\n\
+description = \"Agent\"\n\
+url = \"http://127.0.0.1:8791/a2a\"\n\
+version = \"1.2.3\"\n\
+run_turn = true\n\
+\n\
+[[a2a.skills]]\n\
+id = \"chat\"\n\
+name = \"Chat\"\n\
+description = \"Answer questions\"\n\
+\n\
+[webui]\n\
+enabled = true\n\
+bind = \"127.0.0.1:8790\"\n\
+path = \"/ui/\"\n\
+secret_file = \"/etc/picohermes/webui-secret\"\n\
+title = \"Pico UI\"\n\
+\n\
+[tools.browser]\n\
+enabled = true\n\
+cdp_url = \"http://127.0.0.1:9222\"\n\
+max_text_bytes = 4096\n",
+            key.display(),
+            key.display()
+        );
+        let config = Config::parse_str(&full).unwrap();
+        assert!(config.memory.semantic.enabled);
+        assert_eq!(config.memory.semantic.top_k, 7);
+        assert_eq!(config.memory.semantic.model, "embed-model");
+        assert!(config.voice.configured());
+        assert_eq!(config.voice.stt_model, "whisper-x");
+        assert_eq!(config.voice.timeout_secs, 12);
+        assert!(config.a2a.enabled && config.a2a.run_turn);
+        assert_eq!(config.a2a.skills.len(), 1);
+        assert_eq!(config.a2a.skills[0].id, "chat");
+        assert!(config.webui.enabled);
+        assert_eq!(config.webui.path, "/ui/");
+        assert_eq!(config.webui.title, "Pico UI");
+        assert!(config.tools.browser.enabled);
+        assert_eq!(config.tools.browser.max_text_bytes, 4096);
+    }
+
+    #[test]
+    fn v12_sections_validation_fails_closed() {
+        let cases = [
+            (
+                format!("{VALID_EXAMPLE}\n[memory.semantic]\nenabled = true\n"),
+                "memory.semantic.key_file",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[memory.semantic]\ntop_k = 0\n"),
+                "memory.semantic.top_k",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[memory.semantic]\nmodel = \"\"\n"),
+                "memory.semantic.model",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[voice]\ntimeout_secs = 0\n"),
+                "voice.timeout_secs",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[voice]\nstt_model = \"\"\n"),
+                "voice.stt_model",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[a2a]\nenabled = true\n"),
+                "a2a.secret_file",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[a2a]\npath = \"a2a\"\n"),
+                "a2a.path",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[webui]\nenabled = true\n"),
+                "webui.secret_file",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[webui]\npath = \"/ui\"\n"),
+                "webui.path",
+            ),
+            (
+                format!(
+                    "{VALID_EXAMPLE}\n[tools.browser]\ncdp_url = \"http://192.168.1.5:9222\"\n"
+                ),
+                "tools.browser.cdp_url",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.browser]\nmax_text_bytes = 0\n"),
+                "tools.browser.max_text_bytes",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[memory.semantic]\nmystery = true\n"),
+                "unknown field",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[webui]\nmystery = true\n"),
+                "unknown field",
+            ),
+        ];
+        for (text, expected) in cases {
+            let err = Config::parse_str(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+        }
+
+        // Duplicate A2A skill ids are rejected.
+        let dup = format!(
+            "{VALID_EXAMPLE}\n[a2a]\n[[a2a.skills]]\nid = \"x\"\nname = \"X\"\ndescription = \"D\"\n[[a2a.skills]]\nid = \"x\"\nname = \"X2\"\ndescription = \"D2\"\n"
+        );
+        let err = Config::parse_str(&dup).unwrap_err().to_string();
+        assert!(err.contains("duplicate a2a.skills"), "{err}");
     }
 }
