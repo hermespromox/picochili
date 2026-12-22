@@ -14,6 +14,7 @@ pub mod browser_tool;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+pub mod doctor;
 pub mod exit;
 pub mod import_cli;
 pub mod mcp;

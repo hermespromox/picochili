@@ -10,13 +10,20 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use pico_wire::bedrock::{DEFAULT_BEDROCK_MODEL, DEFAULT_BEDROCK_REGION};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub schema_version: u32,
     pub data_dir: PathBuf,
     pub workspace: PathBuf,
+    #[serde(default)]
     pub provider: ProviderConfig,
+    /// Optional named provider tables (`[providers.bedrock]`). Equivalent to
+    /// `[provider] kind = "bedrock"` but accepts Bedrock-specific keys.
+    #[serde(default)]
+    pub providers: ProvidersConfig,
     pub telegram: TelegramConfig,
     #[serde(default)]
     pub limits: LimitsConfig,
@@ -607,14 +614,73 @@ pub struct HookEntry {
     pub timeout_secs: Option<u64>,
 }
 
+fn default_context_tokens() -> usize {
+    8192
+}
+
+fn default_reserve_output_tokens() -> usize {
+    1024
+}
+
+fn default_bedrock_region() -> String {
+    DEFAULT_BEDROCK_REGION.to_owned()
+}
+
+fn default_bedrock_model_id() -> String {
+    DEFAULT_BEDROCK_MODEL.to_owned()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProvidersConfig {
+    #[serde(default)]
+    pub bedrock: Option<BedrockProviderConfig>,
+}
+
+/// `[providers.bedrock]` provider table.
+///
+/// Equivalent to `[provider] kind = "bedrock"`, with defaults for `region`
+/// (`us-east-1`) and `model_id` (`amazon.nova-micro-v1:0`). Credentials come
+/// from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`,
+/// or from `key_file` (two lines: access key id, secret access key; mode 0600).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BedrockProviderConfig {
+    #[serde(default = "default_bedrock_region")]
+    pub region: String,
+    #[serde(default = "default_bedrock_model_id")]
+    pub model_id: String,
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for BedrockProviderConfig {
+    fn default() -> Self {
+        Self {
+            region: default_bedrock_region(),
+            model_id: default_bedrock_model_id(),
+            key_file: None,
+            ca_file: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub key_file: PathBuf,
+    #[serde(default = "default_context_tokens")]
     pub context_tokens: usize,
+    #[serde(default = "default_reserve_output_tokens")]
     pub reserve_output_tokens: usize,
     /// Optional base-URL preset for openai-compatible providers (`deepseek`,
     /// `openrouter`, ...). Fills `base_url` when it is empty or `"preset"`.
@@ -631,6 +697,32 @@ pub struct ProviderConfig {
     /// Accepts both `[[provider.fallback]]` and `fallbacks = [...]`.
     #[serde(default, rename = "fallback", alias = "fallbacks")]
     pub fallbacks: Vec<ProviderConfig>,
+    /// AWS region for `kind = "bedrock"` (default `us-east-1`).
+    #[serde(default)]
+    pub region: Option<String>,
+    /// Bedrock model id for `kind = "bedrock"` (default
+    /// `amazon.nova-micro-v1:0`). `model` is also accepted.
+    #[serde(default)]
+    pub model_id: Option<String>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            base_url: String::new(),
+            model: String::new(),
+            key_file: PathBuf::new(),
+            context_tokens: default_context_tokens(),
+            reserve_output_tokens: default_reserve_output_tokens(),
+            preset: None,
+            key_env: None,
+            ca_file: None,
+            fallbacks: Vec::new(),
+            region: None,
+            model_id: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1434,6 +1526,16 @@ pub fn is_placeholder_host(host: &str) -> bool {
         || host.ends_with(".example.net")
 }
 
+fn normalize_bedrock_provider(provider: &mut ProviderConfig) {
+    if normalize_provider_kind(&provider.kind) != "bedrock" {
+        return;
+    }
+    provider.region = Some(provider.effective_region());
+    let model_id = provider.effective_model_id();
+    provider.model = model_id.clone();
+    provider.model_id = Some(model_id);
+}
+
 fn is_placeholder_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     model == "replace-with-tested-model"
@@ -1466,6 +1568,22 @@ pub fn is_codex_provider(provider: &ProviderConfig) -> bool {
             .as_deref()
             .map(str::trim)
             .is_some_and(|name| name.eq_ignore_ascii_case("openai-codex"))
+}
+
+fn validate_bedrock_region(region: &str) -> Result<(), ConfigError> {
+    if region.trim().is_empty() {
+        return Err(validation("provider.region must not be empty"));
+    }
+    if region.len() > 64
+        || !region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(validation(
+            "provider.region must contain only ASCII letters, digits and hyphens",
+        ));
+    }
+    Ok(())
 }
 
 /// Validate an HTTP(S) URL, allowing plain HTTP only for loopback endpoints
@@ -1526,12 +1644,32 @@ impl ProviderConfig {
         let kind = normalize_provider_kind(&self.kind);
         if !matches!(
             kind.as_str(),
-            "openai-compatible" | "anthropic" | "gemini" | "xai-oauth" | "openai-codex"
+            "openai-compatible" | "anthropic" | "gemini" | "xai-oauth" | "openai-codex" | "bedrock"
         ) {
             return Err(validation(format!(
-                "provider.kind must be `openai-compatible`, `anthropic`, `gemini`, `xai-oauth` or `openai-codex`, got `{}`",
+                "provider.kind must be `openai-compatible`, `anthropic`, `gemini`, `xai-oauth`, `openai-codex` or `bedrock`, got `{}`",
                 self.kind
             )));
+        }
+        if kind == "bedrock" {
+            if self
+                .preset
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|name| !name.is_empty())
+            {
+                return Err(validation(
+                    "provider.preset is not valid for provider.kind `bedrock`",
+                ));
+            }
+            let base = self.base_url.trim();
+            if !base.is_empty() && !base.eq_ignore_ascii_case("preset") {
+                return Err(validation(
+                    "provider.base_url is not used with provider.kind `bedrock`",
+                ));
+            }
+            let region = self.effective_region();
+            return Ok(format!("https://bedrock-runtime.{region}.amazonaws.com"));
         }
         if kind == "openai-codex" {
             let base = self.base_url.trim();
@@ -1588,6 +1726,48 @@ impl ProviderConfig {
             return Ok(url.to_string());
         }
         Ok(self.base_url.clone())
+    }
+
+    /// Effective AWS region for `kind = "bedrock"`.
+    pub fn effective_region(&self) -> String {
+        self.region
+            .as_deref()
+            .map(str::trim)
+            .filter(|region| !region.is_empty())
+            .unwrap_or(DEFAULT_BEDROCK_REGION)
+            .to_owned()
+    }
+
+    /// Effective Bedrock model id for `kind = "bedrock"`.
+    pub fn effective_model_id(&self) -> String {
+        self.model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .or_else(|| {
+                let model = self.model.trim();
+                if model.is_empty() {
+                    None
+                } else {
+                    Some(model)
+                }
+            })
+            .unwrap_or(DEFAULT_BEDROCK_MODEL)
+            .to_owned()
+    }
+
+    /// Credential source for Bedrock without exposing any credential values:
+    /// `"env"`, `"file"` or `"missing"`.
+    pub fn bedrock_credentials_source(&self) -> &'static str {
+        if pico_wire::bedrock::credentials_from_env().is_ok() {
+            return "env";
+        }
+        if !self.key_file.as_os_str().is_empty()
+            && pico_wire::bedrock::credentials_from_key_file(&self.key_file).is_ok()
+        {
+            return "file";
+        }
+        "missing"
     }
 }
 
@@ -2079,11 +2259,46 @@ impl Config {
     /// Placeholder endpoint rejection is a separate production check so the
     /// spec's example configuration remains parseable for tooling/tests.
     pub fn parse_str(input: &str) -> Result<Self, ConfigError> {
-        let config: Config = toml::from_str(input).map_err(|error| ConfigError::Parse {
+        let mut config: Config = toml::from_str(input).map_err(|error| ConfigError::Parse {
             message: error.to_string(),
         })?;
+        config.apply_provider_tables()?;
+        config.normalize_bedrock_providers();
         config.validate()?;
         Ok(config)
+    }
+
+    fn apply_provider_tables(&mut self) -> Result<(), ConfigError> {
+        let Some(bedrock) = self.providers.bedrock.clone() else {
+            return Ok(());
+        };
+        if !self.provider.kind.trim().is_empty() {
+            return Err(validation(
+                "specify either [provider] or [providers.bedrock], not both",
+            ));
+        }
+        self.provider = ProviderConfig {
+            kind: "bedrock".to_owned(),
+            base_url: String::new(),
+            model: String::new(),
+            key_file: bedrock.key_file.unwrap_or_default(),
+            context_tokens: default_context_tokens(),
+            reserve_output_tokens: default_reserve_output_tokens(),
+            preset: None,
+            key_env: None,
+            ca_file: bedrock.ca_file,
+            fallbacks: Vec::new(),
+            region: Some(bedrock.region),
+            model_id: Some(bedrock.model_id),
+        };
+        Ok(())
+    }
+
+    fn normalize_bedrock_providers(&mut self) {
+        normalize_bedrock_provider(&mut self.provider);
+        for fallback in &mut self.provider.fallbacks {
+            normalize_bedrock_provider(fallback);
+        }
     }
 
     /// OAuth token store path under `data_dir/oauth/tokens.json`.
@@ -2112,6 +2327,9 @@ impl Config {
         if self.workspace.as_os_str().is_empty() {
             return Err(validation("workspace must not be empty"));
         }
+        if normalize_provider_kind(&self.provider.kind) == "bedrock" {
+            validate_bedrock_region(&self.provider.effective_region())?;
+        }
         let base_url = self.provider.effective_base_url()?;
         validate_provider_url(&base_url, "provider.base_url")?;
         if self.provider.model.trim().is_empty() {
@@ -2135,6 +2353,9 @@ impl Config {
                     "provider.fallback[{index}].model must not be empty"
                 )));
             }
+            if normalize_provider_kind(&fallback.kind) == "bedrock" {
+                validate_bedrock_region(&fallback.effective_region())?;
+            }
             if fallback.context_tokens == 0
                 || fallback.reserve_output_tokens == 0
                 || fallback.context_tokens <= fallback.reserve_output_tokens
@@ -2144,8 +2365,15 @@ impl Config {
                 )));
             }
         }
-        if self.provider.key_file.as_os_str().is_empty() {
+        if self.provider.key_file.as_os_str().is_empty()
+            && normalize_provider_kind(&self.provider.kind) != "bedrock"
+        {
             return Err(validation("provider.key_file must not be empty"));
+        }
+        if let Some(ca_file) = &self.provider.ca_file {
+            if ca_file.as_os_str().is_empty() {
+                return Err(validation("provider.ca_file must not be empty"));
+            }
         }
         if let Some(key_env) = &self.provider.key_env {
             if key_env.trim().is_empty() {
@@ -2275,6 +2503,13 @@ impl Config {
     /// exposing its contents. A missing key file disables model turns while
     /// the monitoring configuration still loads normally.
     pub fn model_turns_status(&self) -> ModelTurnsStatus {
+        if normalize_provider_kind(&self.provider.kind) == "bedrock" {
+            return if self.provider.bedrock_credentials_source() == "missing" {
+                ModelTurnsStatus::DisabledMissingKeyFile
+            } else {
+                ModelTurnsStatus::Enabled
+            };
+        }
         if normalize_provider_kind(&self.provider.kind) == "xai-oauth" {
             let store = pico_wire::oauth::TokenStore::new(self.oauth_token_store_path());
             let present = matches!(store.load("xai-oauth"), Ok(Some(_)));
@@ -2601,6 +2836,96 @@ successes_to_close = 2
             );
         let err = Config::parse_str(&text).unwrap_err();
         assert!(err.to_string().contains("preset"), "{err}");
+    }
+
+    #[test]
+    fn bedrock_provider_config_accepts_providers_table_and_provider_kind() {
+        let providers_table = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+
+[providers.bedrock]
+
+[telegram]
+token_file = "/etc/picohermes/secrets/telegram"
+owner_id = 123456789
+chat_id = 123456789
+"#;
+        let config = Config::parse_str(providers_table).unwrap();
+        assert_eq!(config.provider.kind, "bedrock");
+        assert_eq!(config.provider.effective_region(), "us-east-1");
+        assert_eq!(config.provider.model, "amazon.nova-micro-v1:0");
+        assert_eq!(
+            config.provider.effective_model_id(),
+            "amazon.nova-micro-v1:0"
+        );
+        assert_eq!(
+            config.provider.effective_base_url().unwrap(),
+            "https://bedrock-runtime.us-east-1.amazonaws.com"
+        );
+        assert!(config.provider.key_file.as_os_str().is_empty());
+        config.validate_production().unwrap();
+        assert!(pico_wire::presets::preset_requires_native_auth("bedrock").is_some());
+
+        let custom = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+
+[provider]
+kind = "bedrock"
+region = "eu-west-1"
+model_id = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+key_file = "/etc/picohermes/bedrock-creds"
+ca_file = "/etc/picohermes/ca.pem"
+
+[telegram]
+token_file = "/etc/picohermes/secrets/telegram"
+owner_id = 123456789
+chat_id = 123456789
+"#;
+        let config = Config::parse_str(custom).unwrap();
+        assert_eq!(config.provider.kind, "bedrock");
+        assert_eq!(config.provider.effective_region(), "eu-west-1");
+        assert_eq!(
+            config.provider.model,
+            "anthropic.claude-3-5-sonnet-20240620-v1:0"
+        );
+        assert_eq!(
+            config.provider.ca_file.as_deref(),
+            Some(Path::new("/etc/picohermes/ca.pem"))
+        );
+
+        // Both [provider] and [providers.bedrock] is rejected.
+        let both = format!("{custom}\n[providers.bedrock]\nregion = \"us-east-1\"\n");
+        assert!(Config::parse_str(&both)
+            .unwrap_err()
+            .to_string()
+            .contains("not both"));
+
+        // Invalid region, preset, and base_url are rejected.
+        let bad_region = custom.replace("eu-west-1", "eu west");
+        assert!(Config::parse_str(&bad_region)
+            .unwrap_err()
+            .to_string()
+            .contains("provider.region"));
+        let bad_preset = custom.replace(
+            "model_id = \"anthropic.claude-3-5-sonnet-20240620-v1:0\"",
+            "model_id = \"anthropic.claude-3-5-sonnet-20240620-v1:0\"\npreset = \"deepseek\"",
+        );
+        assert!(Config::parse_str(&bad_preset)
+            .unwrap_err()
+            .to_string()
+            .contains("preset"));
+        let bad_base_url = custom.replace(
+            "region = \"eu-west-1\"",
+            "region = \"eu-west-1\"\nbase_url = \"https://llm.example.invalid/v1\"",
+        );
+        assert!(Config::parse_str(&bad_base_url)
+            .unwrap_err()
+            .to_string()
+            .contains("base_url"));
     }
 
     #[test]
