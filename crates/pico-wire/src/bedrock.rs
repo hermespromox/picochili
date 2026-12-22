@@ -1,13 +1,32 @@
-//! Amazon Bedrock Converse API request/response mapping and AWS credential
-//! loading.
+//! Amazon Bedrock Converse API client: request/response mapping, SigV4-signed
+//! non-streaming `Converse` calls, and AWS credential loading.
 //!
-//! Pure JSON mapping plus environment lookup; no network access. Credential
-//! values are never included in error messages or debug output.
+//! HTTP goes through the bounded rustls client (timeout, request/response
+//! caps, optional custom CA file). Credential values are never included in
+//! error messages or debug output.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 use crate::channel::encode_component;
-use crate::sigv4::AwsCredentials;
+use crate::client::{error_for_status, HttpClient};
+use crate::error::HttpLimits;
+use crate::sigv4::{sign_request, AwsCredentials};
+
+/// Default AWS region for Bedrock when the config omits one.
+pub const DEFAULT_BEDROCK_REGION: &str = "us-east-1";
+/// Default Bedrock model id when the config omits one.
+pub const DEFAULT_BEDROCK_MODEL: &str = "amazon.nova-micro-v1:0";
+/// Maximum trusted CA bundle size read from `ca_file`.
+const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
+/// Maximum credentials key file size.
+const MAX_KEY_FILE_BYTES: u64 = 8 * 1024;
+/// Request cap (single non-streaming Converse request).
+const REQUEST_MAX_BYTES: usize = 1024 * 1024;
+/// Response cap (single non-streaming Converse response).
+const RESPONSE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Conversation role for a Converse request message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +222,255 @@ fn env_required(name: &str) -> Result<String, String> {
         Err(std::env::VarError::NotPresent) => Err(format!("{name} is not set")),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8")),
     }
+}
+
+/// Load AWS credentials from a two-line `key_file`:
+/// `access_key_id` on the first line, `secret_access_key` on the second.
+///
+/// On Unix the file must be a regular non-symlink file with mode `0600`.
+/// Errors never include file contents.
+pub fn credentials_from_key_file(path: &Path) -> Result<AwsCredentials, String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| "cannot read Bedrock credentials key_file".to_owned())?;
+    if metadata.file_type().is_symlink() {
+        return Err("Bedrock credentials key_file must not be a symlink".to_owned());
+    }
+    if !metadata.is_file() {
+        return Err("Bedrock credentials key_file must be a regular file".to_owned());
+    }
+    if metadata.len() > MAX_KEY_FILE_BYTES {
+        return Err(format!(
+            "Bedrock credentials key_file exceeds {MAX_KEY_FILE_BYTES} bytes"
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            return Err(format!(
+                "Bedrock credentials key_file must have mode 0600 (found {mode:04o})"
+            ));
+        }
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| "cannot read Bedrock credentials key_file".to_owned())?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() != 2 {
+        return Err(
+            "Bedrock credentials key_file must contain exactly two lines: access_key_id and secret_access_key"
+                .to_owned(),
+        );
+    }
+    if lines[0].is_empty() || lines[1].is_empty() {
+        return Err("Bedrock credentials key_file has an empty credential line".to_owned());
+    }
+    Ok(AwsCredentials {
+        access_key: lines[0].to_owned(),
+        secret_key: lines[1].to_owned(),
+        session_token: None,
+    })
+}
+
+/// Configuration for [`BedrockClient`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BedrockConfig {
+    pub region: String,
+    pub model_id: String,
+    /// Optional PEM file with extra trust roots.
+    pub ca_file: Option<PathBuf>,
+    /// Overall request timeout in seconds (default 60).
+    pub timeout_secs: u64,
+    /// Optional Converse endpoint override. When `None` the endpoint is
+    /// derived from `region`/`model_id` via [`converse_endpoint`].
+    pub endpoint: Option<String>,
+}
+
+impl Default for BedrockConfig {
+    fn default() -> Self {
+        Self {
+            region: DEFAULT_BEDROCK_REGION.to_owned(),
+            model_id: DEFAULT_BEDROCK_MODEL.to_owned(),
+            ca_file: None,
+            timeout_secs: 60,
+            endpoint: None,
+        }
+    }
+}
+
+impl BedrockConfig {
+    pub fn new(region: impl Into<String>, model_id: impl Into<String>) -> Self {
+        Self {
+            region: region.into(),
+            model_id: model_id.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_ca_file(mut self, ca_file: impl Into<PathBuf>) -> Self {
+        self.ca_file = Some(ca_file.into());
+        self
+    }
+
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
+    }
+
+    /// Override the Converse endpoint (used by tests and private endpoints).
+    pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+}
+
+/// Bounded SigV4-signed Amazon Bedrock Converse client (non-streaming).
+#[derive(Clone)]
+pub struct BedrockClient {
+    http: HttpClient,
+    config: BedrockConfig,
+    credentials: AwsCredentials,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for BedrockClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BedrockClient")
+            .field("region", &self.config.region)
+            .field("model_id", &self.config.model_id)
+            .field("credentials", &"<redacted>")
+            .finish()
+    }
+}
+
+impl BedrockClient {
+    /// Build a client from `config` and AWS `credentials`.
+    pub fn new(config: BedrockConfig, credentials: AwsCredentials) -> Result<Self, String> {
+        let region = config.region.trim().to_owned();
+        if region.is_empty() {
+            return Err("Bedrock region must not be empty".to_owned());
+        }
+        if config.model_id.trim().is_empty() {
+            return Err("Bedrock model_id must not be empty".to_owned());
+        }
+        if credentials.access_key.trim().is_empty() || credentials.secret_key.is_empty() {
+            return Err("Bedrock AWS credentials are incomplete".to_owned());
+        }
+        if let Some(endpoint) = &config.endpoint {
+            if endpoint.trim().is_empty() {
+                return Err("Bedrock endpoint must not be empty".to_owned());
+            }
+        }
+        let ca_pem = match &config.ca_file {
+            Some(path) => {
+                let meta = std::fs::metadata(path)
+                    .map_err(|e| format!("cannot read Bedrock ca_file: {e}"))?;
+                if meta.len() > MAX_CA_FILE_BYTES {
+                    return Err(format!("Bedrock ca_file exceeds {MAX_CA_FILE_BYTES} bytes"));
+                }
+                Some(std::fs::read(path).map_err(|e| format!("cannot read Bedrock ca_file: {e}"))?)
+            }
+            None => None,
+        };
+        let timeout_secs = config.timeout_secs.max(1);
+        let timeout = Duration::from_secs(timeout_secs);
+        let limits = HttpLimits {
+            connect_timeout: Duration::from_secs(5).min(timeout),
+            stream_idle: timeout,
+            request_max: REQUEST_MAX_BYTES,
+            response_max: RESPONSE_MAX_BYTES,
+            ..HttpLimits::default()
+        };
+        let http = HttpClient::new(limits, ca_pem).map_err(|e| e.to_string())?;
+        let mut config = config;
+        config.region = region;
+        config.timeout_secs = timeout_secs;
+        Ok(Self {
+            http,
+            config,
+            credentials,
+            timeout,
+        })
+    }
+
+    /// Build a client authenticated from `AWS_ACCESS_KEY_ID`,
+    /// `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN`.
+    pub fn from_env(config: BedrockConfig) -> Result<Self, String> {
+        let credentials = credentials_from_env()?;
+        Self::new(config, credentials)
+    }
+
+    /// Resolved Converse endpoint URL for this client.
+    pub fn endpoint(&self) -> String {
+        match &self.config.endpoint {
+            Some(endpoint) => endpoint.trim().to_owned(),
+            None => converse_endpoint(&self.config.region, &self.config.model_id),
+        }
+    }
+
+    /// Send one non-streaming Converse request.
+    ///
+    /// `temperature` is sent only when supplied. Tool definitions are not
+    /// supported by this client.
+    pub async fn converse(
+        &self,
+        messages: &[(Role, String)],
+        system: Option<&str>,
+        max_tokens: u32,
+        temperature: Option<f64>,
+    ) -> Result<BedrockReply, String> {
+        let body = build_converse_body(
+            &self.config.model_id,
+            system,
+            messages,
+            max_tokens,
+            temperature,
+        )?;
+        let encoded =
+            serde_json::to_vec(&body).map_err(|e| format!("cannot encode Bedrock request: {e}"))?;
+        let url = self.endpoint();
+        let base_headers = vec![
+            ("Accept".to_owned(), "application/json".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ];
+        let now = now_epoch_secs()?;
+        let signed = sign_request(
+            &self.credentials,
+            &self.config.region,
+            "bedrock",
+            "POST",
+            &url,
+            &base_headers,
+            &encoded,
+            now,
+        )?;
+        let mut headers = base_headers;
+        headers.extend(signed.header_pairs());
+        let response = tokio::time::timeout(
+            self.timeout,
+            self.http.send("POST", &url, &headers, Some(encoded)),
+        )
+        .await
+        .map_err(|_| "network operation timed out".to_owned())?
+        .map_err(|e| e.to_string())?;
+        if let Some(error) = error_for_status(response.status, &response.headers, &response.body) {
+            return Err(error.to_string());
+        }
+        let value: Value = serde_json::from_slice(&response.body)
+            .map_err(|e| format!("malformed Bedrock JSON response: {e}"))?;
+        parse_converse_response(&value)
+    }
+}
+
+fn now_epoch_secs() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| "system clock is before the Unix epoch".to_owned())
 }
 
 #[cfg(test)]

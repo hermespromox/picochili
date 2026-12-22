@@ -12,6 +12,11 @@ use pico_store::{CancelFlag, SearchQuery, Store, StoreConfig};
 use pico_tools::{SearchHit, SearchSource};
 use pico_wire::anthropic::AnthropicClient;
 use pico_wire::attach::UserContent;
+use pico_wire::bedrock::{
+    credentials_from_env as bedrock_credentials_from_env,
+    credentials_from_key_file as bedrock_credentials_from_key_file, BedrockClient, BedrockConfig,
+    Role as BedrockRole,
+};
 use pico_wire::channel::ChannelMessage;
 use pico_wire::discord::DiscordClient;
 use pico_wire::email::EmailClient;
@@ -627,6 +632,124 @@ impl ModelClient for GeminiModelClient {
     }
 }
 
+/// `pico-agent` model client backed by the non-streaming Amazon Bedrock
+/// Converse API.
+///
+/// The reply is delivered as a single assistant text delta (non-streaming),
+/// followed by usage and completion events. Tool definitions are not sent to
+/// Bedrock in this version; tool-related history is mapped to plain text.
+pub struct BedrockModelClient {
+    client: BedrockClient,
+    model: String,
+    max_tokens: Option<u32>,
+}
+
+impl BedrockModelClient {
+    pub fn new(client: BedrockClient, model: String, max_tokens: Option<u32>) -> Self {
+        Self {
+            client,
+            model,
+            max_tokens,
+        }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+fn bedrock_message_text(content: &serde_json::Value) -> String {
+    match content {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| {
+                part.as_str().map(ToOwned::to_owned).or_else(|| {
+                    part.get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn map_bedrock_error(message: String) -> ModelError {
+    if message.starts_with("authentication failed") {
+        ModelError::auth(message)
+    } else if message.starts_with("transient network error")
+        || message.starts_with("network operation timed out")
+        || message.starts_with("DNS resolution failed")
+        || message.starts_with("TCP connect failed")
+        || message.starts_with("TLS failed")
+    {
+        ModelError::transient(message)
+    } else {
+        ModelError::protocol(message)
+    }
+}
+
+impl ModelClient for BedrockModelClient {
+    fn stream_chat<'a>(
+        &'a self,
+        messages: &'a [serde_json::Value],
+        _tools: &'a [serde_json::Value],
+        on_event: &'a mut dyn FnMut(StreamEvent),
+    ) -> ModelFuture<'a> {
+        Box::pin(async move {
+            let mut system_parts = Vec::new();
+            let mut converted = Vec::new();
+            for message in messages {
+                let role = message
+                    .get("role")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let content = message
+                    .get("content")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let text = bedrock_message_text(&content);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                match role {
+                    "system" | "developer" => system_parts.push(text),
+                    "assistant" => converted.push((BedrockRole::Assistant, text)),
+                    "tool" => converted.push((BedrockRole::User, format!("tool result: {text}"))),
+                    _ => converted.push((BedrockRole::User, text)),
+                }
+            }
+            if converted.is_empty() {
+                return Err(ModelError::protocol(
+                    "Bedrock request has no user or assistant messages",
+                ));
+            }
+            let system = if system_parts.is_empty() {
+                None
+            } else {
+                Some(system_parts.join("\n\n"))
+            };
+            let max_tokens = self.max_tokens.unwrap_or(1024).max(1);
+            let reply = self
+                .client
+                .converse(&converted, system.as_deref(), max_tokens, None)
+                .await
+                .map_err(map_bedrock_error)?;
+            on_event(StreamEvent::TextDelta(reply.text));
+            on_event(StreamEvent::Usage(Usage {
+                input_tokens: u64::from(reply.input_tokens),
+                output_tokens: u64::from(reply.output_tokens),
+            }));
+            on_event(StreamEvent::Completion(Completion {
+                finish_reason: Some(reply.stop_reason),
+            }));
+            Ok(())
+        })
+    }
+}
+
 /// Model client that tries each configured provider in order, failing over
 /// only on transient errors (HTTP 429/5xx, network errors, timeouts).
 pub struct FailoverModelClient {
@@ -667,19 +790,60 @@ impl ModelClient for FailoverModelClient {
     }
 }
 
+fn bedrock_config_from_provider(provider: &ProviderConfig) -> BedrockConfig {
+    let mut config = BedrockConfig::new(provider.effective_region(), provider.effective_model_id())
+        .with_timeout_secs(60);
+    if let Some(ca_file) = &provider.ca_file {
+        if !ca_file.as_os_str().is_empty() {
+            config = config.with_ca_file(ca_file.clone());
+        }
+    }
+    config
+}
+
+/// Resolve Bedrock AWS credentials from the environment, falling back to the
+/// two-line `key_file`. Error messages never include credential values.
+pub fn bedrock_credentials_from_provider(
+    provider: &ProviderConfig,
+) -> Result<pico_wire::sigv4::AwsCredentials, String> {
+    match bedrock_credentials_from_env() {
+        Ok(creds) => Ok(creds),
+        Err(env_error) => {
+            if provider.key_file.as_os_str().is_empty() {
+                Err(format!(
+                    "Bedrock credentials missing: {env_error}; configure AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or provider.key_file"
+                ))
+            } else {
+                bedrock_credentials_from_key_file(&provider.key_file)
+                    .map_err(|e| format!("Bedrock credentials: {e}"))
+            }
+        }
+    }
+}
+
 fn build_model_client_single(
     http: &HttpClient,
     provider: &ProviderConfig,
     key: Option<String>,
     user_content: Option<UserContent>,
 ) -> Result<Box<dyn ModelClient>, String> {
+    let max_tokens = u32::try_from(provider.reserve_output_tokens).ok();
+    let kind = normalize_provider_kind(&provider.kind);
+    if kind == "bedrock" {
+        let credentials = bedrock_credentials_from_provider(provider)?;
+        let client = BedrockClient::new(bedrock_config_from_provider(provider), credentials)?;
+        return Ok(Box::new(BedrockModelClient::new(
+            client,
+            provider.effective_model_id(),
+            max_tokens,
+        )));
+    }
     let Some(key) = key else {
         return Err(
             "model turns are disabled: provider key file is missing or unreadable".to_string(),
         );
     };
     let base_url = provider.effective_base_url().map_err(|e| e.to_string())?;
-    let max_tokens = u32::try_from(provider.reserve_output_tokens).ok();
     let model = provider.model.clone();
     if crate::config::is_codex_provider(provider) {
         return Ok(Box::new(CodexModelClient::new(
@@ -719,7 +883,9 @@ fn build_model_client_single(
     }
 }
 
-/// Build the configured provider's model client without reading any secrets.
+/// Build the configured provider's model client. For non-Bedrock providers
+/// the caller supplies the key; Bedrock resolves AWS credentials from the
+/// environment or `provider.key_file`.
 pub fn build_model_client(
     http: &HttpClient,
     provider: &ProviderConfig,
@@ -735,29 +901,41 @@ pub async fn build_model_client_for(
     http: &HttpClient,
     user_content: Option<UserContent>,
 ) -> Result<Box<dyn ModelClient>, String> {
-    let primary_key = crate::auth::resolve_provider_key(config, &config.provider, http).await?;
-    let Some(primary_key) = primary_key else {
-        return Err(
-            "model turns are disabled: provider key file is missing or unreadable".to_string(),
-        );
+    let primary_is_bedrock = normalize_provider_kind(&config.provider.kind) == "bedrock";
+    let primary_key = if primary_is_bedrock {
+        None
+    } else {
+        let key = crate::auth::resolve_provider_key(config, &config.provider, http).await?;
+        let Some(key) = key else {
+            return Err(
+                "model turns are disabled: provider key file is missing or unreadable".to_string(),
+            );
+        };
+        Some(key)
     };
     let mut clients: Vec<Box<dyn ModelClient>> = vec![build_model_client_single(
         http,
         &config.provider,
-        Some(primary_key),
+        primary_key,
         user_content.clone(),
     )?];
     for (index, fallback) in config.provider.fallbacks.iter().enumerate() {
-        let key = crate::auth::resolve_provider_key(config, fallback, http)
-            .await
-            .map_err(|e| format!("provider.fallback[{index}]: {e}"))?;
-        let Some(key) = key else {
-            return Err(format!(
-                "provider.fallback[{index}] key file is missing or unreadable"
-            ));
+        let fallback_is_bedrock = normalize_provider_kind(&fallback.kind) == "bedrock";
+        let key = if fallback_is_bedrock {
+            None
+        } else {
+            let key = crate::auth::resolve_provider_key(config, fallback, http)
+                .await
+                .map_err(|e| format!("provider.fallback[{index}]: {e}"))?;
+            let Some(key) = key else {
+                return Err(format!(
+                    "provider.fallback[{index}] key file is missing or unreadable"
+                ));
+            };
+            Some(key)
         };
         clients.push(
-            build_model_client_single(http, fallback, Some(key), user_content.clone())
+            build_model_client_single(http, fallback, key, user_content.clone())
                 .map_err(|e| format!("provider.fallback[{index}]: {e}"))?,
         );
     }
@@ -1554,6 +1732,8 @@ mod tests {
             key_env: None,
             ca_file: None,
             fallbacks: Vec::new(),
+            region: None,
+            model_id: None,
         };
         assert!(build_model_client(&http, &provider, None).is_err());
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_ok());
