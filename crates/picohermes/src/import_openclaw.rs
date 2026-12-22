@@ -662,7 +662,6 @@ fn apply_plan(
             for message in &session.messages {
                 if message.kind == MessageKind::User && turn_has_message {
                     turn += 1;
-                    turn_has_message = false;
                 }
                 store.append(
                     &session.id,
@@ -691,8 +690,7 @@ fn apply_plan(
     let mut duplicate_entries = 0usize;
     let mut overflowed_entries = 0usize;
     let mut memory_full = false;
-    let mut memory =
-        MemoryFile::open(&paths.memory_md, DEST_MEMORY_MAX_BYTES).map_err(StoreError::from)?;
+    let mut memory = MemoryFile::open(&paths.memory_md, DEST_MEMORY_MAX_BYTES)?;
     for memory_plan in &plan.memories {
         for entry in &memory_plan.entries {
             if memory_full {
