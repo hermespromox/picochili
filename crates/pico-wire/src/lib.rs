@@ -29,6 +29,7 @@ pub mod stream;
 pub mod teams;
 pub mod telegram;
 pub mod tls;
+pub mod voice;
 pub mod webhook;
 pub mod whatsapp_cloud;
 
