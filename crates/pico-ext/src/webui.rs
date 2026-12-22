@@ -38,6 +38,8 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:8790";
 pub const DEFAULT_PATH: &str = "/";
 /// Default page title.
 pub const DEFAULT_TITLE: &str = "PicoChili";
+/// Minimal URL-encoded SVG favicon (PicoChili emblem, chili-red and green palette).
+pub const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2016%2016'%3E%3Cpath%20d%3D'M9.6%201.2c.2%201.2-.1%202.3-.8%203.3'%20fill%3D'none'%20stroke%3D'%2316A34A'%20stroke-width%3D'2.4'%20stroke-linecap%3D'round'%2F%3E%3Cpath%20d%3D'M6.9%204.1c4.1-.9%207.2%201.8%206.9%205.5-.3%203.4-3.2%205.5-7.8%205.6-1.1%200-1.4-1.3-.5-1.9%202.4-1.7%202.9-3.8%201.5-6.1-.8-1.3-.8-2.8.1-3.1Z'%20fill%3D'%23E63946'%20stroke%3D'%2318181B'%20stroke-width%3D'1.5'%20stroke-linejoin%3D'round'%2F%3E%3C%2Fsvg%3E";
 /// Default accepted prompt size in bytes.
 pub const DEFAULT_MAX_PROMPT_BYTES: usize = 4096;
 /// Default accepted reply size in bytes.
@@ -408,20 +410,23 @@ fn js_string(value: &str) -> String {
 
 fn render_page(title: &str, chat_path: &str, tools_path: &str, approvals_path: &str) -> String {
     let title_html = escape_html(title);
+    let favicon_uri = FAVICON_DATA_URI;
     let chat_path_js = js_string(chat_path);
     let tools_path_js = js_string(tools_path);
     let approvals_path_js = js_string(approvals_path);
     format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_html}</title>
+<link rel="icon" type="image/svg+xml" href="{favicon_uri}">
 <style>
 *{{box-sizing:border-box}}
 body{{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0f1115;color:#e6e8ee;display:flex;flex-direction:column;min-height:100vh}}
-header{{padding:.75rem 1rem;border-bottom:1px solid #262b36;font-weight:600}}
+header{{display:flex;align-items:center;gap:.55rem;padding:.75rem 1rem;border-bottom:1px solid #262b36;font-weight:600}}
+header svg{{flex:none;width:1.75rem;height:1.75rem}}
 header h1{{margin:0;font-size:1.05rem}}
 #panels{{display:flex;gap:.75rem;padding:.75rem 1rem;border-bottom:1px solid #262b36;flex-wrap:wrap}}
 .panel{{flex:1 1 16rem;min-width:14rem;background:#151922;border:1px solid #262b36;border-radius:.5rem;padding:.5rem .75rem}}
@@ -448,7 +453,7 @@ header h1{{margin:0;font-size:1.05rem}}
 </style>
 </head>
 <body>
-<header><h1>{title_html}</h1></header>
+<header><svg viewBox="0 0 16 16" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9.6 1.2c.2 1.2-.1 2.3-.8 3.3" fill="none" stroke="#16A34A" stroke-width="2.4" stroke-linecap="round"/><path d="M6.9 4.1c4.1-.9 7.2 1.8 6.9 5.5-.3 3.4-3.2 5.5-7.8 5.6-1.1 0-1.4-1.3-.5-1.9 2.4-1.7 2.9-3.8 1.5-6.1-.8-1.3-.8-2.8.1-3.1Z" fill="#E63946" stroke="#18181B" stroke-width="1.5" stroke-linejoin="round"/></svg><h1>{title_html}</h1></header>
 <section id="panels">
 <div class="panel" id="tools-panel">
 <h2>Tools</h2>
@@ -630,7 +635,7 @@ header h1{{margin:0;font-size:1.05rem}}
 </script>
 </body>
 </html>
-"#
+"##
     )
 }
 
@@ -720,13 +725,17 @@ mod tests {
         assert!(html.contains("<title>My &lt;Chat&gt;</title>"));
         assert!(html.contains("<h1>My &lt;Chat&gt;</h1>"));
         assert!(html.contains("<!doctype html>"));
+        assert!(html.contains(&format!(
+            "<link rel=\"icon\" type=\"image/svg+xml\" href=\"{FAVICON_DATA_URI}\">"
+        )));
+        assert!(html.contains("<header><svg viewBox=\"0 0 16 16\""));
+        assert_eq!(html.matches("<link").count(), 1);
         assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
 
         for forbidden in [
             "http://",
             "https://",
             "//cdn",
-            "<link",
             "<script src",
             "@import",
             "url(",
@@ -744,6 +753,26 @@ mod tests {
         assert!(html.contains("'x-pico-secret': SECRET"));
         assert!(html.contains("MAX_HISTORY = 50"));
         assert!(html.contains("function esc("));
+    }
+
+    #[test]
+    fn html_embeds_picochili_brand_and_default_title() {
+        const {
+            assert!(MAX_PAGE_BYTES <= 32 * 1024, "hard cap is 32 KiB");
+        }
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let html = ui.page_html();
+
+        assert!(html.contains("<title>PicoChili</title>"));
+        assert!(
+            html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,")
+        );
+        assert!(html.contains("<header><svg viewBox=\"0 0 16 16\""));
+        assert!(html.contains("fill=\"#E63946\""));
+        assert!(html.contains("stroke=\"#16A34A\""));
+        assert_eq!(html.matches("<link").count(), 1);
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
+        assert!(html.len() < 32 * 1024, "page is {} bytes", html.len());
     }
 
     #[test]
@@ -1267,7 +1296,6 @@ mod tests {
             "http://",
             "https://",
             "//cdn",
-            "<link",
             "<script src",
             "@import",
             "url(",

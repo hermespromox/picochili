@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 64" width="256" height="64" role="img" aria-label="PicoChili">
+  <title>PicoChili logo</title>
+  <g transform="translate(4 4) scale(0.875)">
+    <path d="M38.4 4.8c.8 4.8-.4 9.2-3.2 13.2" fill="none" stroke="#16A34A" stroke-width="9.6" stroke-linecap="round"/>
+    <path d="M27.6 16.4C44 12.8 56.4 23.6 55.2 38.4 54 52 42.4 60.4 24 60.8c-4.4.2-5.6-5-2-7.4 9.6-6.8 11.6-15.2 6-23.8-3.2-5.2-3.2-12.8-.4-13.2Z" fill="#E63946" stroke="#18181B" stroke-width="5.2" stroke-linejoin="round"/>
+  </g>
+  <text x="70" y="43" font-family="DejaVu Sans, Verdana, Geneva, sans-serif" font-size="32" font-weight="700" fill="#18181B">PicoChili</text>
+</svg>
