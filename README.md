@@ -34,10 +34,24 @@ Cargo features and may run remotely. Host monitoring is one optional extension.
 | Memory | Hermes-compatible `MEMORY.md` / `USER.md`, add/replace/remove with revision checks, atomic writes |
 | Skills | `SKILL.md` discovery, catalog paging, pending diffs, versioned approve, rollback, imported skills inactive until reviewed |
 | Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
+| Tools — web & terminal | `web_fetch` / `web_search` (SSRF guard on literal IPs, 16 KiB cap; Searxng or Brave backend), sandboxed `terminal` (argv allowlist, no shell, confined cwd, timeout, output cap) — owner approval |
+| Tools — SSH | `ssh_exec` via `russh` + `ring`: strict `known_hosts` (unknown / mismatch / `@revoked` refused pre-connect, never accept-on-first-use), 0600 key file, single exec channel, bounded stdout/stderr, 15 s timeout, owner approval |
+| Browser (CDP) | `browser_navigate` / `browser_eval` through a loopback-only CDP client (HTTP discovery + RFC 6455 WebSocket, 16 MiB frame cap) |
+| MCP | stdio + Streamable HTTP client and server (`pico-mcp`); tools exposed as `mcp__{server}__{tool}`, JSON-RPC frames capped at 1 MiB |
+| TUI | `picohermes tui`: scrollback (2000 lines), streaming events, tool/approval event rendering, `/approve <id>` / `/deny <id>` routed to the approval broker |
+| Hooks & plugins | external command hooks on 5 lifecycle events (fail-open, 1-60 s timeout), plugin directory detection (`pico-ext`) |
+| Sub-agents | bounded delegation (4 turns, 8 KiB results), filtered tool executor, delegation budget |
+| Attachments | multimodal user content for OpenAI / Anthropic / Gemini shapes, `AttachmentStore` (5 MiB, SHA-256 ids, 0600) |
+| Semantic memory | embeddings client + cosine index (`pico-store`): `memory index`, `memory search`, optional `memory_search` tool, debounced auto-refresh after turns |
+| Voice | `voice transcribe FILE` (multipart STT) and `voice speak TEXT --out FILE` (TTS, 0600, no overwrite without `--force`), custom PEM CA support |
+| A2A | agent card + `/tasks` endpoints served by the daemon (`[a2a]`), optional bounded read-only turn per task |
+| Web UI | single-page inline chat + tools panel + approval buttons (`[webui]`), secret-protected, served by the built-in loopback HTTP server |
+| OAuth | device-code (`xai-oauth`) and authorization-code + PKCE S256 (`openai-codex`) flows, loopback callback listener, 0600 token store, refresh |
+| Setup | `picohermes setup` wizard: interactive or `--non-interactive` (`PICOHERMES_*` env), validates everything, writes 0600 config + secret files atomically, then runs doctor |
 | Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
 | Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
 | Channels (v5) | Webhook-driven: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework) — bounded loopback HTTP webhook server with shared secret; polling/TCP: ntfy, IRC, Email (IMAP 993 + SMTP 465/587) |
-| Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; native-auth names detected (bedrock, vertex, azure-foundry, openai-codex) |
+| Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; `openai-codex` uses the built-in PKCE login; bedrock, vertex and azure-foundry native auth are detected but not implemented |
 | Host monitoring (optional) | read-only API token + verified TLS (private CA), DNS/TCP/TLS/auth/API/workload classification; open on 3 failures, resolve on 2 successes; alerts never need a model |
 | Migration | `import-hermes --from DIR` dry-run by default, `--apply`, `--rollback`; Markdown only, never writes to a live Hermes home |
 | Resilience | Model down → probes and alerts continue; WAN down → incidents persist on disk; storage faults → degraded mode |
@@ -46,12 +60,16 @@ Cargo features and may run remotely. Host monitoring is one optional extension.
 
 ```sh
 picohermes doctor [--config PATH]
+picohermes setup [--output PATH] [--non-interactive] [--force]
 picohermes run --prompt "Summarize the last incident" [--session ID] [--config PATH]
+picohermes tui [--session ID] [--config PATH]
 picohermes daemon --config /etc/picohermes/config.toml
 picohermes status --json
 picohermes sessions list | sessions show <id>
 picohermes skills list | skills propose <name> <file> | skills diff <id> | skills approve <id> | skills rollback <name>
-picohermes memory show | memory add|replace|remove <text>
+picohermes memory show | add|replace|remove <text> | index | search "query"
+picohermes voice transcribe FILE | voice speak "text" --out FILE [--force]
+picohermes auth login [PROVIDER] | auth status | auth logout [PROVIDER]
 picohermes import-hermes --from DIR [--apply | --rollback]
 picohermes probe --host ALIAS --once [--json]
 ```
@@ -155,11 +173,16 @@ See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md)
 
 ## Known gaps (honest list)
 
-- No 95 MiB VM / physical-board qualification, no 7-day soak; memory numbers in
-  `docs/reports/memory-baseline.md` were measured on the x86_64 build host container only.
+- Live end-to-end runs exist on a 95 MiB reference test VM (mocked provider/Telegram,
+  20/20 checks) and on the x86_64 build host; no physical 64 MB board validation, no
+  7-day soak, no annotated release yet.
 - TLS uses `rustls` with the audited, maintained `ring` provider by default (native
   C/assembly); opt-in pure-Rust `rustls-rustcrypto` remains experimental (pre-release,
   unaudited). See the dependency-policy note below.
 - Context replay sends user/assistant text (tool results are persisted but not replayed).
-- Second provider endpoint not yet validated.
-- Controlled SSH actions, remote MCP and delegated agents are out of v1 (spec §8).
+- Second provider endpoint not yet validated live (failover is unit-tested).
+- A2A and web UI turns run read-only workspace tools only; approval-gated tools
+  (terminal, write, ssh) are not offered in those surfaces.
+- `bedrock`, `vertex` and `azure-foundry` native auth are detected but not implemented.
+- Cross-compiled binaries for riscv64/armv7/aarch64 are configured in CI as a
+  compile-smoke matrix, not yet built and published.

@@ -178,3 +178,28 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   binary **5,439,824 bytes** host / 5,442,008 bytes Docker build (SSH linked in:
   +1.23 MB vs v12, RAM unchanged); live reference VM e2e **20/20**
   (`docs/reports/low-memory-vm-e2e.md`).
+
+## Wave v15 (2026-12-22) — user experience
+
+- **Web UI + approvals**: `GET api/tools`, `GET api/approvals`,
+  `POST api/approvals/{id}` {"approve":bool}; HTML page has Tools and Approvals
+  panels (2 s poll, Approve/Deny buttons, inline assets, < 32 KiB); endpoints capped
+  (64 tools / 32 approvals / 4 KiB body), 400/404/413/502 mapping.
+- **TUI completion**: `ChatBackend::submit_command`; `/approve <id>` and `/deny <id>`
+  route to the backend (no model call), tool/approval events render with a prefix.
+- **OpenAI Codex auth**: authorization-code + PKCE S256 flow in `pico-wire::oauth`
+  (`AuthCodeFlow`, `pkce_pair`, `build_authorize_url`, `parse_callback_query`,
+  `exchange_code`, `refresh_with`, `wait_for_callback` loopback listener);
+  `picohermes auth login openai-codex` stores tokens (0600) and the provider preset
+  uses them; `auth status` never prints tokens.
+- **Auto semantic memory**: `[memory.semantic] auto_refresh` (default true when
+  enabled) — debounced (60 s) background re-index of memories + session summary,
+  single worker, never blocks replies.
+- **Setup wizard**: `picohermes setup [--output PATH] [--non-interactive] [--force]`;
+  validates first, writes 0600 config + secret files atomically (relative `--output`
+  resolved to a real parent dir), then runs doctor; `PICOHERMES_*` env for
+  non-interactive mode.
+- Gates: fmt/clippy clean, workspace **874 passed / 0 failed / 1 ignored**, release
+  binary **5,532,208 bytes** host / 5,530,296 bytes Docker; live VM e2e **20/20**
+  (`docs/reports/low-memory-vm-e2e.md`).
+- README "What works", CLI list and "Known gaps" refreshed for v6–v15.

@@ -69,3 +69,16 @@ Suite: **20 passed, 0 failed**.
 - idle daemon: RSS max 2,240 KiB, cgroup peak 5,496,832 bytes
 - MemAvailable min during run: 12,348 kB
 - clean SIGTERM: cgroup peak 5,971,968 bytes, 0 OOM, leftover none
+
+## Re-run on the v15 binary (2026-12-22)
+
+Binary: 5,530,296 bytes, Docker build (max GLIBC 2.34); v15 user-experience
+features included (web UI tools/approvals, TUI commands, Codex PKCE auth,
+auto-refresh semantic memory, setup wizard).
+
+Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 2,793,472 bytes, 0 OOM
+- idle daemon: RSS max 2,320 KiB, cgroup peak 5,287,936 bytes
+- MemAvailable min during run: 14,688 kB
+- clean SIGTERM: cgroup peak 6,709,248 bytes, 0 OOM, leftover none
