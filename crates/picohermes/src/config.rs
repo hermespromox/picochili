@@ -932,6 +932,70 @@ pub struct ToolsConfig {
     pub subagent: SubagentConfig,
     #[serde(default)]
     pub browser: BrowserToolsConfig,
+    #[serde(default)]
+    pub documents: DocumentsToolsConfig,
+    #[serde(default)]
+    pub orchestra: OrchestraToolsConfig,
+}
+
+fn default_documents_max_bytes() -> usize {
+    65_536
+}
+
+/// `[tools.documents]`: workspace document text extraction tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentsToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_documents_max_bytes")]
+    pub max_bytes: usize,
+}
+
+impl Default for DocumentsToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_bytes: default_documents_max_bytes(),
+        }
+    }
+}
+
+fn default_orchestra_max_agents() -> usize {
+    4
+}
+
+fn default_orchestra_mode() -> String {
+    "parallel".to_string()
+}
+
+fn default_orchestra_failure_policy() -> String {
+    "continue".to_string()
+}
+
+/// `[tools.orchestra]`: multi-agent delegation tool configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestraToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_orchestra_max_agents")]
+    pub max_agents: usize,
+    #[serde(default = "default_orchestra_mode")]
+    pub mode: String,
+    #[serde(default = "default_orchestra_failure_policy")]
+    pub failure_policy: String,
+}
+
+impl Default for OrchestraToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_agents: default_orchestra_max_agents(),
+            mode: default_orchestra_mode(),
+            failure_policy: default_orchestra_failure_policy(),
+        }
+    }
 }
 
 fn default_browser_cdp_url() -> String {
@@ -1625,6 +1689,26 @@ impl ToolsConfig {
             ));
         }
         validate_loopback_tool_url(&browser.cdp_url, "tools.browser.cdp_url")?;
+        let documents = &self.documents;
+        if documents.max_bytes == 0 {
+            return Err(validation("tools.documents.max_bytes must be at least 1"));
+        }
+        let orchestra = &self.orchestra;
+        if orchestra.max_agents == 0 || orchestra.max_agents > 8 {
+            return Err(validation(
+                "tools.orchestra.max_agents must be between 1 and 8",
+            ));
+        }
+        if orchestra.mode != "parallel" && orchestra.mode != "sequential" {
+            return Err(validation(
+                "tools.orchestra.mode must be \"parallel\" or \"sequential\"",
+            ));
+        }
+        if orchestra.failure_policy != "continue" && orchestra.failure_policy != "fail_fast" {
+            return Err(validation(
+                "tools.orchestra.failure_policy must be \"continue\" or \"fail_fast\"",
+            ));
+        }
         if let Some(cwd) = &terminal.cwd_subdir {
             let trimmed = cwd.trim();
             if trimmed.is_empty() {
@@ -3179,5 +3263,66 @@ max_text_bytes = 4096\n",
         );
         let err = Config::parse_str(&dup).unwrap_err().to_string();
         assert!(err.contains("duplicate a2a.skills"), "{err}");
+    }
+
+    #[test]
+    fn v16b_documents_and_orchestra_config_defaults_and_validation() {
+        let base = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(!base.tools.documents.enabled);
+        assert_eq!(base.tools.documents.max_bytes, 65_536);
+        assert!(!base.tools.orchestra.enabled);
+        assert_eq!(base.tools.orchestra.max_agents, 4);
+        assert_eq!(base.tools.orchestra.mode, "parallel");
+        assert_eq!(base.tools.orchestra.failure_policy, "continue");
+
+        let full = format!(
+            "{VALID_EXAMPLE}\n[tools.documents]\nenabled = true\nmax_bytes = 1024\n\n[tools.orchestra]\nenabled = true\nmax_agents = 8\nmode = \"sequential\"\nfailure_policy = \"fail_fast\"\n"
+        );
+        let parsed = Config::parse_str(&full).unwrap();
+        assert!(parsed.tools.documents.enabled);
+        assert_eq!(parsed.tools.documents.max_bytes, 1024);
+        assert!(parsed.tools.orchestra.enabled);
+        assert_eq!(parsed.tools.orchestra.max_agents, 8);
+        assert_eq!(parsed.tools.orchestra.mode, "sequential");
+        assert_eq!(parsed.tools.orchestra.failure_policy, "fail_fast");
+
+        let cases = [
+            (
+                format!("{VALID_EXAMPLE}\n[tools.documents]\nmax_bytes = 0\n"),
+                "tools.documents.max_bytes",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.orchestra]\nmax_agents = 0\n"),
+                "tools.orchestra.max_agents",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.orchestra]\nmax_agents = 9\n"),
+                "tools.orchestra.max_agents",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.orchestra]\nmode = \"random\"\n"),
+                "tools.orchestra.mode",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.orchestra]\nfailure_policy = \"stop\"\n"),
+                "tools.orchestra.failure_policy",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.documents]\nmystery = true\n"),
+                "unknown field",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools.orchestra]\nmystery = true\n"),
+                "unknown field",
+            ),
+            (
+                format!("{VALID_EXAMPLE}\n[tools]\nmystery = 1\n"),
+                "unknown field",
+            ),
+        ];
+        for (text, expected) in cases {
+            let err = Config::parse_str(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+        }
     }
 }

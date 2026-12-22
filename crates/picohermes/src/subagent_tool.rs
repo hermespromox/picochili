@@ -106,23 +106,28 @@ struct WorkerOutcome {
     stopped: SubAgentStop,
 }
 
-/// Run the `delegate` tool synchronously and return a bounded result.
-pub fn run_delegate(config: &Config, paths: &RuntimePaths, arguments_json: &str) -> ToolOutcome {
-    let (name, task) = match parse_delegate_args(arguments_json) {
-        Ok(parsed) => parsed,
-        Err(message) => return ToolOutcome::Err(message),
-    };
+/// Run a sub-agent task synchronously through the existing sub-agent/turn
+/// pipeline with read-only tools, returning the bounded formatted summary.
+pub(crate) fn execute_subagent(
+    config: &Config,
+    paths: &RuntimePaths,
+    name: &str,
+    task: &str,
+    spec: &SubAgentSpec,
+) -> Result<String, String> {
     let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
     let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
-    let spec = subagent_spec_from_config(config, &name);
+    let spec = spec.clone();
 
     let mut worker_config = config.clone();
     worker_config.tools.subagent.enabled = false;
+    worker_config.tools.orchestra.enabled = false;
     worker_config.mcp.servers.clear();
 
     let (tx, rx) = mpsc::sync_channel::<Result<WorkerOutcome, String>>(1);
     let thread_name = format!("picohermes-subagent-{name}");
     let paths_owned = paths.clone();
+    let task = task.to_string();
     let spawned = std::thread::Builder::new()
         .name(thread_name.chars().take(32).collect())
         .spawn(move || {
@@ -137,15 +142,15 @@ pub fn run_delegate(config: &Config, paths: &RuntimePaths, arguments_json: &str)
             let _ = tx.send(outcome);
         });
     if let Err(err) = spawned {
-        return ToolOutcome::Err(format!("cannot spawn sub-agent thread: {err}"));
+        return Err(format!("cannot spawn sub-agent thread: {err}"));
     }
     let outcome = match rx.recv() {
         Ok(Ok(outcome)) => outcome,
-        Ok(Err(message)) => return ToolOutcome::Err(message),
-        Err(_) => return ToolOutcome::Err("sub-agent thread exited unexpectedly".to_string()),
+        Ok(Err(message)) => return Err(message),
+        Err(_) => return Err("sub-agent thread exited unexpectedly".to_string()),
     };
     if let SubAgentStop::Error(message) = &outcome.stopped {
-        return ToolOutcome::Err(format!("sub-agent failed: {message}"));
+        return Err(format!("sub-agent failed: {message}"));
     }
     let mut text = outcome.summary.clone();
     if !matches!(outcome.stopped, SubAgentStop::Completed) {
@@ -155,7 +160,20 @@ pub fn run_delegate(config: &Config, paths: &RuntimePaths, arguments_json: &str)
         "\n[turns={} tool_calls={} agent={}]",
         outcome.turns, outcome.tool_calls, name
     ));
-    ToolOutcome::Ok(bound_tool_output(&text, MAX_DELEGATE_OUTPUT_BYTES))
+    Ok(bound_tool_output(&text, MAX_DELEGATE_OUTPUT_BYTES))
+}
+
+/// Run the `delegate` tool synchronously and return a bounded result.
+pub fn run_delegate(config: &Config, paths: &RuntimePaths, arguments_json: &str) -> ToolOutcome {
+    let (name, task) = match parse_delegate_args(arguments_json) {
+        Ok(parsed) => parsed,
+        Err(message) => return ToolOutcome::Err(message),
+    };
+    let spec = subagent_spec_from_config(config, &name);
+    match execute_subagent(config, paths, &name, &task, &spec) {
+        Ok(text) => ToolOutcome::Ok(text),
+        Err(message) => ToolOutcome::Err(message),
+    }
 }
 
 fn run_worker(

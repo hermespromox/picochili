@@ -56,6 +56,7 @@ fn read_only_config(config: &Config) -> Config {
     cfg.tools.terminal.enabled = false;
     cfg.tools.subagent.enabled = false;
     cfg.tools.browser.enabled = false;
+    cfg.tools.orchestra.enabled = false;
     cfg.hooks.hooks.clear();
     cfg.mcp.servers.clear();
     cfg
@@ -148,6 +149,8 @@ allow_commands = ["echo"]
 enabled = true
 [tools.browser]
 enabled = true
+[tools.orchestra]
+enabled = true
 "#,
             tmp.path().join("data").display(),
             tmp.path().join("work").display()
@@ -158,6 +161,8 @@ enabled = true
         assert!(!ro.tools.terminal.enabled);
         assert!(!ro.tools.subagent.enabled);
         assert!(!ro.tools.browser.enabled);
+        assert!(!ro.tools.orchestra.enabled);
         assert!(config.tools.web.enabled);
+        assert!(config.tools.orchestra.enabled);
     }
 }

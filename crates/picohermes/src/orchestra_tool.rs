@@ -1,0 +1,404 @@
+//! Optional `delegate_agents` tool backed by `pico_agent::orchestrator`.
+//!
+//! Each orchestrated agent runs through the existing sub-agent/turn pipeline
+//! (`crate::subagent_tool::execute_subagent`) with read-only workspace tools and
+//! bounded turns from `[tools.subagent]`. Configuration lives under
+//! `[tools.orchestra]`.
+
+use pico_agent::orchestrator::{
+    AgentRunner, FailurePolicy, OrchestratedAgent, OrchestrationPlan, Orchestrator,
+    OrchestratorMode, MAX_ORCHESTRATED_AGENTS,
+};
+use pico_agent::subagent::{DelegationBudget, MAX_SUBAGENT_TURNS};
+use pico_agent::{ToolOutcome, ToolSpec};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::config::Config;
+use crate::paths::RuntimePaths;
+use crate::subagent_tool::{execute_subagent, subagent_spec_from_config};
+
+/// Maximum byte length of an orchestrated agent name.
+pub const MAX_AGENT_NAME_BYTES: usize = 32;
+/// Maximum byte length of an orchestrated agent prompt.
+pub const MAX_AGENT_PROMPT_BYTES: usize = 2048;
+
+/// Tool specification for `delegate_agents`.
+pub fn delegate_agents_spec() -> ToolSpec {
+    ToolSpec::new(
+        "delegate_agents",
+        "Delegate a bounded set of read-only research tasks to multiple sub-agents and return their outcomes.",
+        json!({
+            "type": "object",
+            "properties": {
+                "agents": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_ORCHESTRATED_AGENTS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "Agent name ([a-z0-9_-]{1,32})"},
+                            "prompt": {"type": "string", "description": "Task prompt (<= 2048 bytes)"}
+                        },
+                        "required": ["name", "prompt"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["agents"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentEntry {
+    name: String,
+    prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentsArgs {
+    agents: Vec<AgentEntry>,
+}
+
+fn valid_agent_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_AGENT_NAME_BYTES
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Parse and validate `delegate_agents` arguments.
+pub fn parse_agents_args(
+    arguments_json: &str,
+    max_agents: usize,
+) -> Result<Vec<(String, String)>, String> {
+    if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
+        return Err(format!(
+            "serialized arguments are {} bytes, limit is {}",
+            arguments_json.len(),
+            pico_tools::schema::MAX_ARGS_BYTES
+        ));
+    }
+    let args: AgentsArgs = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid delegate_agents arguments: {err}"))?;
+    let max_agents = max_agents.min(MAX_ORCHESTRATED_AGENTS);
+    if args.agents.is_empty() {
+        return Err("delegate_agents requires at least one agent".to_string());
+    }
+    if args.agents.len() > max_agents {
+        return Err(format!(
+            "delegate_agents accepts at most {max_agents} agents (got {})",
+            args.agents.len()
+        ));
+    }
+    let mut parsed = Vec::with_capacity(args.agents.len());
+    for (index, agent) in args.agents.into_iter().enumerate() {
+        if !valid_agent_name(&agent.name) {
+            return Err(format!(
+                "agents[{index}].name must match [a-z0-9_-]{{1,{MAX_AGENT_NAME_BYTES}}}: {:?}",
+                agent.name
+            ));
+        }
+        if agent.prompt.trim().is_empty() {
+            return Err(format!("agents[{index}].prompt must not be empty"));
+        }
+        if agent.prompt.len() > MAX_AGENT_PROMPT_BYTES {
+            return Err(format!(
+                "agents[{index}].prompt is {} bytes, limit is {MAX_AGENT_PROMPT_BYTES}",
+                agent.prompt.len()
+            ));
+        }
+        parsed.push((agent.name, agent.prompt));
+    }
+    Ok(parsed)
+}
+
+fn mode_from_config(config: &Config) -> OrchestratorMode {
+    match config.tools.orchestra.mode.as_str() {
+        "sequential" => OrchestratorMode::Sequential,
+        _ => OrchestratorMode::Parallel,
+    }
+}
+
+fn failure_policy_from_config(config: &Config) -> FailurePolicy {
+    match config.tools.orchestra.failure_policy.as_str() {
+        "fail_fast" => FailurePolicy::FailFast,
+        _ => FailurePolicy::ContinueOnError,
+    }
+}
+
+/// Build an orchestration plan from validated agents and configuration.
+pub fn build_plan(config: &Config, agents: Vec<(String, String)>) -> OrchestrationPlan {
+    let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
+    let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
+    let count = agents.len() as u32;
+    let budget = DelegationBudget::new(
+        max_turns.saturating_mul(count),
+        max_calls.saturating_mul(count),
+    );
+    let entries = agents
+        .into_iter()
+        .map(|(name, prompt)| {
+            let spec = subagent_spec_from_config(config, &name);
+            OrchestratedAgent::new(name, prompt, spec)
+        })
+        .collect();
+    OrchestrationPlan::new(
+        entries,
+        mode_from_config(config),
+        failure_policy_from_config(config),
+        budget,
+    )
+}
+
+/// Execute a plan with an injected runner and map outcomes to the tool JSON.
+pub(crate) fn execute_plan_with_runner(
+    plan: OrchestrationPlan,
+    runner: &dyn AgentRunner,
+) -> ToolOutcome {
+    let result = Orchestrator::run(plan, runner);
+    let outcomes: Vec<Value> = result
+        .outcomes
+        .iter()
+        .map(|outcome| {
+            json!({
+                "name": outcome.name,
+                "ok": outcome.ok,
+                "summary": outcome.summary,
+                "error": outcome.error,
+            })
+        })
+        .collect();
+    ToolOutcome::Ok(json!({"outcomes": outcomes}).to_string())
+}
+
+struct SubagentRunnerAdapter {
+    config: Config,
+    paths: RuntimePaths,
+}
+
+impl AgentRunner for SubagentRunnerAdapter {
+    fn run(&self, agent: &OrchestratedAgent) -> Result<String, String> {
+        execute_subagent(
+            &self.config,
+            &self.paths,
+            &agent.name,
+            &agent.prompt,
+            &agent.spec,
+        )
+    }
+}
+
+/// `ToolExecutor` exposing `delegate_agents`.
+pub struct DelegateAgentsTool {
+    config: Config,
+    paths: RuntimePaths,
+}
+
+impl DelegateAgentsTool {
+    pub fn new(config: &Config, paths: &RuntimePaths) -> Self {
+        Self {
+            config: config.clone(),
+            paths: paths.clone(),
+        }
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        vec![delegate_agents_spec()]
+    }
+
+    pub fn execute(&self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if name != "delegate_agents" {
+            return ToolOutcome::Denied(format!("tool `{name}` is not available"));
+        }
+        if !self.config.tools.orchestra.enabled {
+            return ToolOutcome::Denied("delegate_agents tool is disabled".to_string());
+        }
+        let agents = match parse_agents_args(arguments_json, self.config.tools.orchestra.max_agents)
+        {
+            Ok(agents) => agents,
+            Err(message) => return ToolOutcome::Err(message),
+        };
+        let plan = build_plan(&self.config, agents);
+        let runner = SubagentRunnerAdapter {
+            config: self.config.clone(),
+            paths: self.paths.clone(),
+        };
+        execute_plan_with_runner(plan, &runner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pico_agent::subagent::SubAgentSpec;
+    use std::collections::HashSet;
+
+    fn config(extra: &str) -> Config {
+        Config::parse_str(&format!(
+            r#"schema_version = 1
+data_dir = "/tmp/orchestra-data"
+workspace = "/tmp/orchestra-work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "m"
+key_file = "/nonexistent"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+{extra}
+"#
+        ))
+        .unwrap()
+    }
+
+    struct FakeRunner {
+        fail: HashSet<String>,
+    }
+
+    impl AgentRunner for FakeRunner {
+        fn run(&self, agent: &OrchestratedAgent) -> Result<String, String> {
+            if self.fail.contains(&agent.name) {
+                Err(format!("boom:{}", agent.name))
+            } else {
+                Ok(format!("ok:{}:{}", agent.name, agent.prompt))
+            }
+        }
+    }
+
+    #[test]
+    fn args_validation_enforces_counts_names_and_prompts() {
+        assert_eq!(
+            parse_agents_args(r#"{"agents":[{"name":"alpha_1","prompt":"look"}]}"#, 4).unwrap(),
+            vec![("alpha_1".to_string(), "look".to_string())]
+        );
+        for bad in [
+            r#"{}"#,
+            r#"{"agents":[]}"#,
+            r#"{"agents":[{"name":"a","prompt":"x"}],"extra":1}"#,
+            r#"{"agents":[{"name":"a","prompt":"x","extra":1}]}"#,
+            r#"{"agents":[{"name":"UPPER","prompt":"x"}]}"#,
+            r#"{"agents":[{"name":"has space","prompt":"x"}]}"#,
+            r#"{"agents":[{"name":"","prompt":"x"}]}"#,
+            r#"{"agents":[{"name":"abcdefghijklmnopqrstuvwxyz1234567","prompt":"x"}]}"#,
+            r#"{"agents":[{"name":"a","prompt":"   "}]}"#,
+            r#"{"agents":[{"name":"a"}]}"#,
+            r#"not json"#,
+        ] {
+            assert!(parse_agents_args(bad, 4).is_err(), "accepted {bad}");
+        }
+        let too_long = format!(
+            r#"{{"agents":[{{"name":"a","prompt":"{}"}}]}}"#,
+            "x".repeat(2049)
+        );
+        assert!(parse_agents_args(&too_long, 4).is_err());
+        let two = r#"{"agents":[{"name":"a","prompt":"x"},{"name":"b","prompt":"y"}]}"#;
+        assert!(parse_agents_args(two, 1).is_err());
+        assert_eq!(parse_agents_args(two, 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn plan_maps_config_mode_policy_and_read_only_spec() {
+        let cfg = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 3
+mode = "sequential"
+failure_policy = "fail_fast"
+[tools.subagent]
+max_turns = 2
+max_total_tool_calls = 5
+"#,
+        );
+        let plan = build_plan(
+            &cfg,
+            vec![
+                ("a".to_string(), "one".to_string()),
+                ("b".to_string(), "two".to_string()),
+            ],
+        );
+        assert_eq!(plan.mode, OrchestratorMode::Sequential);
+        assert_eq!(plan.failure_policy, FailurePolicy::FailFast);
+        let mut budget = plan.budget.clone();
+        // 2 agents * 2 turns = 4 shared turns; one turn is consumed per agent.
+        assert!(budget.try_consume_turn());
+        assert_eq!(plan.agents[0].name, "a");
+        assert_eq!(plan.agents[0].prompt, "one");
+        assert_eq!(plan.agents[0].spec, subagent_spec_from_config(&cfg, "a"));
+        assert_eq!(
+            plan.agents[0].spec.allowed_tools,
+            crate::subagent_tool::DEFAULT_READ_ONLY_TOOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fake_runner_outcomes_map_to_json() {
+        let plan = OrchestrationPlan::new(
+            vec![
+                OrchestratedAgent::new("a", "one", SubAgentSpec::new("a", "sys")),
+                OrchestratedAgent::new("b", "two", SubAgentSpec::new("b", "sys")),
+            ],
+            OrchestratorMode::Sequential,
+            FailurePolicy::ContinueOnError,
+            DelegationBudget::new(10, 10),
+        );
+        let runner = FakeRunner {
+            fail: ["b".to_string()].into_iter().collect(),
+        };
+        let outcome = execute_plan_with_runner(plan, &runner);
+        let ToolOutcome::Ok(text) = outcome else {
+            panic!("expected Ok, got {outcome:?}");
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let outcomes = value["outcomes"].as_array().unwrap();
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(outcomes[0]["name"], "a");
+        assert_eq!(outcomes[0]["ok"], true);
+        assert_eq!(outcomes[0]["summary"], "ok:a:one");
+        assert!(outcomes[0]["error"].is_null());
+        assert_eq!(outcomes[1]["name"], "b");
+        assert_eq!(outcomes[1]["ok"], false);
+        assert_eq!(outcomes[1]["summary"], "");
+        assert_eq!(outcomes[1]["error"], "boom:b");
+    }
+
+    #[test]
+    fn disabled_tool_denies_and_spec_has_expected_shape() {
+        let cfg = config("");
+        assert!(!cfg.tools.orchestra.enabled);
+        assert_eq!(cfg.tools.orchestra.max_agents, 4);
+        assert_eq!(cfg.tools.orchestra.mode, "parallel");
+        assert_eq!(cfg.tools.orchestra.failure_policy, "continue");
+        let paths = RuntimePaths::from_config(&cfg);
+        let tool = DelegateAgentsTool::new(&cfg, &paths);
+        let outcome = tool.execute(
+            "delegate_agents",
+            r#"{"agents":[{"name":"a","prompt":"x"}]}"#,
+        );
+        assert!(matches!(outcome, ToolOutcome::Denied(_)), "{outcome:?}");
+        let specs = tool.specs();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "delegate_agents");
+        assert_eq!(specs[0].parameters["required"], json!(["agents"]));
+        assert_eq!(specs[0].parameters["additionalProperties"], json!(false));
+    }
+}

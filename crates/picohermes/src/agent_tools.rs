@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_ext::{HookDecision, HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
+use pico_tools::documents::{DocumentConfig, DocumentTool};
 use pico_tools::memory::MemoryTool;
 use pico_tools::skill::SkillTool;
 use pico_tools::ssh::SshTool;
@@ -25,6 +26,7 @@ use crate::config::{Config, SshToolsConfig, TerminalToolsConfig, WebSearchKind};
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;
+use crate::orchestra_tool::DelegateAgentsTool;
 use crate::paths::RuntimePaths;
 use crate::run::{build_tool_workspace, RunError};
 use crate::semantic_cli::MemorySearchTool;
@@ -41,6 +43,8 @@ pub struct AgentTools {
     ssh: Option<GatedSsh>,
     semantic: Option<MemorySearchTool>,
     browser: Option<BrowserTools>,
+    documents: Option<DocumentTool>,
+    orchestra: Option<DelegateAgentsTool>,
     notices: Arc<Mutex<Vec<String>>>,
     hooks: Option<HookRegistry>,
     mcp: Option<McpRuntime>,
@@ -68,6 +72,8 @@ impl AgentTools {
             ssh: None,
             semantic: None,
             browser: None,
+            documents: None,
+            orchestra: None,
             notices,
             hooks: None,
             mcp: None,
@@ -130,9 +136,17 @@ impl AgentTools {
                     "memory_search is disabled (enable [memory.semantic])".to_string(),
                 ),
             },
-            "browser_navigate" | "browser_eval" => match &mut self.browser {
+            "browser_navigate" | "browser_eval" | "browser_run" => match &mut self.browser {
                 Some(browser) => browser.execute(name, arguments_json),
                 None => ToolOutcome::Denied("browser tools are not enabled".to_string()),
+            },
+            "document_read" => match &mut self.documents {
+                Some(documents) => documents.execute(name, arguments_json),
+                None => ToolOutcome::Denied("document tool is disabled".to_string()),
+            },
+            "delegate_agents" => match &self.orchestra {
+                Some(orchestra) => orchestra.execute(name, arguments_json),
+                None => ToolOutcome::Denied("delegate_agents tool is disabled".to_string()),
             },
             _ => self.workspace.execute(name, arguments_json),
         }
@@ -169,6 +183,12 @@ impl ToolExecutor for AgentTools {
         }
         if let Some(browser) = &self.browser {
             specs.extend(browser.specs());
+        }
+        if let Some(documents) = &self.documents {
+            specs.extend(documents.specs());
+        }
+        if let Some(orchestra) = &self.orchestra {
+            specs.extend(orchestra.specs());
         }
         if self.subagent_enabled {
             specs.push(delegate_spec());
@@ -386,6 +406,20 @@ fn build_agent_tools_inner(
         tools.browser = Some(BrowserTools::new(config.tools.browser.clone()));
     }
 
+    if config.tools.documents.enabled {
+        tools.documents = Some(DocumentTool::new(
+            config.workspace.clone(),
+            DocumentConfig {
+                enabled: true,
+                max_bytes: config.tools.documents.max_bytes,
+            },
+        ));
+    }
+
+    if config.tools.orchestra.enabled {
+        tools.orchestra = Some(DelegateAgentsTool::new(config, paths));
+    }
+
     if config.memory.semantic.enabled {
         let embedder = crate::semantic_cli::build_embedder(config)
             .map_err(|msg| RunError::new(ExitCode::UsageConfig, "memory", msg))?;
@@ -567,7 +601,12 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
             .into_iter()
             .map(|spec| spec.name)
             .collect();
-        for absent in ["browser_navigate", "browser_eval", "memory_search"] {
+        for absent in [
+            "browser_navigate",
+            "browser_eval",
+            "browser_run",
+            "memory_search",
+        ] {
             assert!(!names.iter().any(|n| n == absent), "{names:?}");
         }
         assert!(matches!(
@@ -589,12 +628,73 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
             .into_iter()
             .map(|spec| spec.name)
             .collect();
-        for expected in ["browser_navigate", "browser_eval"] {
+        for expected in ["browser_navigate", "browser_eval", "browser_run"] {
             assert!(names.iter().any(|n| n == expected), "{names:?}");
         }
         // Invalid arguments are tool errors, not a disabled denial.
         assert!(matches!(
             enabled.execute("browser_navigate", r#"{"url":""}"#),
+            ToolOutcome::Err(_)
+        ));
+    }
+
+    #[test]
+    fn documents_and_orchestra_tools_are_gated_by_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(tmp.path().join("work").join("doc.txt"), "hello doc").unwrap();
+        let mut config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+
+        let mut disabled = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&disabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        for absent in ["document_read", "delegate_agents"] {
+            assert!(!names.iter().any(|n| n == absent), "{names:?}");
+        }
+        assert!(matches!(
+            disabled.execute("document_read", r#"{"path":"doc.txt"}"#),
+            ToolOutcome::Denied(_)
+        ));
+        assert!(matches!(
+            disabled.execute(
+                "delegate_agents",
+                r#"{"agents":[{"name":"a","prompt":"x"}]}"#
+            ),
+            ToolOutcome::Denied(_)
+        ));
+
+        config.tools.documents.enabled = true;
+        config.tools.documents.max_bytes = 4;
+        config.tools.orchestra.enabled = true;
+        config.tools.orchestra.max_agents = 2;
+        let mut enabled = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&enabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        for expected in ["document_read", "delegate_agents"] {
+            assert!(names.iter().any(|n| n == expected), "{names:?}");
+        }
+        let outcome = enabled.execute("document_read", r#"{"path":"doc.txt"}"#);
+        match outcome {
+            ToolOutcome::Ok(text) => {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["format"], "text");
+                assert_eq!(value["text"], "hell");
+                assert_eq!(value["truncated"], true);
+            }
+            other => panic!("expected document_read Ok, got {other:?}"),
+        }
+        assert!(matches!(
+            enabled.execute("document_read", r#"{"path":"../escape"}"#),
+            ToolOutcome::Denied(_)
+        ));
+        // Invalid arguments are tool errors, not network activity.
+        assert!(matches!(
+            enabled.execute("delegate_agents", r#"{"agents":[]}"#),
             ToolOutcome::Err(_)
         ));
     }

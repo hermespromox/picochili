@@ -1835,6 +1835,20 @@ async fn wait_for_shutdown() {
     }
 }
 
+/// Recover tasks left `running` by a previous process before serving starts.
+///
+/// Logs `tasks: recovered=N` (ids and titles are never printed).
+pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonError> {
+    let store = crate::tasks_cli::open_store(&config.data_dir)
+        .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
+    let recovered = store
+        .recover_interrupted()
+        .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
+    let count = recovered.len();
+    eprintln!("tasks: recovered={count}");
+    Ok(count)
+}
+
 async fn run_daemon_async(
     config: Config,
     config_path: PathBuf,
@@ -1843,6 +1857,7 @@ async fn run_daemon_async(
     paths
         .ensure()
         .map_err(|e| DaemonError::storage(e.to_string()))?;
+    recover_tasks_on_start(&config)?;
     let status = Arc::new(Mutex::new(StatusSnapshot::new(&config, &config_path)));
     if let Err(err) = write_status(&paths.status_path, &status.lock().unwrap()) {
         return Err(DaemonError::storage(err));
@@ -2278,6 +2293,34 @@ successes_to_close = 4
         assert!(active.is_empty());
         assert!(handles.is_empty());
         assert!(required_secret(&tmp.path().join("missing"), "label").is_err());
+    }
+
+    #[test]
+    fn daemon_start_recovery_marks_running_tasks_interrupted() {
+        use pico_store::tasks::{Task, TaskStatus, TaskStore};
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let store = TaskStore::new(crate::tasks_cli::tasks_dir(&config.data_dir)).unwrap();
+        let make = |id: &str, status: TaskStatus, attempts: u32| Task {
+            id: id.to_string(),
+            title: format!("Task {id}"),
+            status,
+            steps: Vec::new(),
+            checkpoint: None,
+            attempts,
+            created_at: 100,
+            updated_at: 100,
+        };
+        store.put(&make("run", TaskStatus::Running, 1)).unwrap();
+        store.put(&make("pend", TaskStatus::Pending, 0)).unwrap();
+
+        assert_eq!(recover_tasks_on_start(&config).unwrap(), 1);
+        let recovered = store.get("run").unwrap();
+        assert_eq!(recovered.status, TaskStatus::Interrupted);
+        assert_eq!(recovered.attempts, 2);
+        assert_eq!(store.get("pend").unwrap().status, TaskStatus::Pending);
+        // Second start recovers nothing.
+        assert_eq!(recover_tasks_on_start(&config).unwrap(), 0);
     }
 
     #[test]

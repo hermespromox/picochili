@@ -125,6 +125,13 @@ pub enum Command {
         #[command(subcommand)]
         command: VoiceCommand,
     },
+    /// Task store operations.
+    Tasks {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: TasksCommand,
+    },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
@@ -136,6 +143,15 @@ pub enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TasksCommand {
+    List,
+    Show { id: String },
+    Add { title: String },
+    Resume { id: String },
+    Abandon { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -667,6 +683,25 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 }
             }
         }
+        Command::Tasks { config, command } => {
+            let (cfg, _paths) = config_and_paths(config.as_deref())?;
+            let data_dir = cfg.data_dir.as_path();
+            match command {
+                TasksCommand::List => crate::tasks_cli::list(data_dir).map_err(store_cli_error),
+                TasksCommand::Show { id } => {
+                    crate::tasks_cli::show(data_dir, id).map_err(store_cli_error)
+                }
+                TasksCommand::Add { title } => {
+                    crate::tasks_cli::add(data_dir, title).map_err(store_cli_error)
+                }
+                TasksCommand::Resume { id } => {
+                    crate::tasks_cli::resume(data_dir, id).map_err(store_cli_error)
+                }
+                TasksCommand::Abandon { id } => {
+                    crate::tasks_cli::abandon(data_dir, id).map_err(store_cli_error)
+                }
+            }
+        }
         Command::Probe {
             host,
             once: _,
@@ -777,6 +812,23 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
     } else {
         "tools.browser: disabled".to_string()
     };
+    let documents_line = if config.tools.documents.enabled {
+        "tools.documents: enabled".to_string()
+    } else {
+        "tools.documents: disabled".to_string()
+    };
+    let orchestra_line = if config.tools.orchestra.enabled {
+        format!(
+            "tools.orchestra: enabled agents={} mode={}",
+            config.tools.orchestra.max_agents, config.tools.orchestra.mode
+        )
+    } else {
+        "tools.orchestra: disabled".to_string()
+    };
+    let tasks_line = format!(
+        "tasks: dir={}",
+        crate::tasks_cli::tasks_dir(&config.data_dir).display()
+    );
     let webui_line = if config.webui.enabled {
         format!(
             "webui: enabled bind={} path={}",
@@ -849,6 +901,16 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                     "cdp_url": config.tools.browser.cdp_url,
                     "max_text_bytes": config.tools.browser.max_text_bytes,
                 },
+                "documents": {
+                    "enabled": config.tools.documents.enabled,
+                    "max_bytes": config.tools.documents.max_bytes,
+                },
+                "orchestra": {
+                    "enabled": config.tools.orchestra.enabled,
+                    "max_agents": config.tools.orchestra.max_agents,
+                    "mode": config.tools.orchestra.mode,
+                    "failure_policy": config.tools.orchestra.failure_policy,
+                },
             },
             "memory": {
                 "semantic": {
@@ -877,6 +939,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "failover_chain": failover_chain,
             "subagent_enabled": config.tools.subagent.enabled,
             "attachments_dir": attachments_dir.display().to_string(),
+            "tasks_dir": crate::tasks_cli::tasks_dir(&config.data_dir).display().to_string(),
         });
         return vec![value.to_string()];
     }
@@ -907,6 +970,9 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         voice_line,
         a2a_line,
         browser_line,
+        documents_line,
+        orchestra_line,
+        tasks_line,
         webui_line,
         "tui: available".to_string(),
         if mcp_summary.is_empty() {
@@ -1834,5 +1900,211 @@ enabled = true
         assert_eq!(value["tools"]["browser"]["enabled"], true);
         assert_eq!(value["webui"]["enabled"], true);
         assert!(!json_lines[0].contains("secret-token"));
+    }
+
+    #[test]
+    fn tasks_cli_round_trip_on_temp_data_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let data = root.join("data");
+        let work = root.join("work");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let key = root.join("key");
+        let token = root.join("token");
+        std::fs::write(&key, "k\n").unwrap();
+        std::fs::write(&token, "t\n").unwrap();
+        let cfg = root.join("config.toml");
+        std::fs::write(
+            &cfg,
+            format!(
+                r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "test-model"
+key_file = "{}"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "{}"
+owner_id = 42
+chat_id = 77
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+                data.display(),
+                work.display(),
+                key.display(),
+                token.display()
+            ),
+        )
+        .unwrap();
+        let cfg_str = cfg.to_string_lossy().to_string();
+
+        let added = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "add",
+            "Ship v16b",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert!(added[0].starts_with("added task-"), "{added:?}");
+        let id = added[0].split_once(' ').unwrap().1.to_string();
+
+        let list = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "list",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].contains(&id), "{list:?}");
+        assert!(list[0].contains("pending"), "{list:?}");
+        assert!(list[0].contains("Ship v16b"), "{list:?}");
+
+        let show = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "show",
+            &id,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&show.join("\n")).unwrap();
+        assert_eq!(value["id"], id.as_str());
+        assert_eq!(value["status"], "pending");
+
+        let resumed = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "resume",
+            &id,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert_eq!(resumed, vec![format!("resumed {id}")]);
+        // Running tasks cannot resume again.
+        let err = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "resume",
+            &id,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap_err();
+        assert_eq!(err.exit, ExitCode::UsageConfig);
+
+        let abandoned = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "abandon",
+            &id,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert_eq!(abandoned, vec![format!("abandoned {id}")]);
+        let show = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "show",
+            &id,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&show.join("\n")).unwrap();
+        assert_eq!(value["status"], "failed");
+        assert!(value["checkpoint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("abandoned"));
+
+        let err = dispatch(&parse(&[
+            "picohermes",
+            "tasks",
+            "show",
+            "../bad",
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap_err();
+        assert_eq!(err.exit, ExitCode::UsageConfig);
+    }
+
+    #[test]
+    fn doctor_v16b_reports_documents_orchestra_and_tasks() {
+        let base = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+"#;
+        let disabled = Config::parse_str(base).unwrap();
+        let lines = doctor_report(&disabled, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("tools.documents: disabled"), "{joined}");
+        assert!(joined.contains("tools.orchestra: disabled"), "{joined}");
+        assert!(
+            joined.contains("tasks: dir=/var/lib/picohermes/tasks"),
+            "{joined}"
+        );
+
+        let enabled = Config::parse_str(&format!(
+            "{base}\n[tools.documents]\nenabled = true\nmax_bytes = 4096\n\n[tools.orchestra]\nenabled = true\nmax_agents = 3\nmode = \"sequential\"\n"
+        ))
+        .unwrap();
+        let lines = doctor_report(&enabled, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("tools.documents: enabled"), "{joined}");
+        assert!(
+            joined.contains("tools.orchestra: enabled agents=3 mode=sequential"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("tasks: dir=/var/lib/picohermes/tasks"),
+            "{joined}"
+        );
+        assert!(!joined.contains("secrets/model"));
+        assert!(!joined.contains("secrets/telegram"));
+
+        let json_lines = doctor_report(&enabled, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["tools"]["documents"]["enabled"], true);
+        assert_eq!(value["tools"]["documents"]["max_bytes"], 4096);
+        assert_eq!(value["tools"]["orchestra"]["enabled"], true);
+        assert_eq!(value["tools"]["orchestra"]["max_agents"], 3);
+        assert_eq!(value["tools"]["orchestra"]["mode"], "sequential");
+        assert_eq!(value["tasks_dir"], "/var/lib/picohermes/tasks");
     }
 }

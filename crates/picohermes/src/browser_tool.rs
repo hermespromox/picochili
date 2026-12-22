@@ -11,6 +11,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use pico_agent::{ToolOutcome, ToolSpec};
+use pico_ext::automation::{parse_script, run_steps, Limits};
 use pico_ext::cdp::{parse_targets, parse_version, CdpClient};
 use serde_json::json;
 
@@ -20,6 +21,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CDP_HTTP_BYTES: usize = 1024 * 1024;
 const MAX_URL_BYTES: usize = 8192;
 const MAX_EXPRESSION_BYTES: usize = 64 * 1024;
+const MAX_SCRIPT_BYTES: usize = 8192;
 
 /// Chromium CDP tools configuration wrapper.
 #[derive(Debug, Clone)]
@@ -58,6 +60,20 @@ impl BrowserTools {
                     "additionalProperties": false
                 }),
             ),
+            ToolSpec::new(
+                "browser_run",
+                "Run a bounded multi-step browser automation script over the loopback Chrome DevTools page.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "steps": {
+                            "description": "JSON array of steps or {\"steps\":[...]} (string or inline JSON, <= 8 KiB)"
+                        }
+                    },
+                    "required": ["steps"],
+                    "additionalProperties": false
+                }),
+            ),
         ]
     }
 
@@ -68,6 +84,7 @@ impl BrowserTools {
         match name {
             "browser_navigate" => self.execute_navigate(arguments_json),
             "browser_eval" => self.execute_eval(arguments_json),
+            "browser_run" => self.execute_run(arguments_json),
             other => ToolOutcome::Err(format!("unknown browser tool `{other}`")),
         }
     }
@@ -116,6 +133,36 @@ impl BrowserTools {
         }) {
             Ok(text) => ToolOutcome::Ok(text),
             Err(err) => ToolOutcome::Err(format!("browser_eval failed: {err}")),
+        }
+    }
+
+    fn execute_run(&self, arguments_json: &str) -> ToolOutcome {
+        let script = match parse_run_args(arguments_json) {
+            Ok(script) => script,
+            Err(err) => return ToolOutcome::Err(err),
+        };
+        let steps = match parse_script(&script) {
+            Ok(steps) => steps,
+            Err(err) => return ToolOutcome::Err(format!("browser_run invalid script: {err}")),
+        };
+        let cdp_url = self.config.cdp_url.clone();
+        let limits = Limits {
+            max_text_bytes: self.config.max_text_bytes,
+            ..Limits::default()
+        };
+        match run_on_worker(move || {
+            let ws = resolve_ws_url(&cdp_url)?;
+            let mut client = CdpClient::connect(&ws)?;
+            let results = run_steps(&mut client, &steps, &limits);
+            let _ = client.close();
+            Ok(results)
+        }) {
+            Ok(results) => {
+                let ok = results.iter().all(|result| result.ok);
+                let output = json!({"ok": ok, "results": results});
+                ToolOutcome::Ok(output.to_string())
+            }
+            Err(err) => ToolOutcome::Err(format!("browser_run failed: {err}")),
         }
     }
 }
@@ -188,6 +235,47 @@ pub fn parse_eval_args(arguments_json: &str) -> Result<String, String> {
         MAX_EXPRESSION_BYTES,
         "browser_eval `expression` must not be empty",
     )
+}
+
+pub fn parse_run_args(arguments_json: &str) -> Result<String, String> {
+    if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
+        return Err(format!(
+            "arguments are {} bytes, limit is {}",
+            arguments_json.len(),
+            pico_tools::schema::MAX_ARGS_BYTES
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid JSON arguments: {err}"))?;
+    let Some(object) = value.as_object() else {
+        return Err("arguments must be a JSON object".to_string());
+    };
+    for key in object.keys() {
+        if key != "steps" {
+            return Err(format!("unknown field `{key}`"));
+        }
+    }
+    let Some(raw) = object.get("steps") else {
+        return Err("missing required field `steps`".to_string());
+    };
+    let script = match raw {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => raw.to_string(),
+        _ => return Err("`steps` must be a JSON string, array or object".to_string()),
+    };
+    if script.trim().is_empty() {
+        return Err("browser_run `steps` must not be empty".to_string());
+    }
+    if script.contains('\0') {
+        return Err("`steps` must not contain NUL".to_string());
+    }
+    if script.len() > MAX_SCRIPT_BYTES {
+        return Err(format!(
+            "`steps` is {} bytes, limit is {MAX_SCRIPT_BYTES}",
+            script.len()
+        ));
+    }
+    Ok(script)
 }
 
 fn bound_utf8(text: &str, max_bytes: usize) -> String {
@@ -437,7 +525,58 @@ mod tests {
             other => panic!("expected denial, got {other:?}"),
         }
         // Specs are still advertised statically, but AgentTools hides them when disabled.
-        assert_eq!(tools.specs().len(), 2);
+        assert_eq!(tools.specs().len(), 3);
+    }
+
+    #[test]
+    fn run_args_accept_string_and_inline_json_and_reject_bad_shapes() {
+        assert_eq!(
+            parse_run_args(r#"{"steps":"[{\"extract_text\":null}]"}"#).unwrap(),
+            "[{\"extract_text\":null}]"
+        );
+        assert_eq!(
+            parse_run_args(r#"{"steps":[{"extract_text":null}]}"#).unwrap(),
+            r#"[{"extract_text":null}]"#
+        );
+        assert_eq!(
+            parse_run_args(r#"{"steps":{"steps":[{"extract_text":null}]}}"#).unwrap(),
+            r#"{"steps":[{"extract_text":null}]}"#
+        );
+        for bad in [
+            r#"{}"#,
+            r#"{"steps":""}"#,
+            r#"{"steps":"   "}"#,
+            r#"{"steps":5}"#,
+            r#"{"steps":true}"#,
+            r#"{"steps":[],"extra":1}"#,
+            r#"{"steps":null}"#,
+            r#"not json"#,
+            r#"[]"#,
+        ] {
+            assert!(parse_run_args(bad).is_err(), "accepted {bad}");
+        }
+        let huge = format!(r#"{{"steps":"{}"}}"#, "x".repeat(8193));
+        assert!(parse_run_args(&huge).is_err());
+    }
+
+    #[test]
+    fn run_rejects_invalid_script_without_network() {
+        // Point at an unreachable loopback port: argument/script validation must
+        // fail before any connection attempt.
+        let mut config = cfg(true);
+        config.cdp_url = "ws://127.0.0.1:1/devtools/page/1".to_string();
+        let tools = BrowserTools::new(config);
+        let outcome = tools.execute("browser_run", r#"{"steps":"[{\"bogus\":{}}]"}"#);
+        match outcome {
+            ToolOutcome::Err(reason) => {
+                assert!(reason.contains("invalid script"), "{reason}")
+            }
+            other => panic!("expected script error, got {other:?}"),
+        }
+        let outcome = tools.execute("browser_run", r#"{"steps":"not json"}"#);
+        assert!(matches!(outcome, ToolOutcome::Err(_)), "{outcome:?}");
+        let outcome = tools.execute("browser_run", r#"{"steps":"[]","extra":1}"#);
+        assert!(matches!(outcome, ToolOutcome::Err(_)), "{outcome:?}");
     }
 
     #[test]
