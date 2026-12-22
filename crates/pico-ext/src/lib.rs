@@ -1,6 +1,8 @@
 //! Optional extensions: plugins, hooks, and remote integrations.
 #![forbid(unsafe_code)]
 
+pub mod a2a;
+pub mod cdp;
 mod hooks;
 mod plugins;
 
