@@ -16,6 +16,7 @@ pub mod index;
 pub mod memory;
 pub mod query;
 pub mod record;
+pub mod semantic;
 mod skill_fs;
 mod skill_meta;
 pub mod skills;

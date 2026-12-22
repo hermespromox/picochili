@@ -8,6 +8,7 @@ pub mod channel;
 pub mod client;
 pub mod discord;
 pub mod email;
+pub mod embeddings;
 mod error;
 pub mod gemini;
 pub mod google_chat;
