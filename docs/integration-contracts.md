@@ -1420,3 +1420,64 @@ exports (deps: `hmac` if absent; `sha2` already present).
   (`https://bedrock-runtime.{region}.amazonaws.com/model/{url-encoded model}/converse`),
   `credentials_from_env()` reading AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_SESSION_TOKEN
   (never logging values). Unit tests for body, response, endpoint encoding, missing creds.
+
+---
+
+# Addendum v17b — finish launch blockers (2026-12-22)
+
+## 1. Bedrock provider wired end-to-end (owner: cloud-bedrock)
+
+Paths: `crates/pico-wire/src/{bedrock.rs,presets.rs,lib.rs}`, `crates/picohermes/src/**`.
+- `pico-wire::bedrock`: add `BedrockClient` (same HTTP/TLS pattern as the existing
+  `EmbeddingClient`/webhook clients in pico-wire: rustls, bounded bodies, timeout,
+  CA file option, no secret logging) calling `converse_endpoint(region, model)` with
+  SigV4-signed POST (use `sigv4::sign_request`, `credentials_from_env`), non-streaming
+  Converse; `converse(&[messages], system, max_tokens, temperature) -> Result<BedrockReply, String>`.
+- `picohermes`: provider name `bedrock` (not OpenAI-compatible) accepted in config:
+  `[providers.bedrock] region = "us-east-1", model_id = "..."` (or default model
+  `amazon.nova-micro-v1:0`), credentials from `AWS_ACCESS_KEY_ID` /
+  `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (or `key_file` with two lines
+  `access_key_id` + `secret_access_key` mode 0600), optional `ca_file`. Turns use
+  `BedrockClient::converse`; the reply is delivered as one assistant message
+  (document: non-streaming). Tools are not sent to Bedrock in this version (document).
+  `doctor` line `provider: bedrock region=... model=... creds=env|file|missing`
+  (never values); `presets.rs`: keep `bedrock` in native-auth names but accept it in
+  the config path. Tests: mock HTTPS Converse server validating the SigV4 header
+  presence (not exact sig), body mapping, reply parsing, error paths (400/500/missing
+  creds/bad key file), config validation, doctor line.
+
+## 2. Benchmarks + import from OpenClaw + 64 MB demo runbook (owner: launch-extras)
+
+Paths: `crates/picohermes/src/{import_openclaw.rs,import_cli.rs,cli.rs}`, `scripts/bench.sh`,
+`docs/BENCHMARK.md`, `docs/IMPORT-OPENCLAW.md`, `docs/DEMO-64MB.md`. Do NOT touch
+`config.rs`/`adapters.rs`/`pico-wire` (another agent owns them); add `pub mod
+import_openclaw;` in lib.rs (a merge conflict on that single line is acceptable).
+- `picohermes import-openclaw --from DIR [--apply | --rollback] [--config PATH]`:
+  dry-run by default. Tolerant importer for an exported OpenClaw/Claw-style data
+  directory: walks `DIR` bounded (<= 5000 files, <= 64 MiB total, symlinks refused),
+  imports JSONL conversation files (`*.jsonl` with objects carrying `role`/`content`
+  or `message` ala Hermes/OpenClaw) into PicoHermes sessions (session id derived from
+  file stem, sanitized) and markdown/JSON memory files (`memory.md`,
+  `memories/*.{md,json}`, `MEMORY.md`) into the memory store (line/entry based,
+  bounded 64 KiB per file), skipping unknown shapes and reporting counts; `--apply`
+  writes with an idempotent rollback manifest under `<data_dir>/import-openclaw/`
+  (`--rollback` restores pre-import state); refuses to run while another rollback
+  manifest is unapplied? (keep simple: apply refuses if manifest exists unless
+  `--force`). Tests on temp dirs: dry-run counts, apply writes, rollback restores,
+  unknown/binary/oversized files skipped, symlinks refused, path traversal names
+  sanitized.
+- `scripts/bench.sh` + `docs/BENCHMARK.md`: reproducible local measurements on the
+  build host: binary sizes (host release, Docker release), `--version` process
+  startup (median of 20 runs), `doctor --config` (mock/no-network config) startup,
+  idle `daemon` RSS (VmRSS) + cgroup peak measured in a temporary cgroup if available
+  else `/proc/<pid>/status`, one-shot `run` against a tiny local Python mock provider
+  (wall time, peak RSS via `/usr/bin/time -v` or cgroup). Write the real measured
+  table into `docs/BENCHMARK.md` with date, CPU/kernel, binary sha256; state clearly
+  that Hermes/OpenClaw/PicoClaw were NOT measured (different runtimes, no common
+  harness) and give the methodology for a fair comparison. No invented numbers.
+- `docs/DEMO-64MB.md`: runbook for a 64 MB board ($5-class Linux SBC): pick the
+  right asset (armv7/aarch64/riscv64), install via install.sh or manual sha256
+  check, minimal config, `picohermes setup --non-interactive` or manual 0600 config,
+  cgroup measurement, expected budget from `docs/HARDWARE.md`, physical checklist
+  (boot time, SSH, --version, one-shot with mock/local provider, daemon idle RSS),
+  clearly marked as a procedure NOT YET executed on hardware.
