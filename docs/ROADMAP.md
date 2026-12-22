@@ -63,8 +63,21 @@ Hermes Agent is the behavioural reference; Proxmox is one optional extension.
 - **M3 (P2)** — semantic memory, CDP, A2A, voice, web UI.
 - Packaging (M4): cargo install, CI cross-builds, Docker, SDK docs.
 
-## Current state (before M1)
+## Current state (2026-12-22)
 
-Validated on reference-host + reference VM (95 MiB guest, MemTotal 59.6 MiB): core agent,
-Telegram live, Proxmox supervision, 13 channels, 34 provider presets + Anthropic
-+ Gemini, 573+ tests. See `docs/STATUS.md`.
+Done and pushed on `main` (all Rust, pure-Rust TLS default, 733 tests green):
+- P0: pure-Rust TLS default, web tools (`web_fetch`/`web_search`), sandboxed
+  terminal with owner approval, MCP client/server (`pico-mcp`), TUI (`pico-tui`),
+  OAuth device-code + token store (`xai-oauth` preset, 0600 store).
+- P1: provider failover (transient-only), sub-agent delegation, hooks/plugins
+  (`pico-ext`), multimodal attachments (`UserContent` + `AttachmentStore`),
+  channels v4/v5, 34 provider presets + Anthropic + Gemini.
+- Blocked: native SSH client (pure-Rust `russh` unavailable: needs ring/aws-lc-rs);
+  parsers for `known_hosts`/`user@host` exist, `ssh_exec` denies cleanly.
+- Explicitly out of strict-Rust scope: WhatsApp bridge, Signal, Simplex,
+  BlueBubbles, Buzz, Photon, Raft (external bridges/runtimes).
+- In progress (v11 wave): embeddings + semantic index, voice STT/TTS client,
+  A2A protocol + CDP codec/client, distribution files (Dockerfile, CI, SDK docs).
+- Not started: live end-to-end runs for MCP/TUI/voice/v4/v5 channels; web UI;
+  cross-arch CI actually executed.
+- See `docs/STATUS.md` and `docs/reports/test-report-2026-12-22.md`.
