@@ -700,6 +700,18 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
     } else {
         "tools.terminal: disabled".to_string()
     };
+    let ssh_tools_line = if config.tools.ssh.enabled {
+        let hosts = config
+            .tools
+            .ssh
+            .known_hosts_file
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "none".to_string());
+        format!("tools.ssh: enabled hosts={hosts}")
+    } else {
+        "tools.ssh: disabled".to_string()
+    };
     let semantic_line = if config.memory.semantic.enabled {
         format!(
             "memory.semantic: enabled model={} top_k={}",
@@ -789,6 +801,11 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                     "enabled": config.tools.terminal.enabled,
                     "commands": config.tools.terminal.allow_commands.len(),
                 },
+                "ssh": {
+                    "enabled": config.tools.ssh.enabled,
+                    "timeout_secs": config.tools.ssh.timeout_secs,
+                    "max_output_bytes": config.tools.ssh.max_output_bytes,
+                },
                 "subagent_enabled": config.tools.subagent.enabled,
                 "browser": {
                     "enabled": config.tools.browser.enabled,
@@ -848,6 +865,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         web_tools_line,
         terminal_tools_line,
+        ssh_tools_line,
         semantic_line,
         voice_line,
         a2a_line,
@@ -1231,6 +1249,52 @@ allow_commands = ["touch", "printf"]
         let joined = lines.join("\n");
         assert!(joined.contains("tools.web: disabled"), "{joined}");
         assert!(joined.contains("tools.terminal: disabled"), "{joined}");
+        assert!(joined.contains("tools.ssh: disabled"), "{joined}");
+    }
+
+    #[test]
+    fn doctor_reports_ssh_enabled_without_secrets() {
+        let example = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+[tools.ssh]
+enabled = true
+known_hosts_file = "/etc/picohermes/known_hosts"
+key_file = "/nonexistent/picohermes/secrets/id_ed25519"
+"#;
+        let config = Config::parse_str(example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("tools.ssh: enabled hosts=/etc/picohermes/known_hosts"),
+            "{joined}"
+        );
+        assert!(!joined.contains("id_ed25519"), "{joined}");
+        assert!(!joined.contains("secrets/"), "{joined}");
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["tools"]["ssh"]["enabled"], true);
+        assert_eq!(value["tools"]["ssh"]["timeout_secs"], 15);
+        assert_eq!(value["tools"]["ssh"]["max_output_bytes"], 16_384);
     }
 
     #[test]

@@ -13,14 +13,15 @@ use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_ext::{HookDecision, HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_tools::memory::MemoryTool;
 use pico_tools::skill::SkillTool;
+use pico_tools::ssh::SshTool;
 use pico_tools::terminal::TerminalTool;
 use pico_tools::web::{SearchBackend, WebConfig, WebTools};
 use pico_tools::Workspace;
 use serde_json::json;
 
-use crate::approvals::{GatedTerminal, GatedWorkspace, WriteGate};
+use crate::approvals::{GatedSsh, GatedTerminal, GatedWorkspace, WriteGate};
 use crate::browser_tool::BrowserTools;
-use crate::config::{Config, TerminalToolsConfig, WebSearchKind};
+use crate::config::{Config, SshToolsConfig, TerminalToolsConfig, WebSearchKind};
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;
@@ -37,6 +38,7 @@ pub struct AgentTools {
     skill: SkillTool<SkillToolBackend>,
     web: Option<WebTools>,
     terminal: Option<GatedTerminal>,
+    ssh: Option<GatedSsh>,
     semantic: Option<MemorySearchTool>,
     browser: Option<BrowserTools>,
     notices: Arc<Mutex<Vec<String>>>,
@@ -63,6 +65,7 @@ impl AgentTools {
             skill,
             web: None,
             terminal: None,
+            ssh: None,
             semantic: None,
             browser: None,
             notices,
@@ -117,6 +120,10 @@ impl AgentTools {
                 Some(terminal) => terminal.execute(name, arguments_json),
                 None => ToolOutcome::Denied("terminal tool is disabled".to_string()),
             },
+            "ssh_exec" => match &mut self.ssh {
+                Some(ssh) => ssh.execute(name, arguments_json),
+                None => ToolOutcome::Denied("ssh tool is disabled".to_string()),
+            },
             "memory_search" => match &self.semantic {
                 Some(tool) => tool.execute(arguments_json),
                 None => ToolOutcome::Denied(
@@ -150,6 +157,9 @@ impl ToolExecutor for AgentTools {
         }
         if let Some(terminal) = &self.terminal {
             specs.extend(terminal.specs());
+        }
+        if let Some(ssh) = &self.ssh {
+            specs.extend(ssh.specs());
         }
         if let Some(mcp) = &self.mcp {
             specs.extend(mcp.specs());
@@ -214,6 +224,20 @@ pub(crate) fn terminal_tool_config(
         timeout_secs: config.timeout_secs,
         max_output_bytes: config.max_output_bytes,
         cwd_subdir: config.cwd_subdir.clone(),
+    }
+}
+
+/// Translate `[tools.ssh]` configuration into the tool crate config.
+pub(crate) fn ssh_tool_config(config: &SshToolsConfig) -> pico_tools::ssh::SshConfig {
+    pico_tools::ssh::SshConfig {
+        enabled: config.enabled,
+        known_hosts_file: config
+            .known_hosts_file
+            .clone()
+            .unwrap_or_else(pico_tools::ssh::default_known_hosts_path),
+        key_file: config.key_file.clone(),
+        timeout_secs: config.timeout_secs,
+        max_output_bytes: config.max_output_bytes,
     }
 }
 
@@ -350,7 +374,12 @@ fn build_agent_tools_inner(
             config.workspace.clone(),
             terminal_tool_config(&config.tools.terminal),
         );
-        tools.terminal = Some(GatedTerminal::new(terminal, gate));
+        tools.terminal = Some(GatedTerminal::new(terminal, gate.clone()));
+    }
+
+    if config.tools.ssh.enabled {
+        let ssh = SshTool::new(ssh_tool_config(&config.tools.ssh));
+        tools.ssh = Some(GatedSsh::new(ssh, gate));
     }
 
     if config.tools.browser.enabled {
@@ -459,6 +488,71 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
         // Unused imports in this test module are avoided by touching helpers.
         let _ = build_tool_workspace(&config, &paths);
         let _ = RunError::new(ExitCode::UsageConfig, "t", "t");
+    }
+
+    #[test]
+    fn ssh_tool_is_gated_by_config_and_owner_approval() {
+        use crate::approvals::ApprovalBroker;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        let mut config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+
+        let mut disabled = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&disabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(!names.iter().any(|n| n == "ssh_exec"), "{names:?}");
+        assert!(matches!(
+            disabled.execute("ssh_exec", r#"{"host":"alice@example.com","command":"id"}"#),
+            ToolOutcome::Denied(_)
+        ));
+
+        // Nonexistent paths prove the approval gate refuses before any
+        // filesystem or network activity by the SSH tool.
+        config.tools.ssh.enabled = true;
+        config.tools.ssh.known_hosts_file = Some(tmp.path().join("missing_known_hosts"));
+        config.tools.ssh.key_file = Some(tmp.path().join("missing_key"));
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut enabled =
+            build_agent_tools(&config, &paths, WriteGate::Broker(broker.clone())).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&enabled)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "ssh_exec"), "{names:?}");
+
+        let args = r#"{"host":"alice@example.com","command":"uname -a"}"#;
+        let nonce = match enabled.execute("ssh_exec", args) {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("/approve "), "{reason}");
+                reason
+                    .split("nonce=")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            }
+            other => panic!("expected approval-gated denial, got {other:?}"),
+        };
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].1.contains(&nonce), "{}", notices[0].1);
+        assert!(
+            notices[0].1.contains("alice@example.com"),
+            "{}",
+            notices[0].1
+        );
+        assert!(notices[0].1.contains("uname -a"), "{}", notices[0].1);
+
+        broker.deny("1", &nonce, crate::paths::now_unix()).unwrap();
+        assert!(broker
+            .approve("1", &nonce, crate::paths::now_unix())
+            .is_err());
     }
 
     #[test]

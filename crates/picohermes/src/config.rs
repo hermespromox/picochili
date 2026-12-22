@@ -918,6 +918,8 @@ pub struct ToolsConfig {
     #[serde(default)]
     pub terminal: TerminalToolsConfig,
     #[serde(default)]
+    pub ssh: SshToolsConfig,
+    #[serde(default)]
     pub subagent: SubagentConfig,
     #[serde(default)]
     pub browser: BrowserToolsConfig,
@@ -1050,6 +1052,42 @@ impl Default for TerminalToolsConfig {
             timeout_secs: default_terminal_timeout_secs(),
             max_output_bytes: default_terminal_max_output_bytes(),
             cwd_subdir: None,
+        }
+    }
+}
+
+fn default_ssh_timeout_secs() -> u64 {
+    15
+}
+
+fn default_ssh_max_output_bytes() -> usize {
+    16_384
+}
+
+/// `[tools.ssh]` section controlling the approval-gated `ssh_exec` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub known_hosts_file: Option<PathBuf>,
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    #[serde(default = "default_ssh_max_output_bytes")]
+    pub max_output_bytes: usize,
+    #[serde(default = "default_ssh_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for SshToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            known_hosts_file: None,
+            key_file: None,
+            max_output_bytes: default_ssh_max_output_bytes(),
+            timeout_secs: default_ssh_timeout_secs(),
         }
     }
 }
@@ -1475,6 +1513,41 @@ impl ToolsConfig {
             return Err(validation(
                 "tools.terminal.max_output_bytes must be at least 1",
             ));
+        }
+        let ssh = &self.ssh;
+        if ssh.timeout_secs == 0 {
+            return Err(validation("tools.ssh.timeout_secs must be at least 1"));
+        }
+        if ssh.max_output_bytes == 0 {
+            return Err(validation("tools.ssh.max_output_bytes must be at least 1"));
+        }
+        if ssh
+            .known_hosts_file
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(validation(
+                "tools.ssh.known_hosts_file must not be an empty path",
+            ));
+        }
+        if ssh
+            .key_file
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(validation("tools.ssh.key_file must not be an empty path"));
+        }
+        if ssh.enabled {
+            if ssh.known_hosts_file.is_none() {
+                return Err(validation(
+                    "tools.ssh.known_hosts_file is required when tools.ssh.enabled = true",
+                ));
+            }
+            if ssh.key_file.is_none() {
+                return Err(validation(
+                    "tools.ssh.key_file is required when tools.ssh.enabled = true",
+                ));
+            }
         }
         let subagent = &self.subagent;
         if subagent.max_turns == 0 {
@@ -2538,6 +2611,12 @@ successes_to_close = 2
         assert_eq!(config.tools.terminal.max_output_bytes, 16_384);
         assert!(config.tools.terminal.cwd_subdir.is_none());
 
+        assert!(!config.tools.ssh.enabled);
+        assert!(config.tools.ssh.known_hosts_file.is_none());
+        assert!(config.tools.ssh.key_file.is_none());
+        assert_eq!(config.tools.ssh.timeout_secs, 15);
+        assert_eq!(config.tools.ssh.max_output_bytes, 16_384);
+
         let full = format!(
             "{VALID_EXAMPLE}\n\
 [tools.web]\n\
@@ -2594,6 +2673,28 @@ brave_api_key_file = \"/etc/picohermes/secrets/brave\"\n"
             config.tools.web.brave_api_key_file,
             Some(PathBuf::from("/etc/picohermes/secrets/brave"))
         );
+
+        let ssh = format!(
+            "{VALID_EXAMPLE}\n\
+[tools.ssh]\n\
+enabled = true\n\
+known_hosts_file = \"/etc/picohermes/known_hosts\"\n\
+key_file = \"/etc/picohermes/secrets/id_ed25519\"\n\
+timeout_secs = 9\n\
+max_output_bytes = 4096\n"
+        );
+        let config = Config::parse_str(&ssh).unwrap();
+        assert!(config.tools.ssh.enabled);
+        assert_eq!(
+            config.tools.ssh.known_hosts_file,
+            Some(PathBuf::from("/etc/picohermes/known_hosts"))
+        );
+        assert_eq!(
+            config.tools.ssh.key_file,
+            Some(PathBuf::from("/etc/picohermes/secrets/id_ed25519"))
+        );
+        assert_eq!(config.tools.ssh.timeout_secs, 9);
+        assert_eq!(config.tools.ssh.max_output_bytes, 4096);
     }
 
     #[test]
@@ -2605,6 +2706,10 @@ brave_api_key_file = \"/etc/picohermes/secrets/brave\"\n"
         let bad_terminal =
             format!("{VALID_EXAMPLE}\n[tools.terminal]\nenabled = false\nmystery = 1\n");
         let err = Config::parse_str(&bad_terminal).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_ssh = format!("{VALID_EXAMPLE}\n[tools.ssh]\nenabled = false\nmystery = 1\n");
+        let err = Config::parse_str(&bad_ssh).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
 
         let bad_tools = format!("{VALID_EXAMPLE}\n[tools]\nmystery = true\n");
@@ -2680,6 +2785,39 @@ brave_api_key_file = \"/etc/picohermes/secrets/brave\"\n"
         let parent_cwd = format!("{VALID_EXAMPLE}\n[tools.terminal]\ncwd_subdir = \"../escape\"\n");
         let err = Config::parse_str(&parent_cwd).unwrap_err();
         assert!(err.to_string().contains("cwd_subdir"), "{err}");
+
+        let ssh_missing_hosts =
+            format!("{VALID_EXAMPLE}\n[tools.ssh]\nenabled = true\nkey_file = \"/etc/key\"\n");
+        let err = Config::parse_str(&ssh_missing_hosts).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.ssh.known_hosts_file"),
+            "{err}"
+        );
+
+        let ssh_missing_key = format!(
+            "{VALID_EXAMPLE}\n[tools.ssh]\nenabled = true\nknown_hosts_file = \"/etc/kh\"\n"
+        );
+        let err = Config::parse_str(&ssh_missing_key).unwrap_err();
+        assert!(err.to_string().contains("tools.ssh.key_file"), "{err}");
+
+        let ssh_empty_hosts =
+            format!("{VALID_EXAMPLE}\n[tools.ssh]\nenabled = false\nknown_hosts_file = \"\"\n");
+        let err = Config::parse_str(&ssh_empty_hosts).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.ssh.known_hosts_file"),
+            "{err}"
+        );
+
+        let ssh_bad_timeout = format!("{VALID_EXAMPLE}\n[tools.ssh]\ntimeout_secs = 0\n");
+        let err = Config::parse_str(&ssh_bad_timeout).unwrap_err();
+        assert!(err.to_string().contains("tools.ssh.timeout_secs"), "{err}");
+
+        let ssh_bad_output = format!("{VALID_EXAMPLE}\n[tools.ssh]\nmax_output_bytes = 0\n");
+        let err = Config::parse_str(&ssh_bad_output).unwrap_err();
+        assert!(
+            err.to_string().contains("tools.ssh.max_output_bytes"),
+            "{err}"
+        );
     }
 
     #[test]
