@@ -927,3 +927,69 @@ limitation; upload artifacts), `docs/SDK.md` (how to depend on crates as a libra
 `picohermes` library API, `pico-agent`, `pico-wire`, example snippet), README install
 section (`cargo install --git https://github.com/hermespromox/picohermes --locked`,
 Docker, binaries). Do not invent CI secrets. Keep docs truthful about what is tested.
+
+---
+
+# Addendum v12 — wire P2 crates into the binary + optional web UI (2026-12-22)
+
+## `pico-wire::webhook` + `pico-ext::webui` (owner: webui)
+
+- `pico-wire/src/webhook.rs` (additive, keep existing `WebhookHandler::handle` working):
+  add `pub struct WebhookResponse { pub status: u16, pub content_type: String, pub body: Vec<u8> }`
+  (constructors `WebhookResponse::json(status)` = `{"ok":true}`/error JSON, `html(status, body)`,
+  `json_body(status, &Value)`, `text(status, body)`) and a trait method with a default:
+  `fn respond(&self, req: &WebhookRequest) -> WebhookResponse { ..default from handle().. }`;
+  `serve` uses `respond`. Cap response body at 1 MiB (truncate/replace 500). Keep all
+  existing webhook tests green.
+- `pico-ext/src/webui.rs` (new, exported): `WebChatBackend: Send + Sync { fn reply(&self, prompt: &str) -> Result<String, String>; }`;
+  `WebUiConfig { enabled: bool /*false*/, bind: String /*"127.0.0.1:8790"*/, path: String /*"/"*/,
+  secret: String, title: String /*"PicoHermes"*/, max_prompt_bytes: usize /*4096*/,
+  max_reply_bytes: usize /*32768*/ }`; `WebUi { pub fn new(config: WebUiConfig, backend: Arc<dyn WebChatBackend>) -> Self }`
+  implementing `pico_wire::webhook::WebhookHandler::respond` (pico-ext would need pico-wire dep —
+  allowed path dep, no new external crates):
+  - GET `{path}` → 200 text/html single-page chat UI (inline CSS/JS, no CDN, no external
+    fetch; JS reads `?secret=` from location.search, keeps it in a variable, POSTs
+    `{prompt}` to `{path}api/chat` with header `x-pico-secret`; renders streaming=false
+    messages, escapes text, bounded history 50; page < 24 KiB);
+  - POST `{path}api/chat` with JSON `{prompt}` → 200 `{"reply":"..."}` (backend error → 502 JSON
+    `{"error":"..."}`, prompt too large → 413, bad JSON → 400, empty prompt → 400);
+    reply truncated to max_reply_bytes with marker;
+  - other methods/paths → 404/405. Auth is enforced by the webhook server (x-pico-secret
+    header or ?secret= query); document that plain HTTP on loopback is for local use and
+    must sit behind a TLS reverse proxy if exposed.
+  Tests: HTML contains title + no external URLs + escaping helper; respond() GET/POST/400/404/405/413/502
+  with fake backend; body caps.
+
+## `picohermes` — integration v12 (owner: integration-v12)
+
+Wire remaining P2 pieces into `crates/picohermes/**` (existing tests stay green):
+1. **Semantic memory** — config `[memory.semantic]` {enabled=false, base_url,
+   model="text-embedding-3-small", key_file, ca_file?, top_k=5}; `picohermes memory index`
+   (embed markdown memories + session summaries into `SemanticIndex` under data_dir/semantic/)
+   and `picohermes memory search "query"` (human output id/score/snippet); optional tool
+   `memory_search` (args {query}, enabled only when semantic enabled) added to AgentTools.
+   Embedding client runs on a worker thread like other blocking tools.
+2. **Voice CLI** — config `[voice]` {base_url, key_file, stt_model, tts_model, voice, ca_file?};
+   `picohermes voice transcribe FILE` (prints text), `picohermes voice speak TEXT --out FILE`
+   (writes audio bytes 0600; refuses existing file unless --force). Doctor: `voice: configured|disabled`.
+3. **A2A** — config `[a2a]` {enabled=false, bind="127.0.0.1:8791", path="/a2a", secret_file,
+   name, description, url, version, skills=[{id,name,description}], run_turn: false}; when
+   enabled the daemon serves `pico_ext::a2a::handle_a2a_request` through the webhook server
+   (GET `/.well-known/agent.json` equivalent: GET `{path}api/agent.json`? Keep contract's paths:
+   the webhook path is {path} and requests routed via handler: GET {path} → 405? Simplest:
+   route by suffix: handler maps {path} → handle_a2a_request("GET", "/.well-known/agent.json"...),
+   {path}tasks → POST/GET tasks; document mapping). `run_turn=true` runs a model turn for
+   incoming task messages and completes the task with the reply (bounded, approval-gated tools
+   disabled for A2A turns: read-only workspace tools only).
+4. **Browser/CDP tool** — config `[tools.browser]` {enabled=false, cdp_url="http://127.0.0.1:9222",
+   max_text_bytes=16384}; tools `browser_navigate` {url} (page_navigate, then runtime_evaluate
+   document.body.innerText, bounded) and `browser_eval` {expression} (runtime_evaluate,
+   stringified result ≤ max_text_bytes). Loopback only (CdpClient enforces). Doctor line.
+5. **Web UI** — config `[webui]` {enabled=false, bind="127.0.0.1:8790", path="/", secret_file,
+   title="PicoHermes"}; daemon serves `pico_ext::webui::WebUi` via webhook server; backend
+   implements WebChatBackend by running a one-shot turn (same pipeline as `run`, approval-gated
+   tools disabled: workspace READ-ONLY tools only) with bounded timeout. Doctor line.
+6. Doctor/status lines for each, no secrets. Tests: config parse/defaults/validation; memory
+   index/search with a fake embedding client (factor a trait so tests avoid network); voice
+   CLI arg parse + file write refusal; A2A routing with fake handler; browser tool arg parse +
+   disabled denial; webui config + fake WebChatBackend wiring.
