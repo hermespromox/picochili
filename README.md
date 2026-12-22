@@ -36,6 +36,10 @@ Cargo features and may run remotely. Host monitoring is one optional extension.
 | Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
 | Tools — web & terminal | `web_fetch` / `web_search` (SSRF guard on literal IPs, 16 KiB cap; Searxng or Brave backend), sandboxed `terminal` (argv allowlist, no shell, confined cwd, timeout, output cap) — owner approval |
 | Tools — SSH | `ssh_exec` via `russh` + `ring`: strict `known_hosts` (unknown / mismatch / `@revoked` refused pre-connect, never accept-on-first-use), 0600 key file, single exec channel, bounded stdout/stderr, 15 s timeout, owner approval |
+| Office documents | `document_read` extracts PDF (text layer), DOCX, XLSX, plus text/markdown/JSON/CSV/HTML; in-memory zip/PDF readers with caps and zip-slip refusals |
+| Tasks | `picohermes tasks list|show|add|run|resume|abandon`: persistent task store, real turn per task, checkpoint, `[tasks] auto_resume` recovery at daemon start |
+| Telegram voice | inbound voice notes are downloaded (<= 10 MiB), transcribed, and answered; optional spoken replies (`[channels.telegram] voice_replies`) |
+| Cloud auth helpers | `pico-wire::sigv4` AWS Signature V4 signer (tested against the AWS vector), Bedrock Converse body/response mapping and endpoint builder (not yet wired into a provider preset) |
 | Browser (CDP) | `browser_navigate` / `browser_eval` through a loopback-only CDP client (HTTP discovery + RFC 6455 WebSocket, 16 MiB frame cap) |
 | MCP | stdio + Streamable HTTP client and server (`pico-mcp`); tools exposed as `mcp__{server}__{tool}`, JSON-RPC frames capped at 1 MiB |
 | TUI | `picohermes tui`: scrollback (2000 lines), streaming events, tool/approval event rendering, `/approve <id>` / `/deny <id>` routed to the approval broker |
@@ -91,16 +95,33 @@ the toolchain pinned in `rust-toolchain.toml`; locked dependencies require
 Rust > 1.85). Equivalent from a local checkout:
 `cargo install --path crates/picohermes --locked`.
 
+### One-command install (Linux)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh | sh
+```
+
+The script detects your architecture (x86_64, aarch64/arm64, armv7, riscv64),
+downloads the matching prebuilt binary from the latest GitHub Release, verifies
+its SHA-256 against the published `SHA256SUMS`, and installs it into
+`${XDG_BIN_HOME:-$HOME/.local/bin}` (override with `--dir`). Flags, manual
+checksum verification, and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
+
 ### Prebuilt binaries
 
-Prebuilt Linux binaries (x86_64, plus cross-compiled aarch64/armv7/riscv64
-smoke builds once CI artifacts are published) are attached to GitHub Releases:
+Release `v0.1.0` ships static Linux binaries (musl where supported):
 
-<https://github.com/hermespromox/picohermes/releases>
+| Asset | Size |
+|---|---|
+| `picohermes-x86_64-unknown-linux-musl` | 5,765,376 B |
+| `picohermes-aarch64-unknown-linux-musl` | 4,605,600 B |
+| `picohermes-armv7-unknown-linux-musleabihf` | 4,557,092 B |
+| `picohermes-riscv64gc-unknown-linux-gnu` | 4,366,760 B |
 
-> Placeholder: no release has been published yet. The release workflow uploads
-> artifacts from CI (`picohermes-<target>`); download, verify, and `chmod +x`
-> the binary manually until signed releases exist.
+Plus `SHA256SUMS`: <https://github.com/hermespromox/picohermes/releases/latest>
+(how releases are cut: [`docs/RELEASE.md`](docs/RELEASE.md)). The binaries are
+not code-signed; verify the checksum before running. Windows and macOS builds
+are not provided yet.
 
 ### Docker
 
@@ -186,3 +207,6 @@ See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md)
 - `bedrock`, `vertex` and `azure-foundry` native auth are detected but not implemented.
 - Cross-compiled binaries for riscv64/armv7/aarch64 are configured in CI as a
   compile-smoke matrix, not yet built and published.
+## License
+
+MIT — see [`LICENSE`](LICENSE).
