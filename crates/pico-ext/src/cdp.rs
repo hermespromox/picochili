@@ -1164,7 +1164,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            // A signal delivered to the process can interrupt accept(); retry
+            // so a sibling test spawning subprocesses cannot fail this mock.
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(pair) => break pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
