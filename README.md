@@ -1,9 +1,11 @@
+![PicoChili](assets/brand/banner.svg)
+
 # PicoChili
 
 **A full-featured, ultra-lightweight AI agent framework written in Rust,
 designed to run on devices with as little as 100 MB of RAM.**
 
-PicoChili is a standalone binary built from 100% Rust code (`#![forbid(unsafe_code)]`
+The PicoChili Agent is a standalone binary built from 100% Rust code (`#![forbid(unsafe_code)]`
 in its crates). Third-party crates may use C/assembly when they are well-maintained,
 security-critical and standard: TLS uses `rustls` + `ring` (the default), and SSH uses
 `russh` + `ring`. Audited, maintained dependencies are preferred over language purity.
