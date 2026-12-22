@@ -3,6 +3,7 @@
 
 pub mod anthropic;
 pub mod attach;
+pub mod bedrock;
 mod body;
 pub mod channel;
 pub mod client;
@@ -23,6 +24,7 @@ pub mod openai;
 pub mod presets;
 pub mod proxmox;
 mod request;
+pub mod sigv4;
 pub mod slack;
 pub mod sms;
 pub mod sse;
