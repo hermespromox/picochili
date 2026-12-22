@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a2a;
+pub mod automation;
 pub mod cdp;
 mod hooks;
 mod plugins;
