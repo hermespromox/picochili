@@ -1429,6 +1429,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-rustcrypto",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
  "webpki-roots 0.26.11",

@@ -61,9 +61,10 @@ pub fn preset_requires_native_auth(name: &str) -> Option<&'static str> {
         ),
         "bedrock" => Some("Amazon Bedrock requires AWS SigV4 request signing"),
         "vertex" => Some("Google Vertex AI requires OAuth2 service-account access tokens"),
-        "openai-codex" => {
-            Some("OpenAI Codex requires ChatGPT OAuth tokens and the native Responses protocol")
-        }
+        // `openai-codex` is intentionally absent: it is supported natively by
+        // the authorization-code + PKCE flow in [`crate::oauth`]
+        // (`auth_code_presets()`), so it is no longer "native auth missing".
+        // It also remains absent from `openai_compatible_preset`.
         _ => None,
     }
 }
@@ -118,13 +119,7 @@ mod tests {
         ("qwen-oauth", "https://portal.qwen.ai/v1"),
     ];
 
-    const NATIVE_AUTH: [&str; 5] = [
-        "anthropic",
-        "azure-foundry",
-        "bedrock",
-        "vertex",
-        "openai-codex",
-    ];
+    const NATIVE_AUTH: [&str; 4] = ["anthropic", "azure-foundry", "bedrock", "vertex"];
 
     #[test]
     fn known_presets_resolve() {
@@ -180,6 +175,16 @@ mod tests {
         assert_eq!(preset_requires_native_auth(""), None);
         assert_eq!(preset_requires_native_auth("nope"), None);
         assert_eq!(preset_requires_native_auth("openrouter"), None);
+    }
+
+    #[test]
+    fn openai_codex_is_supported_by_the_pkce_auth_code_flow() {
+        // Still not a simple OpenAI-compatible preset, but no longer reported
+        // as missing native auth: pico-wire::oauth::auth_code_presets()
+        // provides the openai-codex AuthCodeFlow.
+        assert_eq!(openai_compatible_preset("openai-codex"), None);
+        assert_eq!(preset_requires_native_auth("openai-codex"), None);
+        assert_eq!(preset_requires_native_auth("  OpenAI-Codex "), None);
     }
 
     #[test]
