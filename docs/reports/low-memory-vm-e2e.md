@@ -106,3 +106,15 @@ SSH (ping OK, banner timeout) — consistent with a guest out-of-memory panic on
 the ~60 MiB guest. No v17 check failed; the run is simply incomplete. A reset
 from the VM host and a fresh run are required; the last full green run is the
 v16 one above.
+
+### v17 re-run (2026-12-22, after the guest recovered)
+
+The reference VM answered SSH again without a host-side reset (uptime unchanged);
+the earlier stall was transient memory pressure on the ~60 MiB guest. Fresh suite
+on the same v17 Docker binary (5,751,256 bytes, sha256 `be27fbf8…`):
+**20 passed, 0 failed**.
+
+- one-shot cgroup peak: 4,452,352 bytes, 0 OOM
+- idle daemon: RSS max 2,552 KiB, cgroup peak 5,955,584 bytes
+- MemAvailable min during run: 11,568 kB
+- clean SIGTERM: cgroup peak 6,692,864 bytes, 0 OOM, leftover none

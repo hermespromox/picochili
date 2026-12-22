@@ -263,3 +263,10 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   VM became unreachable over SSH (ICMP still answers; consistent with a guest
   memory panic) midway through the run. Last complete VM run remains **v16
   20/20**; a re-run is pending a host-side VM reset.
+
+### v17 VM e2e (re-run) — 20/20
+
+After the earlier transient stall (guest unreachable over SSH under memory
+pressure, up without reset), the same v17 binary passed the full suite:
+**20 passed, 0 failed** — one-shot peak 4,452,352 B; idle RSS 2,552 KiB;
+idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864 B.
