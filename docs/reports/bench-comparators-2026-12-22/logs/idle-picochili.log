@@ -1,0 +1,2 @@
+tasks: recovered=0
+daemon: channels=none (provider kind=openai-compatible model=qwen3-8b-instruct)

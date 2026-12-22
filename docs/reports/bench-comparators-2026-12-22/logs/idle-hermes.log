@@ -1,0 +1,17 @@
+┌─────────────────────────────────────────────────────────┐
+│           ☤ Hermes Gateway Starting...                 │
+├─────────────────────────────────────────────────────────┤
+│  Messaging platforms + cron scheduler                    │
+│  Press Ctrl+C to stop                                   │
+└─────────────────────────────────────────────────────────┘
+
+2026-12-22 18:46:26,619 WARNING gateway.run: Shutdown context: signal=SIGTERM under_systemd=yes supervisor=systemd parent_pid=626414 parent_name=python3 loadavg_1m=7.05
+Exception ignored while calling deallocator <function _SelectorTransport.__del__ at 0x7e432a771dd0>:
+Traceback (most recent call last):
+  File "<uv-python>/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/selector_events.py", line 878, in __del__
+    self._server._detach(self)
+  File "<uv-python>/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 303, in _detach
+    self._wakeup()
+  File "<uv-python>/python/cpython-3.14.9-linux-x86_64-gnu/lib/python3.14/asyncio/base_events.py", line 308, in _wakeup
+    for waiter in waiters:
+TypeError: 'NoneType' object is not iterable

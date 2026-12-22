@@ -1,0 +1,34 @@
+measuring startup medians (20 runs each)
+measuring idle modes
+# Benchmark comparators raw run
+
+Environment: Linux 6.17 x86_64, 4 vCPU, 32 GiB RAM
+Date (UTC): 2026-12-22T18:46:28Z
+Method: fresh process launch, median/p95 of 20 runs via Python perf_counter (as scripts/bench.sh); idle VmRSS sampled from /proc/<pid>/status 3 s after readiness (3 s after launch for PicoChili, which has no readiness line).
+
+| Project | Version / tag | Pinned artifact | Install footprint | Runtime floor | Cold-start command | Startup median (p95) | Idle mode | Idle VmRSS |
+|---|---|---|---|---|---|---|---|---|
+| PicoChili 0.2.0 | picochili 0.2.0 | GitHub release binary (musl, static-pie) | 6,019,392 bytes (5.74 MiB) | none | `picochili --version` | 1.95 ms (4.39) | `daemon --config <setup --non-interactive>` | 4524 kB (4.42 MiB) |
+| PicoClaw 0.3.1 | 🦞 picoclaw 0.3.1 (git: 2cf030d2) Build: 2026-07-03T07:10:50Z Go: 1.25.11 | GitHub release `picoclaw_Linux_x86_64.tar.gz` | 36,843,704 bytes (35.14 MiB) binary | none (Go static binary) | `picoclaw version` | 20.32 ms (22.97) | `--no-color gateway -E` | 29712 kB (29.02 MiB) |
+| OpenClaw 2026.12.18 | OpenClaw 2026.12.18 (1cb8445) | npm `openclaw@2026.12.18` in local prefix | 629,998,057 bytes (600.81 MiB) installed tree | Node.js 192.56 MiB | `openclaw --version` (Node CLI) | 136.76 ms (150.97) | `--dev gateway --allow-unconfigured --auth none` | 1770112 kB (1728.62 MiB) |
+| Hermes Agent v1.0.8 | Hermes Agent vunknown (2026.9.24) | GitHub tag tarball, editable `uv` venv | 495,885,775 bytes (472.91 MiB) venv+source | Python 3.14 103.00 MiB (+ venv) | `hermes --version` (Python CLI) | 356.43 ms (462.65) | `gateway run --force --listen 127.0.0.1:<port>` | 281064 kB (274.48 MiB) |
+| ZeroClaw 0.9.1 | zeroclaw 0.9.1 (3dfe4a2) | GitHub release `zeroclaw-x86_64-unknown-linux-musl.tar.gz` | 82,407,856 bytes (78.59 MiB) binary | none (Rust static-pie binary) | `zeroclaw --version` | 28.85 ms (31.28) | `daemon --config-dir <dir> --host 127.0.0.1 --port 0 --verbose` | 39624 kB (38.70 MiB) |
+
+## Details
+
+- PicoChili version: `picochili 0.2.0`; SHA-256 `d0fcb9d8a96abcaa05475a51c917db4f5007df9a7cb7c5662d5ec05536120bdc`; binary 6019392 bytes (~5.74 MiB).
+- PicoClaw version: `🦞 picoclaw 0.3.1 (git: 2cf030d2) Build: 2026-07-03T07:10:50Z Go: 1.25.11`; SHA-256 `199440556fdeffb0e7834cb7618a95b859b0ba7ee86ba45f9d9c55bd76b72170`; binary 36843704 bytes; extracted archive 66314590 bytes (includes `picoclaw-launcher`). `--version` is unsupported (exit 1, prints help); `version` used.
+- OpenClaw version: `OpenClaw 2026.12.18 (1cb8445)`; installed tree 629998057 bytes (`node_modules` 629751012 bytes); Node runtime v24.24.0 footprint 201911937 bytes; measured with Node v24.24.0 on PATH (declared engines: >=24.16.0 <25 or >=26.1.0).
+- Hermes Agent source tag v1.0.8 (pyproject version 1.0.6; `--version` under isolated HERMES_HOME reports `Hermes Agent vunknown (2026.9.24)`); editable venv 166307078 bytes + source checkout 329578697 bytes = 495885775 bytes; Python 3.14.9 runtime footprint 107999794 bytes.
+- ZeroClaw version: `zeroclaw 0.9.1 (3dfe4a2)`; SHA-256 `42e551233fbfe382aa09aa3006612d6ed5c5be148202a7eea367db37650c49fb`; binary 82407856 bytes; extracted archive 128245686 bytes (includes `zerocode` and `zerorelay`).
+- Idle readiness + shutdown: PicoChili 3 s after launch, no readiness line (exit 0 after SIGTERM); PicoClaw ready=0.10s (exit 0 after SIGTERM); ZeroClaw ready=0.20s (exit 0 after SIGTERM); OpenClaw ready=27.27s (exit 0 after SIGTERM); Hermes ready=18.13s (exit 1 after SIGTERM).
+- Raw logs: `<compbench>/out/run2/logs/` (idle-\*/idle.log, picochili-setup.log, install logs when generated).
+
+## Ratios vs PicoChili
+
+| Comparison (competitor / PicoChili) | Footprint ratio | Startup median ratio | Idle RSS ratio |
+|---|---|---|---|
+| PicoClaw / PicoChili | 6.1x | 10.4x | 6.6x |
+| OpenClaw / PicoChili | 104.7x | 70.1x | 391.3x |
+| Hermes Agent / PicoChili | 82.4x | 182.8x | 62.1x |
+| ZeroClaw / PicoChili | 13.7x | 14.8x | 8.8x |
