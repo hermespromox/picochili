@@ -83,7 +83,7 @@ pub fn tool_infos(config: &Config, paths: &RuntimePaths) -> Vec<WebToolInfo> {
     ) {
         Ok(tools) => tools,
         Err(error) => {
-            if std::env::var("RUST_LOG")
+            if crate::env_compat::var("RUST_LOG")
                 .map(|value| value.to_ascii_lowercase().contains("debug"))
                 .unwrap_or(false)
             {

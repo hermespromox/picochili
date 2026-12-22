@@ -627,7 +627,7 @@ pub fn run(
             .join(output)
     };
     run_with(&mut io, output, non_interactive, force, &|key| {
-        std::env::var(key).ok()
+        crate::env_compat::var(key)
     })
 }
 

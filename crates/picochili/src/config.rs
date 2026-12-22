@@ -2531,7 +2531,7 @@ impl Config {
         if let Some(key_env) = &self.provider.key_env {
             let key_env = key_env.trim();
             if !key_env.is_empty()
-                && std::env::var(key_env)
+                && crate::env_compat::var(key_env)
                     .map(|value| !value.trim().is_empty())
                     .unwrap_or(false)
             {
