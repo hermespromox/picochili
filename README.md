@@ -17,6 +17,8 @@ agent cgroup `memory.max = 32 MiB`, swap disabled); heavier capabilities are opt
 Cargo features and may run remotely. Host monitoring is one optional extension.
 
 - Roadmap & architecture: [`docs/ROADMAP.md`](docs/ROADMAP.md)
+- Brand guide (mascot pack, palette, logo usage): [`docs/BRAND.md`](docs/BRAND.md)
+- Migration from PicoHermes: [`docs/MIGRATION.md`](docs/MIGRATION.md)
 - Benchmarks (measured), 64 MB demo runbook, import guide: [`docs/BENCHMARK.md`](docs/BENCHMARK.md), [`docs/DEMO-64MB.md`](docs/DEMO-64MB.md), [`docs/IMPORT-OPENCLAW.md`](docs/IMPORT-OPENCLAW.md)
 - Specification: [`docs/spec/PicoChili-Spec.md`](docs/spec/PicoChili-Spec.md) (rev 0.1)
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
@@ -86,6 +88,18 @@ picochili probe --host ALIAS --once [--json]
 Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavailable,
 5 resource limit, 6 storage/recovery fault. `--json-errors` emits machine-readable
 errors on stderr; secrets are redacted from errors and logs.
+
+## Upgrading from PicoHermes
+
+PicoChili is the renamed continuation of PicoHermes (same architecture, same
+on-disk formats, same features). Legacy `PICOHERMES_*` environment variables are
+still honoured with a deprecation warning (0.2.x line), and
+`picochili migrate` — also run automatically and safely by `doctor`, `run` and
+`daemon` — copies existing config, sessions, memories, credentials and tasks to
+the new locations without ever moving, overwriting or deleting your data. See
+[`docs/MIGRATION.md`](docs/MIGRATION.md) for the full breaking-changes table and
+rollback notes. Bringing data over from upstream Hermes itself still uses
+`picochili import-hermes --from <hermes-home>`.
 
 ## Installation
 
