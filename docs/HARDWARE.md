@@ -1,0 +1,283 @@
+# Hardware guide — where PicoHermes can run
+
+PicoHermes is a single stripped Rust binary aimed at very small Linux systems.
+The reference test environment is a 95 MiB RAM guest with a 32 MiB cgroup cap;
+the cheapest single-board computers (SBCs) sit lower still, at 64 MB of RAM.
+This page lists realistic low-cost targets, states the measured memory budget
+honestly, and gives cross-compile and minimal-rootfs recipes.
+
+> **Status:** the memory numbers below were measured on the x86_64 reference
+> test VM. Cross-compilation for ARM and RISC-V is covered by CI smoke builds
+> (compile only, not executed). PicoHermes has **not yet been validated on
+> physical 64 MB boards** — see [First boot checklist](#first-boot-checklist)
+> when you try one.
+
+## Cheapest boards
+
+Prices and availability are **observed Dec 2026, vary by retailer, and exclude
+shipping, storage (SD card/eMMC), and power supply**. Board revisions and
+BSP/kernel support change; verify RAM, networking, and Linux image before
+buying.
+
+| Board | Price (observed) | RAM | CPU | Linux / notes |
+|---|---|---|---|---|
+| Milk-V Duo 64M | ~$5 | 64 MB | RISC-V, 1 GHz | Mainline-ish Linux via vendor BSP; SD card required; networking over USB RNDIS/USB gadget (no onboard Ethernet). |
+| Luckfox Pico Mini A | ~$10 | 64 MB | ARM Cortex-A7 | Linux via vendor SDK; needs SD storage and networking (no onboard Ethernet; use USB networking or an add-on). Check board revision. |
+| Milk-V Duo S | ~$10 | 512 MB | ARM64 / RISC-V | Linux; onboard Ethernet; more headroom and easier networking — a good first board if 64 MB is not required. |
+| Luckfox Pico | ~$12 | 64 MB | ARM Cortex-A7 | Linux via vendor SDK; onboard Ethernet; still needs SD storage. |
+
+A 64 MB board is a realistic target for the agent process alone. Remember that
+the kernel, init, sshd/agent tooling, page cache, and any local extras share the
+same 64 MB; keep the image minimal and avoid running a desktop or container
+runtime on the board.
+
+## Measured memory budget
+
+From the v11 end-to-end run on the reference test VM
+([`reports/low-memory-vm-e2e.md`](reports/low-memory-vm-e2e.md)):
+
+| Measurement | Value | Approx. |
+|---|---|---|
+| Release binary (`picohermes`) | 3,955,328 bytes | ~3.95 MB |
+| One-shot run, cgroup peak | 4,468,736 bytes | ~4.26 MiB |
+| Idle daemon, RSS max | 2,308 KiB | ~2.25 MiB |
+| Idle daemon, cgroup peak | 4,792,320 bytes | ~4.57 MiB |
+| Clean SIGTERM shutdown, cgroup peak | 5,320,704 bytes | ~5.07 MiB |
+| MemAvailable min during run (95 MiB reference VM) | 13,872 kB | ~13.55 MiB |
+
+**What these numbers exclude:** OS and kernel memory, filesystem/page cache
+outside the measured cgroup, init and other userspace processes, and the remote
+LLM. Model inference and network I/O happen over HTTPS to the provider, so the
+local process only holds the request/response buffers (bounded by the hard
+limits in the README).
+
+**64 MB boards:** the agent's own footprint (~4.3–5.1 MiB cgroup peak) fits
+comfortably inside 64 MB, leaving room for a small kernel and minimal rootfs.
+That makes 64 MB boards a realistic target, but it is **not yet validated on
+hardware** — expect to tune kernel size, rootfs, and networking per board.
+
+## Cross-compiling
+
+The workspace release profile already enables `opt-level = "z"`, LTO,
+`codegen-units = 1`, `panic = "abort"`, and `strip = true`, so release binaries
+are already size-optimized.
+
+### GNU targets (glibc)
+
+These are the same targets built by the `cross-smoke` job in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+
+```sh
+cargo install cross --locked   # needs Docker or Podman
+
+cross build --release --locked --target riscv64gc-unknown-linux-gnu --bin picohermes
+cross build --release --locked --target armv7-unknown-linux-gnueabihf --bin picohermes
+cross build --release --locked --target aarch64-unknown-linux-gnu --bin picohermes
+```
+
+Artifacts land in `target/<target>/release/picohermes`.
+
+> **glibc compatibility:** a binary built against a newer glibc will not start
+> on an older rootfs (e.g. Buildroot or Debian stable). The v11 reference binary
+> was built through the project `Dockerfile` and needed only GLIBC ≤ 2.34. For
+> tightly pinned vendor SDK rootfs, prefer the static musl targets below or
+> build in a container whose glibc matches the target.
+
+### Static musl targets
+
+Musl builds avoid the target's glibc version entirely and are the recommended
+option for minimal rootfs images:
+
+```sh
+cross build --release --locked --target riscv64gc-unknown-linux-musl --bin picohermes
+cross build --release --locked --target armv7-unknown-linux-musleabihf --bin picohermes
+cross build --release --locked --target aarch64-unknown-linux-musl --bin picohermes
+```
+
+Confirm the result with `file target/<target>/release/picohermes` (expect
+"statically linked" for musl) before copying it to the board.
+
+### Size-trimming feature flags (advanced)
+
+The default build already pulls in the features most users need:
+
+- `pico-wire`: `default = ["ring"]` — the audited `rustls` + `ring` TLS
+  provider. The optional `rustcrypto` provider is pure Rust, experimental,
+  unaudited, pre-release, and mutually exclusive with `ring`; it is not
+  recommended for deployment.
+- `pico-tools`: `default = ["ssh"]` — enables the native `russh` SSH client.
+
+Disabling these can shave some binary size, but `--no-default-features` is
+**per crate** and does not propagate through a plain
+`cargo build -p picohermes`: the umbrella binary still pulls each crate with its
+defaults unless the workspace dependency is edited. Treat this as an advanced
+size experiment only:
+
+```sh
+# Inspect crate-only builds without editing the workspace:
+cargo build --release -p pico-tools --no-default-features
+cargo build --release -p pico-wire --no-default-features --features rustcrypto
+```
+
+If you drop `ssh`, the SSH tool is unavailable; if you switch TLS providers,
+you lose the audited default. Check `cargo tree`/`cargo bloat` and re-run the
+memory/functional tests before shipping a custom feature set.
+
+## Minimal rootfs
+
+Any small Linux userland works: **Buildroot** (full control over kernel and root filesystem size),
+**OpenWrt** (readily available for RISC-V/ARM boards, musl-based), or
+**Alpine** (musl, compact packages). Keep the systemd-free variants minimal and
+avoid extra daemons.
+
+### Install layout and user
+
+Run the daemon as an unprivileged user. On busybox/Alpine systems:
+
+```sh
+addgroup -S picohermes
+adduser -S -G picohermes -h /var/lib/picohermes -s /sbin/nologin picohermes
+
+install -d -m 0750 -o root -g picohermes /etc/picohermes
+install -d -m 0700 -o picohermes -g picohermes /etc/picohermes/secrets
+install -d -m 0700 -o picohermes -g picohermes /var/lib/picohermes
+install -d -m 0750 -o picohermes -g picohermes /srv/picohermes/work
+
+install -m 0755 picohermes /usr/local/bin/picohermes
+```
+
+Secrets (`key_file`, `token_file`) must be regular files readable only by the
+service user (mode `0600`). Keep `data_dir` (`/var/lib/picohermes`) writable by
+the service user; persistent sessions, workspace state, `status.json`, outbox,
+and telegram/scheduler state live there.
+
+### Configuration
+
+Place a minimal configuration at `/etc/picohermes/config.toml` (start from
+`/etc/picohermes/config.example.toml` in the Docker image, or the example
+below). Replace every placeholder and keep secrets in separate files:
+
+```toml
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.example.invalid/v1"
+model = "replace-with-tested-model"
+key_file = "/etc/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+
+[telegram]
+token_file = "/etc/picohermes/secrets/telegram"
+owner_id = 123456789
+chat_id = 123456789
+
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+```
+
+### CA certificates and TLS
+
+Public TLS trust anchors (Mozilla roots) are **compiled into the binary** via
+`webpki-roots`, so a minimal rootfs does **not** need a `ca-certificates`
+package for public provider and channel endpoints such as
+`api.telegram.org`. Install `ca-certificates` (or copy a bundle to
+`/etc/ssl/certs/ca-certificates.crt`) only if other userland tools need it.
+
+For private/self-signed endpoints, PicoHermes adds extra roots from the
+`ca_file` path in the relevant config section (for example `[provider]`,
+Telegram/channel sections, or `[[hosts]]`). Ship that PEM bundle as a `0644`
+file readable by the service user (for example
+`/etc/picohermes/ca/picohermes-ca.pem`) and point `ca_file` at it. Certificate
+and hostname verification is always enforced.
+
+### Init: systemd unit
+
+```ini
+# /etc/systemd/system/picohermes.service
+[Unit]
+Description=PicoHermes agent daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=picohermes
+Group=picohermes
+ExecStart=/usr/local/bin/picohermes daemon --config /etc/picohermes/config.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/picohermes /srv/picohermes/work
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable with `systemctl enable --now picohermes`.
+
+### Init: busybox / Buildroot
+
+```sh
+#!/bin/sh
+# /etc/init.d/S99picohermes
+DAEMON=/usr/local/bin/picohermes
+CONF=/etc/picohermes/config.toml
+PIDFILE=/var/run/picohermes.pid
+
+case "$1" in
+  start)
+    start-stop-daemon -S -b -m -p "$PIDFILE" \
+      -c picohermes:picohermes -x "$DAEMON" -- daemon --config "$CONF"
+    ;;
+  stop)
+    start-stop-daemon -K -p "$PIDFILE" -R 10
+    ;;
+  restart)
+    "$0" stop; sleep 1; "$0" start
+    ;;
+  *)
+    echo "usage: $0 {start|stop|restart}"; exit 1
+    ;;
+esac
+```
+
+If your busybox lacks `start-stop-daemon -c`, launch through
+`su -s /bin/sh picohermes -c "/usr/local/bin/picohermes daemon --config $CONF"`
+instead. OpenWrt images without busybox init can use a procd script under
+`/etc/init.d/`; run the same command as user `picohermes`.
+
+## First boot checklist
+
+1. **Architecture and binary:** `uname -m` matches the build target
+   (`riscv64`, `armv7l`, `aarch64`); `picohermes --help` runs from the target
+   rootfs.
+2. **Clock:** time is synchronized (NTP or manual `date`). TLS validation fails
+   with a large clock skew.
+3. **Network and DNS:** outbound TCP 443 to your provider and channel endpoints
+   works (for Telegram, `api.telegram.org`); DNS resolves from the board.
+4. **Permissions:** `/etc/picohermes`, `/etc/picohermes/secrets/*`,
+   `/var/lib/picohermes`, and `/srv/picohermes/work` exist with the modes
+   above; run the service as `picohermes`, not root.
+5. **Config check:** `picohermes doctor --config /etc/picohermes/config.toml`
+   reports no configuration/permission errors.
+6. **One-shot smoke test:** run a single prompt with
+   `picohermes run --prompt "Reply with OK" --config /etc/picohermes/config.toml`
+   against a reachable remote provider, then inspect `exit code`, `status.json`,
+   and the session under `data_dir`.
+7. **Daemon and memory:** start the service, check `picohermes status --json`,
+   and compare actual RSS/cgroup usage with the budget above. Confirm no OOM in
+   the kernel log (`dmesg | grep -i oom`).
+8. **Clean shutdown:** send SIGTERM, verify the daemon exits in a few seconds
+   with no leftover process and state remains readable after restart.
+9. **Storage:** watch `data_dir` growth against `storage_mib`; use a filesystem
+   that survives power loss.

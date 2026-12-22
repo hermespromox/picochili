@@ -52,6 +52,9 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 - Release binaries: Linux, Windows, macOS; x86-64, ARM64, ARMv7, RISC-V — full
   matrix requires CI cross-builds (not yet available here).
 - Minimal Docker image (distroless/static base).
+- Hardware targets: cheap Linux SBCs down to 64 MB RAM; see
+  [`HARDWARE.md`](HARDWARE.md). Demonstration on a 64 MB RISC-V board is
+  unscheduled.
 - Docs + Rust SDK (library crates callable directly: `picohermes::run_turn`).
 - Import/migration: `import-hermes` (done) and OpenClaw importer (planned).
 

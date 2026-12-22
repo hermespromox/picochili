@@ -104,6 +104,14 @@ token, etc.) at the paths referenced by `key_file`/`token_file` under
 Set `ENTRYPOINT` overrides with `--entrypoint` for a shell. `PICOHERMES_CONFIG`
 may be set via `-e` instead of passing `--config`.
 
+## Where it runs
+
+PicoHermes targets cheap Linux single-board computers as well as x86_64 hosts.
+Reference tests show an idle peak of ~4.7 MB (cgroup), so it runs on 64 MB-class
+boards (cross-compile targets provided, hardware validation pending). Board
+notes, measured memory budget, cross-compile instructions, and minimal-rootfs
+recipes: [`docs/HARDWARE.md`](docs/HARDWARE.md).
+
 ## Build and test
 
 ```sh
