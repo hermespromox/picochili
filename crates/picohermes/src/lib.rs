@@ -33,6 +33,7 @@ pub mod skills_cli;
 pub mod status;
 pub mod subagent_tool;
 pub mod tasks_cli;
+pub mod telegram_voice;
 pub mod tui_cmd;
 pub mod turn_runner;
 pub mod voice_cli;
@@ -42,8 +43,8 @@ pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Comm
 pub use config::{
     A2aConfig, A2aSkillConfig, BrowserToolsConfig, ChannelConfig, ChannelsConfig, Config,
     ConfigError, DocumentsToolsConfig, HostConfig, LimitsConfig, MemoryConfig, ModelTurnsStatus,
-    OrchestraToolsConfig, ProviderConfig, SemanticConfig, TelegramConfig, VoiceConfig,
-    WebUiConfig as WebUiSectionConfig,
+    OrchestraToolsConfig, ProviderConfig, SemanticConfig, TasksConfig, TelegramChannelConfig,
+    TelegramConfig, VoiceConfig, WebUiConfig as WebUiSectionConfig,
 };
 pub use exit::ExitCode;
 pub use redact::{redact_secrets, Redactor, REDACTED};

@@ -36,6 +36,10 @@ pub struct FakeApi {
     calls: Mutex<Vec<(Option<i64>, u64, usize)>>,
     pub sent: Mutex<Vec<(i64, String)>>,
     send_results: Mutex<VecDeque<Result<Value, String>>>,
+    pub get_file_results: Mutex<Option<Result<Value, String>>>,
+    pub download_results: Mutex<Option<Result<Vec<u8>, String>>>,
+    pub get_file_calls: Mutex<Vec<String>>,
+    pub download_calls: Mutex<Vec<(String, usize)>>,
 }
 
 impl FakeApi {
@@ -79,6 +83,45 @@ impl TelegramApi for FakeApi {
                 .pop_front()
                 .unwrap_or(Ok(json!({"ok": true})))
         })
+    }
+
+    fn get_file(&self, file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
+        let result = {
+            self.get_file_calls
+                .lock()
+                .unwrap()
+                .push(file_id.to_string());
+            self.get_file_results
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| {
+                    Ok(json!({
+                        "file_id": file_id,
+                        "file_path": "voice/file_1.oga",
+                    }))
+                })
+        };
+        Box::pin(async move { result })
+    }
+
+    fn download_file(
+        &self,
+        file_path: &str,
+        max_bytes: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let result = {
+            self.download_calls
+                .lock()
+                .unwrap()
+                .push((file_path.to_string(), max_bytes));
+            self.download_results
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Ok(b"OggS".to_vec()))
+        };
+        Box::pin(async move { result })
     }
 }
 
@@ -130,6 +173,9 @@ pub struct FakeHandler {
     pub commands: Vec<Command>,
     pub text_replies: VecDeque<Vec<String>>,
     pub command_replies: VecDeque<Option<String>>,
+    pub voices: Vec<(usize, String, String)>,
+    pub voice_replies: VecDeque<Vec<String>>,
+    pub voice_errors: Vec<String>,
 }
 
 impl TelegramHandler for FakeHandler {
@@ -150,6 +196,31 @@ impl TelegramHandler for FakeHandler {
                 .command_replies
                 .pop_front()
                 .unwrap_or(Some("cmd-ok".to_string())))
+        })
+    }
+
+    fn on_voice(
+        &mut self,
+        audio: Vec<u8>,
+        filename: &str,
+        mime: &str,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        let filename = filename.to_string();
+        let mime = mime.to_string();
+        Box::pin(async move {
+            self.voices.push((audio.len(), filename, mime));
+            Ok(self
+                .voice_replies
+                .pop_front()
+                .unwrap_or_else(|| vec!["voice-ack".to_string()]))
+        })
+    }
+
+    fn on_voice_error(&mut self, reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let reason = reason.to_string();
+        Box::pin(async move {
+            self.voice_errors.push(reason.clone());
+            Ok(Some(format!("voice error: {reason}")))
         })
     }
 }

@@ -82,6 +82,10 @@ fn fixture(tmp: TempDir) -> Fixture {
 /// Write a config that points provider and telegram at the given mock servers.
 /// Both self-signed server roots are bundled into one PEM trust file.
 fn write_config(fx: &Fixture, telegram: &TestServer, provider: &TestServer) {
+    write_config_with(fx, telegram, provider, "");
+}
+
+fn write_config_with(fx: &Fixture, telegram: &TestServer, provider: &TestServer, extra: &str) {
     let bundle = format!("{}{}", telegram.pem(), provider.pem());
     write_file(&fx.ca_file, &bundle);
     let text = format!(
@@ -111,7 +115,7 @@ queue_depth = 4
 turn_timeout_secs = 15
 max_calls = 4
 storage_mib = 4
-"#,
+{}"#,
         fx.data_dir.display(),
         fx.workspace.display(),
         provider.url("/v1"),
@@ -120,6 +124,7 @@ storage_mib = 4
         fx.token_file.display(),
         telegram.url(""),
         fx.ca_file.display(),
+        extra,
     );
     fs::write(&fx.config, text).unwrap();
 }
@@ -130,14 +135,17 @@ struct TelegramMock {
     server: TestServer,
     queue: Arc<Mutex<Vec<Value>>>,
     sends: Arc<Mutex<Vec<(i64, String)>>>,
+    voice_sends: Arc<Mutex<Vec<String>>>,
 }
 
 impl TelegramMock {
     async fn start() -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Value>::new()));
         let sends = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
+        let voice_sends = Arc::new(Mutex::new(Vec::<String>::new()));
         let queue_h = queue.clone();
         let sends_h = sends.clone();
+        let voice_sends_h = voice_sends.clone();
         let server = TestServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
             ("POST", path) if path.ends_with("/getUpdates") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
@@ -164,6 +172,36 @@ impl TelegramMock {
                     json!({"ok": true, "result": {"message_id": 1}}).to_string(),
                 )
             }
+            ("POST", path) if path.ends_with("/getFile") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let file_id = body["file_id"].as_str().unwrap_or("").to_string();
+                MockResponse::json(
+                    200,
+                    json!({
+                        "ok": true,
+                        "result": {
+                            "file_id": file_id,
+                            "file_unique_id": "uniq-1",
+                            "file_size": 4,
+                            "file_path": "voice/file_1.oga"
+                        }
+                    })
+                    .to_string(),
+                )
+            }
+            ("GET", path) if path.contains("/file/bot") && path.ends_with("/voice/file_1.oga") => {
+                MockResponse::text(200, "audio/ogg", b"OggS".to_vec())
+            }
+            ("POST", path) if path.ends_with("/sendVoice") => {
+                voice_sends_h
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&req.body).to_string());
+                MockResponse::json(
+                    200,
+                    json!({"ok": true, "result": {"message_id": 2}}).to_string(),
+                )
+            }
             _ => MockResponse::json(404, b"{}".to_vec()),
         })
         .await;
@@ -171,6 +209,7 @@ impl TelegramMock {
             server,
             queue,
             sends,
+            voice_sends,
         }
     }
 
@@ -191,12 +230,35 @@ impl TelegramMock {
         self.push(update_id, 42, 77, text);
     }
 
+    fn push_voice(&self, update_id: i64) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "message": {
+                "message_id": update_id,
+                "from": {"id": 42},
+                "chat": {"id": 77, "type": "private"},
+                "date": 1,
+                "voice": {
+                    "file_id": "voice-file-1",
+                    "file_unique_id": "uniq-1",
+                    "duration": 2,
+                    "mime_type": "audio/ogg",
+                    "file_size": 4
+                }
+            }
+        }));
+    }
+
     fn sends(&self) -> Vec<(i64, String)> {
         self.sends.lock().unwrap().clone()
     }
 
     fn texts(&self) -> Vec<String> {
         self.sends().into_iter().map(|(_, text)| text).collect()
+    }
+
+    fn voice_sends(&self) -> Vec<String> {
+        self.voice_sends.lock().unwrap().clone()
     }
 }
 
@@ -609,6 +671,311 @@ async fn daemon_model_outage_replies_with_error_and_monitoring_stays_responsive(
         "/status after outage",
         Duration::from_secs(12),
         |text| text.contains("PicoHermes state="),
+    )
+    .await;
+
+    daemon.shutdown().await;
+}
+
+/// Write a config with Telegram, provider and voice endpoints all trusting
+/// each other's self-signed roots.
+fn write_voice_config(
+    fx: &Fixture,
+    telegram: &TestServer,
+    provider: &TestServer,
+    voice: &TestServer,
+    voice_replies: bool,
+) -> PathBuf {
+    let bundle = format!("{}{}{}", telegram.pem(), provider.pem(), voice.pem());
+    write_file(&fx.ca_file, &bundle);
+    let voice_key = fx.config.parent().unwrap().join("voice-key");
+    write_file(&voice_key, "voice-secret-key\n");
+    let channels = if voice_replies {
+        "[channels.telegram]\nvoice_replies = true\n"
+    } else {
+        ""
+    };
+    let text = format!(
+        r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+
+[provider]
+kind = "openai-compatible"
+base_url = "{}"
+model = "test-model"
+key_file = "{}"
+context_tokens = 8192
+reserve_output_tokens = 1024
+ca_file = "{}"
+
+[telegram]
+token_file = "{}"
+owner_id = 42
+chat_id = 77
+base_url = "{}"
+ca_file = "{}"
+
+[voice]
+base_url = "{}"
+key_file = "{}"
+ca_file = "{}"
+
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+
+{}"#,
+        fx.data_dir.display(),
+        fx.workspace.display(),
+        provider.url("/v1"),
+        fx.key_file.display(),
+        fx.ca_file.display(),
+        fx.token_file.display(),
+        telegram.url(""),
+        fx.ca_file.display(),
+        voice.url("/v1"),
+        voice_key.display(),
+        fx.ca_file.display(),
+        channels,
+    );
+    fs::write(&fx.config, text).unwrap();
+    voice_key
+}
+
+async fn voice_server(transcription: MockResponse, speech: MockResponse) -> TestServer {
+    let transcription = Arc::new(Mutex::new(Some(transcription)));
+    let speech = Arc::new(Mutex::new(Some(speech)));
+    TestServer::start(move |req| {
+        if req.method == "POST" && req.path.ends_with("/audio/transcriptions") {
+            if let Some(response) = transcription.lock().unwrap().take() {
+                return response;
+            }
+            return MockResponse::json(200, r#"{"text":"hello from voice"}"#.to_string());
+        }
+        if req.method == "POST" && req.path.ends_with("/audio/speech") {
+            if let Some(response) = speech.lock().unwrap().take() {
+                return response;
+            }
+            return MockResponse::text(200, "audio/mpeg", b"ID3-fake-mp3".to_vec());
+        }
+        MockResponse::json(404, b"{}".to_vec())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_voice_note_transcribes_and_uses_voice_prefixed_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bodies_h = bodies.clone();
+    let provider = TestServer::start(move |req| {
+        if req.method == "POST" && req.path.ends_with("/chat/completions") {
+            bodies_h
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&req.body).to_string());
+            MockResponse::text(200, "text/event-stream", sse_text("Voice answer"))
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    let voice = voice_server(
+        MockResponse::json(200, r#"{"text":"hello from voice"}"#.to_string()),
+        MockResponse::text(200, "audio/mpeg", b"ID3-fake-mp3".to_vec()),
+    )
+    .await;
+    write_voice_config(&fx, &telegram.server, &provider, &voice, false);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_voice(700);
+
+    wait_for_send(&telegram, "voice reply", Duration::from_secs(12), |text| {
+        text.contains("Voice answer")
+    })
+    .await;
+    assert!(
+        bodies.lock().unwrap()[0].contains("[voice] hello from voice"),
+        "model prompt missing transcript prefix: {}",
+        bodies.lock().unwrap()[0]
+    );
+    let voice_requests = voice.requests();
+    assert!(
+        voice_requests.iter().any(|req| {
+            req.path.ends_with("/audio/transcriptions")
+                && req
+                    .header("authorization")
+                    .is_some_and(|value| value == "Bearer voice-secret-key")
+        }),
+        "STT request must carry the configured key"
+    );
+    assert!(telegram.voice_sends().is_empty());
+    assert!(telegram
+        .texts()
+        .iter()
+        .all(|text| !text.contains("voice transcription")));
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_voice_note_transcription_failure_replies_short_error() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let (provider, model_calls) = model_server(responses(vec![sse_response(sse_text(
+        "should not be called",
+    ))]))
+    .await;
+    let voice = voice_server(
+        MockResponse::json(500, br#"{"error":{"message":"stt down"}}"#.to_vec()),
+        MockResponse::text(200, "audio/mpeg", b"ID3-fake-mp3".to_vec()),
+    )
+    .await;
+    write_voice_config(&fx, &telegram.server, &provider, &voice, false);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_voice(710);
+
+    let reply = wait_for_send(
+        &telegram,
+        "voice failure reply",
+        Duration::from_secs(12),
+        |text| text.contains("voice transcription failed") || text.contains("voice message"),
+    )
+    .await;
+    assert!(
+        reply.contains("voice transcription failed"),
+        "unexpected error reply: {reply}"
+    );
+    assert!(!reply.contains("TEST-TOKEN"), "{reply}");
+    assert!(!reply.contains("voice-secret-key"), "{reply}");
+    assert_eq!(model_calls.load(Ordering::SeqCst), 0);
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_voice_reply_sends_sendvoice_when_enabled() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let provider = TestServer::start(|req| {
+        if req.method == "POST" && req.path.ends_with("/chat/completions") {
+            MockResponse::text(200, "text/event-stream", sse_text("Spoken reply"))
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    let voice = voice_server(
+        MockResponse::json(200, r#"{"text":"say this"}"#.to_string()),
+        MockResponse::text(200, "audio/mpeg", b"ID3-fake-mp3".to_vec()),
+    )
+    .await;
+    write_voice_config(&fx, &telegram.server, &provider, &voice, true);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_voice(720);
+
+    wait_until("sendVoice called", Duration::from_secs(12), || {
+        !telegram.voice_sends().is_empty()
+    })
+    .await;
+    let voices = telegram.voice_sends();
+    assert!(
+        voices[0].contains("ID3-fake-mp3"),
+        "sendVoice body should carry synthesized audio: {}",
+        voices[0]
+    );
+    assert!(
+        voices[0].contains("name=\"voice\""),
+        "sendVoice should use multipart voice field: {}",
+        voices[0]
+    );
+    assert!(
+        telegram
+            .texts()
+            .iter()
+            .all(|text| !text.contains("Spoken reply")),
+        "voice replies must not fall back to text on success: {:?}",
+        telegram.texts()
+    );
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_startup_auto_resumes_interrupted_and_paused_tasks() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let (provider, model_calls) =
+        model_server(responses(vec![sse_response(sse_text("Auto resumed done"))])).await;
+    write_config_with(
+        &fx,
+        &telegram.server,
+        &provider,
+        "\n[tasks]\nauto_resume = true\nmax_attempts = 2\n",
+    );
+
+    let tasks_dir = fx.data_dir.join("tasks");
+    fs::create_dir_all(&tasks_dir).unwrap();
+    let task = |id: &str, status: &str, attempts: u32| {
+        json!({
+            "id": id,
+            "title": format!("Task {id}"),
+            "status": status,
+            "steps": [{"label": "finish", "done": false}],
+            "checkpoint": null,
+            "attempts": attempts,
+            "created_at": 100,
+            "updated_at": 100
+        })
+    };
+    fs::write(
+        tasks_dir.join("resume-me.json"),
+        serde_json::to_vec(&task("resume-me", "interrupted", 1)).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        tasks_dir.join("skip-me.json"),
+        serde_json::to_vec(&task("skip-me", "paused", 2)).unwrap(),
+    )
+    .unwrap();
+
+    let daemon = Daemon::spawn(&fx.config);
+    wait_until("auto-resumed task done", Duration::from_secs(15), || {
+        fs::read(tasks_dir.join("resume-me.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|task| task["status"] == "done")
+    })
+    .await;
+    let resumed: Value =
+        serde_json::from_slice(&fs::read(tasks_dir.join("resume-me.json")).unwrap()).unwrap();
+    assert_eq!(resumed["status"], "done");
+    assert_eq!(resumed["attempts"], 2);
+    assert_eq!(resumed["checkpoint"], "Auto resumed done");
+    assert!(model_calls.load(Ordering::SeqCst) >= 1);
+
+    // Exhausted tasks stay untouched and the daemon remains healthy.
+    let skipped: Value =
+        serde_json::from_slice(&fs::read(tasks_dir.join("skip-me.json")).unwrap()).unwrap();
+    assert_eq!(skipped["status"], "paused");
+    assert_eq!(skipped["attempts"], 2);
+    telegram.push_owner(900, "/status");
+    wait_for_send(
+        &telegram,
+        "status after auto-resume",
+        Duration::from_secs(12),
+        |text| text.contains("PicoHermes state=running"),
     )
     .await;
 

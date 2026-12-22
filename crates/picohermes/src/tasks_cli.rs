@@ -1,16 +1,54 @@
 //! Persistent task CLI (`picohermes tasks ...`) backed by
 //! `pico_store::tasks::TaskStore` at `<data_dir>/tasks`.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pico_store::tasks::{Task, TaskStatus, TaskStore, MAX_ID_BYTES, MAX_TITLE_BYTES};
+use pico_store::tasks::{
+    Task, TaskStatus, TaskStore, MAX_CHECKPOINT_BYTES, MAX_ID_BYTES, MAX_TITLE_BYTES,
+};
 use pico_store::StoreError;
+
+use crate::approvals::WriteGate;
+use crate::config::Config;
+use crate::paths::RuntimePaths;
+use crate::run::{execute_turn_streaming, RunError, TurnExtras};
 
 const MAX_LIST_TITLE_BYTES: usize = 120;
 
 static TASK_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Error returned by `tasks run` / daemon auto-resume.
+#[derive(Debug)]
+pub enum TaskRunError {
+    Store(StoreError),
+    Invalid(String),
+    Turn(RunError),
+}
+
+impl fmt::Display for TaskRunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TaskRunError::Store(err) => write!(f, "{err}"),
+            TaskRunError::Invalid(message) => write!(f, "{message}"),
+            TaskRunError::Turn(err) => write!(f, "{}: {}", err.kind, err.message),
+        }
+    }
+}
+
+impl From<StoreError> for TaskRunError {
+    fn from(err: StoreError) -> Self {
+        TaskRunError::Store(err)
+    }
+}
+
+impl From<RunError> for TaskRunError {
+    fn from(err: RunError) -> Self {
+        TaskRunError::Turn(err)
+    }
+}
 
 /// Task store directory under `data_dir`.
 pub fn tasks_dir(data_dir: &Path) -> PathBuf {
@@ -166,6 +204,133 @@ pub fn abandon(data_dir: &Path, id: &str) -> Result<Vec<String>, StoreError> {
     Ok(vec![format!("abandoned {id}")])
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Bound `text` to the task checkpoint cap without splitting UTF-8.
+fn bound_checkpoint(text: &str) -> String {
+    if text.len() <= MAX_CHECKPOINT_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_CHECKPOINT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// Build the prompt for a task: title plus every remaining (not done) step.
+pub fn task_prompt(task: &Task) -> String {
+    let mut prompt = task.title.clone();
+    let remaining: Vec<&str> = task
+        .steps
+        .iter()
+        .filter(|step| !step.done)
+        .map(|step| step.label.as_str())
+        .collect();
+    if !remaining.is_empty() {
+        prompt.push_str("\nRemaining steps:");
+        for label in remaining {
+            prompt.push_str("\n- ");
+            prompt.push_str(label);
+        }
+    }
+    prompt
+}
+
+/// Execute one real agent turn for task `id` in session `task-<id>`.
+///
+/// Marks the task Running with `attempts += 1` before the turn, then Done with
+/// the last assistant text as checkpoint (capped at 64 KiB) or Failed with the
+/// error bound in the checkpoint. Terminal tasks (Done/Failed) require `force`.
+pub async fn run_task(
+    config: &Config,
+    paths: &RuntimePaths,
+    id: &str,
+    force: bool,
+) -> Result<Vec<String>, TaskRunError> {
+    let store = open_store(&config.data_dir)?;
+    let task = store.get(id)?;
+    if !force && matches!(task.status, TaskStatus::Done | TaskStatus::Failed) {
+        return Err(TaskRunError::Invalid(format!(
+            "task {id:?} is already {}; pass --force to run it again",
+            status_str(task.status)
+        )));
+    }
+    let prompt = task_prompt(&task);
+    let session = format!("task-{id}");
+    crate::paths::validate_session_id(&session)
+        .map_err(|(_, _, message)| TaskRunError::Invalid(message))?;
+    let started = now_secs().max(task.created_at);
+    let task = store.update(id, |t| {
+        t.status = TaskStatus::Running;
+        t.attempts = t.attempts.saturating_add(1);
+        t.updated_at = started.max(t.created_at);
+    })?;
+
+    let extras = TurnExtras {
+        attachments: None,
+        mcp: None,
+        preconnected_mcp: true,
+        channel: "task".to_string(),
+        refresh: None,
+    };
+    let result = execute_turn_streaming(
+        config,
+        paths,
+        Some(&session),
+        &prompt,
+        None,
+        WriteGate::Denied,
+        extras,
+        &mut |_| {},
+    )
+    .await;
+
+    let finished = now_secs().max(task.created_at);
+    match result {
+        Ok(report) => {
+            let checkpoint = bound_checkpoint(&report.final_text);
+            store.update(id, |t| {
+                t.status = TaskStatus::Done;
+                t.checkpoint = Some(checkpoint);
+                t.updated_at = finished.max(t.created_at);
+            })?;
+            Ok(vec![format!("done {id}"), report.final_text])
+        }
+        Err(err) => {
+            let error_text = bound_checkpoint(&format!("{}: {}", err.kind, err.message));
+            store.update(id, |t| {
+                t.status = TaskStatus::Failed;
+                t.checkpoint = Some(error_text);
+                t.updated_at = finished.max(t.created_at);
+            })?;
+            Err(TaskRunError::Turn(err))
+        }
+    }
+}
+
+/// Ids of interrupted/paused tasks eligible for startup auto-resume, sorted
+/// by id for deterministic sequential execution.
+pub fn auto_resume_ids(data_dir: &Path, max_attempts: u32) -> Result<Vec<String>, StoreError> {
+    let store = open_store(data_dir)?;
+    let mut ids: Vec<String> = store
+        .list()
+        .into_iter()
+        .filter(|task| {
+            matches!(task.status, TaskStatus::Interrupted | TaskStatus::Paused)
+                && task.attempts < max_attempts
+        })
+        .map(|task| task.id)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +426,76 @@ mod tests {
         let lines = list(data).unwrap();
         assert!(lines[0].contains('…'), "{lines:?}");
         assert!(lines[0].len() < 300, "{}", lines[0].len());
+    }
+
+    #[test]
+    fn task_prompt_includes_title_and_only_remaining_steps() {
+        use pico_store::tasks::TaskStep;
+        let task = Task {
+            id: "p".to_string(),
+            title: "Ship v17".to_string(),
+            status: TaskStatus::Pending,
+            steps: vec![
+                TaskStep {
+                    label: "write code".to_string(),
+                    done: true,
+                },
+                TaskStep {
+                    label: "run tests".to_string(),
+                    done: false,
+                },
+                TaskStep {
+                    label: "push branch".to_string(),
+                    done: false,
+                },
+            ],
+            checkpoint: None,
+            attempts: 0,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let prompt = task_prompt(&task);
+        assert!(prompt.starts_with("Ship v17"), "{prompt}");
+        assert!(prompt.contains("- run tests"), "{prompt}");
+        assert!(prompt.contains("- push branch"), "{prompt}");
+        assert!(!prompt.contains("write code"), "{prompt}");
+    }
+
+    #[test]
+    fn checkpoint_cap_and_auto_resume_filtering() {
+        let capped = bound_checkpoint(&"x".repeat(MAX_CHECKPOINT_BYTES + 100));
+        assert_eq!(capped.len(), MAX_CHECKPOINT_BYTES);
+        let unicode = bound_checkpoint(&"é".repeat(MAX_CHECKPOINT_BYTES));
+        assert!(unicode.len() <= MAX_CHECKPOINT_BYTES);
+        assert!(unicode.is_char_boundary(unicode.len()));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let store = open_store(data).unwrap();
+        let make = |id: &str, status: TaskStatus, attempts: u32| Task {
+            id: id.to_string(),
+            title: "T".to_string(),
+            status,
+            steps: Vec::new(),
+            checkpoint: None,
+            attempts,
+            created_at: 1,
+            updated_at: 1,
+        };
+        store
+            .put(&make("a-int", TaskStatus::Interrupted, 1))
+            .unwrap();
+        store.put(&make("b-paused", TaskStatus::Paused, 0)).unwrap();
+        store
+            .put(&make("c-exhausted", TaskStatus::Paused, 2))
+            .unwrap();
+        store
+            .put(&make("d-pending", TaskStatus::Pending, 0))
+            .unwrap();
+        assert_eq!(
+            auto_resume_ids(data, 2).unwrap(),
+            vec!["a-int".to_string(), "b-paused".to_string()]
+        );
+        assert_eq!(auto_resume_ids(data, 1).unwrap(), vec!["b-paused"]);
     }
 }

@@ -50,6 +50,41 @@ pub struct Config {
     /// Optional local web chat UI settings.
     #[serde(default)]
     pub webui: WebUiConfig,
+    /// Persistent task runner settings (`[tasks]`).
+    #[serde(default)]
+    pub tasks: TasksConfig,
+}
+
+fn default_tasks_max_attempts() -> u32 {
+    2
+}
+
+/// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TasksConfig {
+    #[serde(default)]
+    pub auto_resume: bool,
+    #[serde(default = "default_tasks_max_attempts")]
+    pub max_attempts: u32,
+}
+
+impl Default for TasksConfig {
+    fn default() -> Self {
+        Self {
+            auto_resume: false,
+            max_attempts: default_tasks_max_attempts(),
+        }
+    }
+}
+
+impl TasksConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.max_attempts == 0 {
+            return Err(validation("tasks.max_attempts must be at least 1"));
+        }
+        Ok(())
+    }
 }
 
 /// `[memory]` section containing `[memory.semantic]`.
@@ -625,6 +660,21 @@ pub struct ChannelsConfig {
     pub irc: Option<IrcChannelConfig>,
     #[serde(default)]
     pub email: Option<EmailChannelConfig>,
+    /// `[channels.telegram]`: optional Telegram channel behavior overrides.
+    /// Telegram itself is always configured through the top-level `[telegram]`
+    /// section; this table only tunes optional features.
+    #[serde(default)]
+    pub telegram: TelegramChannelConfig,
+}
+
+/// `[channels.telegram]`: optional Telegram response behavior.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramChannelConfig {
+    /// Reply to voice notes with synthesized speech (`sendVoice`) when voice
+    /// is configured. Defaults to text replies.
+    #[serde(default)]
+    pub voice_replies: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2108,6 +2158,7 @@ impl Config {
         self.hooks.parse_hooks()?;
         self.memory.semantic.validate()?;
         self.voice.validate()?;
+        self.tasks.validate()?;
         self.a2a.validate()?;
         self.webui.validate()?;
         if self.provider.context_tokens == 0
@@ -3324,5 +3375,33 @@ max_text_bytes = 4096\n",
             let err = Config::parse_str(&text).unwrap_err().to_string();
             assert!(err.contains(expected), "expected `{expected}` in `{err}`");
         }
+    }
+
+    #[test]
+    fn v17_tasks_and_telegram_voice_reply_config_defaults_and_validation() {
+        let base = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(!base.tasks.auto_resume);
+        assert_eq!(base.tasks.max_attempts, 2);
+        assert!(!base.channels.telegram.voice_replies);
+
+        let parsed = Config::parse_str(&format!(
+            "{VALID_EXAMPLE}\n[tasks]\nauto_resume = true\nmax_attempts = 4\n\n[channels.telegram]\nvoice_replies = true\n"
+        ))
+        .unwrap();
+        assert!(parsed.tasks.auto_resume);
+        assert_eq!(parsed.tasks.max_attempts, 4);
+        assert!(parsed.channels.telegram.voice_replies);
+        assert!(parsed.channels.enabled_names().is_empty());
+
+        let err = Config::parse_str(&format!("{VALID_EXAMPLE}\n[tasks]\nmax_attempts = 0\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("tasks.max_attempts"), "{err}");
+        let err = Config::parse_str(&format!(
+            "{VALID_EXAMPLE}\n[channels.telegram]\nmystery = true\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown field"), "{err}");
     }
 }

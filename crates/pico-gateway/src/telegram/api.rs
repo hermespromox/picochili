@@ -15,6 +15,24 @@ pub trait TelegramApi {
     ) -> BoxFuture<'_, Result<Vec<Value>, String>>;
 
     fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>>;
+
+    /// Resolve a Telegram `file_id` via `getFile`. Returns the `result` object
+    /// (at least `file_path`).
+    fn get_file(&self, _file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async { Err("Telegram getFile is not supported by this transport".to_string()) })
+    }
+
+    /// Download a Telegram file returned by `getFile` (`file_path`), capped at
+    /// `max_bytes`.
+    fn download_file(
+        &self,
+        _file_path: &str,
+        _max_bytes: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        Box::pin(async {
+            Err("Telegram file download is not supported by this transport".to_string())
+        })
+    }
 }
 
 /// Durable dedupe and offset persistence. Keys are update IDs only; rejected
@@ -50,5 +68,23 @@ pub trait TelegramHandler {
     fn on_invalid_approval(&mut self, name: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
         let name = name.to_string();
         Box::pin(async move { Ok(Some(format!("invalid /{name} command"))) })
+    }
+
+    /// Handle an inbound voice/audio note after its bytes were downloaded.
+    /// The handler transcribes (when configured) and returns reply text, or an
+    /// empty vector when it routes the reply asynchronously.
+    fn on_voice(
+        &mut self,
+        _audio: Vec<u8>,
+        _filename: &str,
+        _mime: &str,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["voice messages are not supported".to_string()]) })
+    }
+
+    /// Called when a voice note cannot be fetched or exceeds the download cap.
+    /// Carries a bounded reason without secrets.
+    fn on_voice_error(&mut self, _reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(Some("voice message could not be processed".to_string())) })
     }
 }

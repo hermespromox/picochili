@@ -38,6 +38,66 @@ enum Verdict {
         command: Option<Command>,
         approval: ApprovalParse,
     },
+    AcceptVoice {
+        file_id: String,
+        filename: String,
+        mime: String,
+    },
+}
+
+/// Extract a bounded, safe voice/audio attachment descriptor from a Telegram
+/// message object. `audio` entries require an `audio/*` mime type; `voice`
+/// defaults to Ogg. Returns `None` for unsupported media.
+fn voice_attachment(msg: &Value) -> Option<(String, String, String, Option<u64>)> {
+    let (media, is_audio) = match msg.get("voice") {
+        Some(voice) if voice.is_object() => (voice, false),
+        _ => match msg.get("audio") {
+            Some(audio) if audio.is_object() => (audio, true),
+            _ => return None,
+        },
+    };
+    let file_id = media.get("file_id").and_then(Value::as_str)?.trim();
+    if file_id.is_empty() {
+        return None;
+    }
+    let mime_raw = media
+        .get("mime_type")
+        .and_then(Value::as_str)
+        .unwrap_or(if is_audio { "" } else { "audio/ogg" })
+        .trim()
+        .to_ascii_lowercase();
+    if is_audio && !mime_raw.starts_with("audio/") {
+        return None;
+    }
+    let mime = if mime_raw.starts_with("audio/")
+        && mime_raw.len() <= 64
+        && !mime_raw
+            .bytes()
+            .any(|b| b <= 0x20 || b >= 0x7f || b == b';')
+    {
+        mime_raw
+    } else {
+        "audio/ogg".to_string()
+    };
+    let sanitize = |name: &str, fallback: &str| -> String {
+        let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+        let base: String = base
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .take(128)
+            .collect();
+        if base.is_empty() || base == "." || base == ".." {
+            fallback.to_string()
+        } else {
+            base
+        }
+    };
+    let filename = match media.get("file_name").and_then(Value::as_str) {
+        Some(name) => sanitize(name, if is_audio { "audio.bin" } else { "voice.ogg" }),
+        None => if is_audio { "audio.bin" } else { "voice.ogg" }.to_string(),
+    };
+    let file_size = media.get("file_size").and_then(Value::as_u64);
+    Some((file_id.to_string(), filename, mime, file_size))
 }
 
 pub struct TelegramService {
@@ -114,13 +174,26 @@ impl TelegramService {
         if from_id != Some(self.owner_user_id) || chat_id != Some(self.owner_chat_id) {
             return Verdict::Reject(RejectionKind::Unauthorized);
         }
-        let Some(text) = msg.get("text").and_then(Value::as_str) else {
-            return Verdict::Ignore(IgnoreReason::NoText);
-        };
         let encoded_len = serde_json::to_vec(update)
             .map(|v| v.len())
             .unwrap_or(usize::MAX);
-        if utf16_len(text) > super::TELEGRAM_MAX_UTF16 || encoded_len > self.max_update_bytes {
+        if encoded_len > self.max_update_bytes {
+            return Verdict::Reject(RejectionKind::Oversized);
+        }
+        let Some(text) = msg.get("text").and_then(Value::as_str) else {
+            if let Some((file_id, filename, mime, file_size)) = voice_attachment(msg) {
+                if file_size.is_some_and(|size| size > super::MAX_VOICE_DOWNLOAD_BYTES as u64) {
+                    return Verdict::Reject(RejectionKind::Oversized);
+                }
+                return Verdict::AcceptVoice {
+                    file_id,
+                    filename,
+                    mime,
+                };
+            }
+            return Verdict::Ignore(IgnoreReason::NoText);
+        };
+        if utf16_len(text) > super::TELEGRAM_MAX_UTF16 {
             return Verdict::Reject(RejectionKind::Oversized);
         }
         Verdict::Accept {
@@ -218,6 +291,83 @@ impl TelegramService {
                         }
                     }
                     statuses.push(UpdateStatus::Executed { update_id, command });
+                }
+                Verdict::AcceptVoice {
+                    file_id,
+                    filename,
+                    mime,
+                } => {
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
+                    let replies: Vec<String> = match api.get_file(&file_id).await {
+                        Ok(result) => {
+                            let file_path = result
+                                .get("file_path")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if file_path.is_empty()
+                                || file_path.contains("..")
+                                || file_path.contains(['\n', '\r', ' ', '\t'])
+                            {
+                                handler
+                                    .on_voice_error("invalid file path")
+                                    .await?
+                                    .into_iter()
+                                    .collect()
+                            } else {
+                                match api
+                                    .download_file(&file_path, super::MAX_VOICE_DOWNLOAD_BYTES)
+                                    .await
+                                {
+                                    Ok(audio) if audio.len() <= super::MAX_VOICE_DOWNLOAD_BYTES => {
+                                        match handler.on_voice(audio, &filename, &mime).await {
+                                            Ok(replies) => replies,
+                                            Err(_) => handler
+                                                .on_voice_error("processing failed")
+                                                .await?
+                                                .into_iter()
+                                                .collect(),
+                                        }
+                                    }
+                                    Ok(_) => handler
+                                        .on_voice_error("too large")
+                                        .await?
+                                        .into_iter()
+                                        .collect(),
+                                    Err(_) => handler
+                                        .on_voice_error("download failed")
+                                        .await?
+                                        .into_iter()
+                                        .collect(),
+                                }
+                            }
+                        }
+                        Err(_) => handler
+                            .on_voice_error("getFile failed")
+                            .await?
+                            .into_iter()
+                            .collect(),
+                    };
+                    for reply in replies {
+                        for chunk in chunk_text(&reply, super::TELEGRAM_MAX_UTF16) {
+                            outbox
+                                .enqueue(
+                                    self.owner_chat_id,
+                                    format!("tg-update:{update_id}"),
+                                    chunk,
+                                    now,
+                                )
+                                .map_err(|e| format!("outbox enqueue failed: {e:?}"))?;
+                            replies_enqueued += 1;
+                        }
+                    }
+                    statuses.push(UpdateStatus::Executed {
+                        update_id,
+                        command: None,
+                    });
                 }
             }
         }
