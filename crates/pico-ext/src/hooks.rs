@@ -278,7 +278,24 @@ fn run_hook(
         command.current_dir(cwd);
     }
 
-    let mut child = command.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    // A freshly written script can briefly fail with ETXTBSY ("Text file busy")
+    // when another thread forked while the script's write handle was still open.
+    // Retry a few times with a short backoff before giving up.
+    let mut spawn_attempt = 0u32;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(err)
+                if (err.raw_os_error() == Some(26) /* ETXTBSY */
+                    || err.kind() == std::io::ErrorKind::ExecutableFileBusy)
+                    && spawn_attempt < 20 =>
+            {
+                spawn_attempt += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(format!("spawn failed: {err}")),
+        }
+    };
 
     let mut stdin = child.stdin.take().ok_or("missing child stdin")?;
     let stdout = child.stdout.take().ok_or("missing child stdout")?;
@@ -666,8 +683,7 @@ mod tests {
         };
         let outcome = registry.run_detailed(&event);
         assert_eq!(outcome.decision, HookDecision::Allow);
-        assert!(outcome.errors.is_empty());
-
+        assert!(outcome.errors.is_empty(), "errors: {:?}", outcome.errors);
         let raw = std::fs::read_to_string(&capture).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed["event"], "turn_end");
