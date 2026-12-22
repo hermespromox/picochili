@@ -106,6 +106,13 @@ pub enum Command {
         #[command(subcommand)]
         command: MemoryCommand,
     },
+    /// Voice transcription and speech synthesis.
+    Voice {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: VoiceCommand,
+    },
     /// Read-only Proxmox probe.
     Probe {
         #[arg(long)]
@@ -198,6 +205,25 @@ pub enum MemoryCommand {
     Confirm { id: String },
     /// Drop a pending memory proposal by id.
     Reject { id: String },
+    /// Embed markdown memories and session summaries into the semantic index.
+    Index,
+    /// Search the semantic memory index.
+    Search { query: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VoiceCommand {
+    /// Transcribe an audio file and print the text.
+    Transcribe { file: PathBuf },
+    /// Synthesize speech from TEXT and write audio bytes to --out.
+    Speak {
+        text: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// Overwrite an existing output file.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +333,17 @@ fn store_cli_error(error: pico_store::StoreError) -> CliError {
             CliError::new(ExitCode::ResourceLimit, "resource_limit", error.to_string())
         }
         other => CliError::new(ExitCode::StorageRecovery, "storage", other.to_string()),
+    }
+}
+
+fn semantic_cli_error(message: String) -> CliError {
+    if message.starts_with("embedding request failed")
+        || message.starts_with("embedding count mismatch")
+        || message.starts_with("embedding client")
+    {
+        CliError::new(ExitCode::Upstream, "semantic", message)
+    } else {
+        CliError::usage("semantic", message)
     }
 }
 
@@ -505,8 +542,22 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
         }
         Command::Memory { config, command } => {
-            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
             match command {
+                MemoryCommand::Index => {
+                    let embedder = crate::semantic_cli::build_embedder(&cfg)
+                        .map_err(|message| CliError::usage("config", message))?;
+                    crate::semantic_cli::index_with_embedder(&cfg, &paths, &embedder)
+                        .map_err(semantic_cli_error)
+                }
+                MemoryCommand::Search { query } => {
+                    let embedder = crate::semantic_cli::build_embedder(&cfg)
+                        .map_err(|message| CliError::usage("config", message))?;
+                    let hits =
+                        crate::semantic_cli::search_with_embedder(&cfg, &paths, query, &embedder)
+                            .map_err(semantic_cli_error)?;
+                    Ok(crate::semantic_cli::format_hits(&hits))
+                }
                 MemoryCommand::Show { target } => {
                     let target =
                         crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
@@ -566,6 +617,17 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         ));
                     }
                     crate::memory_cli::reject(&paths, id).map_err(store_cli_error)
+                }
+            }
+        }
+        Command::Voice { config, command } => {
+            let (cfg, _paths) = config_and_paths(config.as_deref())?;
+            match command {
+                VoiceCommand::Transcribe { file } => {
+                    crate::voice_cli::transcribe(&cfg, file).map(|text| vec![text])
+                }
+                VoiceCommand::Speak { text, out, force } => {
+                    crate::voice_cli::speak(&cfg, text, out, *force)
                 }
             }
         }
@@ -638,6 +700,43 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
     } else {
         "tools.terminal: disabled".to_string()
     };
+    let semantic_line = if config.memory.semantic.enabled {
+        format!(
+            "memory.semantic: enabled model={} top_k={}",
+            config.memory.semantic.model, config.memory.semantic.top_k
+        )
+    } else {
+        "memory.semantic: disabled".to_string()
+    };
+    let voice_line = if config.voice.configured() {
+        "voice: configured".to_string()
+    } else {
+        "voice: disabled".to_string()
+    };
+    let a2a_line = if config.a2a.enabled {
+        format!(
+            "a2a: enabled bind={} path={} run_turn={}",
+            config.a2a.bind, config.a2a.path, config.a2a.run_turn
+        )
+    } else {
+        "a2a: disabled".to_string()
+    };
+    let browser_line = if config.tools.browser.enabled {
+        format!(
+            "tools.browser: enabled cdp_url={}",
+            config.tools.browser.cdp_url
+        )
+    } else {
+        "tools.browser: disabled".to_string()
+    };
+    let webui_line = if config.webui.enabled {
+        format!(
+            "webui: enabled bind={} path={}",
+            config.webui.bind, config.webui.path
+        )
+    } else {
+        "webui: disabled".to_string()
+    };
     let mcp_servers: Vec<serde_json::Value> = config
         .mcp
         .servers
@@ -691,6 +790,31 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                     "commands": config.tools.terminal.allow_commands.len(),
                 },
                 "subagent_enabled": config.tools.subagent.enabled,
+                "browser": {
+                    "enabled": config.tools.browser.enabled,
+                    "cdp_url": config.tools.browser.cdp_url,
+                    "max_text_bytes": config.tools.browser.max_text_bytes,
+                },
+            },
+            "memory": {
+                "semantic": {
+                    "enabled": config.memory.semantic.enabled,
+                    "model": config.memory.semantic.model,
+                    "top_k": config.memory.semantic.top_k,
+                }
+            },
+            "voice": if config.voice.configured() { "configured" } else { "disabled" },
+            "a2a": {
+                "enabled": config.a2a.enabled,
+                "bind": config.a2a.bind,
+                "path": config.a2a.path,
+                "run_turn": config.a2a.run_turn,
+            },
+            "webui": {
+                "enabled": config.webui.enabled,
+                "bind": config.webui.bind,
+                "path": config.webui.path,
+                "title": config.webui.title,
             },
             "tui_available": true,
             "mcp_servers": mcp_servers,
@@ -724,6 +848,11 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         web_tools_line,
         terminal_tools_line,
+        semantic_line,
+        voice_line,
+        a2a_line,
+        browser_line,
+        webui_line,
         "tui: available".to_string(),
         if mcp_summary.is_empty() {
             "mcp: 0 enabled servers".to_string()
@@ -1472,5 +1601,123 @@ storage_mib = 4
             Command::Run { attach, .. } => assert_eq!(attach.len(), 2),
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn v12_voice_and_memory_semantic_arguments_parse() {
+        let transcribe = parse(&["picohermes", "voice", "transcribe", "/tmp/a.wav"]);
+        match transcribe.command {
+            Command::Voice {
+                command: VoiceCommand::Transcribe { file },
+                ..
+            } => assert_eq!(file, PathBuf::from("/tmp/a.wav")),
+            other => panic!("unexpected: {other:?}"),
+        }
+        let speak = parse(&[
+            "picohermes",
+            "voice",
+            "speak",
+            "hello world",
+            "--out",
+            "/tmp/out.mp3",
+            "--force",
+        ]);
+        match speak.command {
+            Command::Voice {
+                command: VoiceCommand::Speak { text, out, force },
+                ..
+            } => {
+                assert_eq!(text, "hello world");
+                assert_eq!(out, PathBuf::from("/tmp/out.mp3"));
+                assert!(force);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        // --out is required for speak.
+        assert!(Cli::try_parse_from(["picohermes", "voice", "speak", "hi"]).is_err());
+        let index = parse(&["picohermes", "memory", "index"]);
+        assert!(matches!(
+            index.command,
+            Command::Memory {
+                command: MemoryCommand::Index,
+                ..
+            }
+        ));
+        let search = parse(&["picohermes", "memory", "search", "rust notes"]);
+        match search.command {
+            Command::Memory {
+                command: MemoryCommand::Search { query },
+                ..
+            } => assert_eq!(query, "rust notes"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn doctor_v12_reports_new_surfaces_without_secrets() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let key = tmp.path().join("voice-key");
+        std::fs::write(&key, "secret-token\n").unwrap();
+        let example = format!(
+            r#"schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+[memory.semantic]
+enabled = true
+key_file = "/nonexistent/embed-key"
+model = "embed-model"
+[voice]
+key_file = "{}"
+[a2a]
+enabled = true
+secret_file = "/nonexistent/a2a-secret"
+run_turn = true
+[webui]
+enabled = true
+secret_file = "/nonexistent/webui-secret"
+title = "Doctor UI"
+[tools.browser]
+enabled = true
+"#,
+            key.display()
+        );
+        let config = Config::parse_str(&example).unwrap();
+        let lines = doctor_report(&config, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("memory.semantic: enabled model=embed-model top_k=5"));
+        assert!(joined.contains("voice: configured"));
+        assert!(joined.contains("a2a: enabled bind=127.0.0.1:8791 path=/a2a run_turn=true"));
+        assert!(joined.contains("tools.browser: enabled cdp_url=http://127.0.0.1:9222"));
+        assert!(joined.contains("webui: enabled bind=127.0.0.1:8790 path=/"));
+        assert!(!joined.contains("secret-token"));
+        assert!(!joined.contains("a2a-secret"));
+        assert!(!joined.contains("webui-secret"));
+        assert!(!joined.contains("embed-key"));
+
+        let json_lines = doctor_report(&config, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["memory"]["semantic"]["enabled"], true);
+        assert_eq!(value["voice"], "configured");
+        assert_eq!(value["a2a"]["enabled"], true);
+        assert_eq!(value["tools"]["browser"]["enabled"], true);
+        assert_eq!(value["webui"]["enabled"], true);
+        assert!(!json_lines[0].contains("secret-token"));
     }
 }
