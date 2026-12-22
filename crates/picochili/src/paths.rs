@@ -90,7 +90,7 @@ pub fn default_store_config() -> StoreConfig {
 }
 
 pub fn default_config_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("PICOCHILI_CONFIG") {
+    if let Some(path) = crate::env_compat::var_os("PICOCHILI_CONFIG") {
         if !path.is_empty() {
             return PathBuf::from(path);
         }
@@ -106,7 +106,7 @@ pub fn resolve_config_path(explicit: Option<&Path>) -> PathBuf {
 
 /// Fallback data directory used only by `status` when no config is readable.
 pub fn default_data_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("PICOCHILI_DATA_DIR") {
+    if let Some(path) = crate::env_compat::var_os("PICOCHILI_DATA_DIR") {
         if !path.is_empty() {
             return PathBuf::from(path);
         }

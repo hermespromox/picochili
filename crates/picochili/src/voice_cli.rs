@@ -278,10 +278,7 @@ ca_file = "/etc/picochili/voice-ca.pem"
         );
         let config = Config::parse_str(&config_text).unwrap();
         let wire = wire_voice_config(&config.voice);
-        assert_eq!(
-            wire.ca_file.as_deref(),
-            Some("/etc/picochili/voice-ca.pem")
-        );
+        assert_eq!(wire.ca_file.as_deref(), Some("/etc/picochili/voice-ca.pem"));
         assert_eq!(wire.base_url, "https://voice.internalhost.net/v1");
 
         let mut without_ca = config.clone();

@@ -335,7 +335,7 @@ pub async fn resolve_provider_key(
     if kind != "xai-oauth" {
         if let Some(key_env) = provider.key_env.as_deref().map(str::trim) {
             if !key_env.is_empty() {
-                let value = std::env::var(key_env).map_err(|_| {
+                let value = crate::env_compat::var(key_env).ok_or_else(|| {
                     format!("provider key environment variable `{key_env}` is missing")
                 })?;
                 let key = value.trim().to_string();

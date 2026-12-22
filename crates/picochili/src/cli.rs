@@ -120,6 +120,17 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Copy legacy PicoHermes config and data into PicoChili locations.
+    Migrate {
+        /// Print the migration plan without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Explicit legacy directory to migrate from.
+        #[arg(long = "from")]
+        from: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Skill pending-diff operations.
     Skills {
         #[arg(long, global = true)]
@@ -382,6 +393,21 @@ fn config_and_paths(config: Option<&Path>) -> Result<(Config, RuntimePaths), Cli
     Ok((cfg, paths))
 }
 
+fn startup_data_dir(config_path: &Path) -> std::path::PathBuf {
+    match Config::load(config_path) {
+        Ok(config) => config.data_dir,
+        Err(_) => crate::paths::default_data_dir(),
+    }
+}
+
+/// Run the safe automatic legacy-location check; never fails startup.
+fn run_auto_migration(config_path: &Path) {
+    let data_dir = startup_data_dir(config_path);
+    for line in crate::migrate::auto_startup(config_path, &data_dir) {
+        eprintln!("notice: {line}");
+    }
+}
+
 fn store_cli_error(error: pico_store::StoreError) -> CliError {
     use pico_store::StoreError;
     match error {
@@ -437,7 +463,11 @@ fn current_thread_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 /// Execute one parsed CLI invocation, returning stdout lines or a typed error.
 pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
     match &cli.command {
-        Command::Doctor { config, json } => doctor(config.as_deref(), *json, cli.json_errors),
+        Command::Doctor { config, json } => {
+            let resolved = crate::paths::resolve_config_path(config.as_deref());
+            run_auto_migration(&resolved);
+            doctor(config.as_deref(), *json, cli.json_errors)
+        }
         Command::Setup {
             output,
             non_interactive,
@@ -462,6 +492,8 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     ),
                 ));
             }
+            let resolved = crate::paths::resolve_config_path(config.as_deref());
+            run_auto_migration(&resolved);
             let (cfg, paths) = config_and_paths(config.as_deref())?;
             let attachments =
                 crate::attachments_cli::load_attachments(&paths.attachments_dir, attach)
@@ -551,6 +583,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
         }
         Command::Daemon { config } => {
             let path = crate::paths::resolve_config_path(config.as_deref());
+            run_auto_migration(&path);
             let cfg = Config::load(&path).map_err(config_cli_error)?;
             crate::daemon::run(cfg, &path)
                 .map_err(|error| CliError::new(error.exit, error.kind, error.message))
@@ -615,6 +648,24 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
             let (cfg, paths) = config_and_paths(config.as_deref())?;
             crate::import_openclaw::run(&cfg, &paths, from, *apply, *rollback, *force)
+                .map_err(store_cli_error)
+        }
+        Command::Migrate {
+            dry_run,
+            from,
+            config,
+        } => {
+            let config_path = crate::paths::resolve_config_path(config.as_deref());
+            let data_dir = if let Some(explicit) = config.as_deref() {
+                if explicit.exists() {
+                    Config::load(explicit).map_err(config_cli_error)?.data_dir
+                } else {
+                    crate::paths::default_data_dir()
+                }
+            } else {
+                startup_data_dir(&config_path)
+            };
+            crate::migrate::migrate(from.as_deref(), &config_path, &data_dir, *dry_run)
                 .map_err(store_cli_error)
         }
         Command::Skills { config, command } => {
@@ -1711,12 +1762,7 @@ storage_mib = 4
     fn config_errors_map_to_exit_2_without_secret_contents() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let missing = dir.join("does-not-exist-config.toml");
-        let cli = parse(&[
-            "picochili",
-            "doctor",
-            "--config",
-            missing.to_str().unwrap(),
-        ]);
+        let cli = parse(&["picochili", "doctor", "--config", missing.to_str().unwrap()]);
         let err = dispatch(&cli).unwrap_err();
         assert_eq!(err.exit, ExitCode::UsageConfig);
         assert_eq!(err.kind, "config");
@@ -2277,5 +2323,76 @@ storage_mib = 64
         assert_eq!(value["telegram_voice"]["voice_configured"], false);
         assert_eq!(value["approvals"]["wired"], true);
         assert!(!json_lines[0].contains("secrets/"));
+    }
+
+    #[test]
+    fn migrate_cli_dry_run_and_apply_with_manifest() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let data = root.join("newdata");
+        let config = root.join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "test-model"
+key_file = "/nonexistent/key"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/token"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+                data.display(),
+                root.join("work").display()
+            ),
+        )
+        .unwrap();
+        let legacy = root.join("legacy");
+        std::fs::create_dir_all(legacy.join("memories")).unwrap();
+        std::fs::write(legacy.join("memories/MEMORY.md"), "hello\n").unwrap();
+        let cfg_str = config.to_string_lossy().to_string();
+        let legacy_str = legacy.to_string_lossy().to_string();
+
+        let parsed = parse(&[
+            "picochili",
+            "migrate",
+            "--dry-run",
+            "--from",
+            &legacy_str,
+            "--config",
+            &cfg_str,
+        ]);
+        let lines = dispatch(&parsed).unwrap();
+        assert!(lines.join("\n").contains("plan: copy"), "{lines:?}");
+        assert!(!data.exists());
+
+        let applied = dispatch(&parse(&[
+            "picochili",
+            "migrate",
+            "--from",
+            &legacy_str,
+            "--config",
+            &cfg_str,
+        ]))
+        .unwrap();
+        assert!(applied.join("\n").contains("manifest:"), "{applied:?}");
+        assert_eq!(
+            std::fs::read_to_string(data.join("memories/MEMORY.md")).unwrap(),
+            "hello\n"
+        );
+        assert!(data.join("migration/legacy-picohermes.json").is_file());
     }
 }

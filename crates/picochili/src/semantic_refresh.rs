@@ -153,10 +153,10 @@ impl SemanticRefresher {
 }
 
 fn debug_log(message: &str) {
-    let enabled = std::env::var("RUST_LOG")
+    let enabled = crate::env_compat::var("RUST_LOG")
         .map(|value| value.to_ascii_lowercase().contains("debug"))
         .unwrap_or(false)
-        || std::env::var("PICO_LOG")
+        || crate::env_compat::var("PICO_LOG")
             .map(|value| value.to_ascii_lowercase().contains("debug"))
             .unwrap_or(false);
     if enabled {
