@@ -226,3 +226,40 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   (`docs/reports/low-memory-vm-e2e.md`).
 - Cross-compilation: `cross build --target riscv64gc-unknown-linux-gnu --bin picohermes`
   produced a 4,366,760-byte RISC-V ELF (not yet run on hardware).
+
+## Wave v17 (2026-12-22) — launch readiness
+
+- **First public release**: GitHub Release `v0.1.0` (tag on `206a54c`) with
+  `picohermes-x86_64-unknown-linux-musl` (5,765,376 B) and the cross builds
+  `aarch64-unknown-linux-musl` (4,605,600 B), `armv7-unknown-linux-musleabihf`
+  (4,557,092 B), `riscv64gc-unknown-linux-gnu` (4,366,760 B) + `SHA256SUMS`;
+  all assets verified downloadable (HTTP 200, sha256sum -c OK).
+  `.github/workflows/release.yml` rebuilds them from a `v*` tag with tests +
+  cross matrix; `docs/RELEASE.md` documents the process.
+- **One-command installer**: `install.sh` (POSIX sh) with OS/arch detection,
+  checksum verification (refusal + cleanup on mismatch), `--dir/--version/
+  --base-url/--dry-run/--uninstall`; 11-case local fixture test suite passes
+  (`scripts/test-installer.sh`); `docs/INSTALL.md`.
+- **Office documents**: `pico-tools::documents` now extracts PDF (text layer,
+  FlateDecode), DOCX and XLSX via an in-memory zip reader (`flate2` pure-Rust
+  backend only); caps (500 entries / 4 MiB entry / 16 MiB total, 200 PDF streams),
+  zip-slip and encrypted-file refusals; synthesized-fixture tests.
+- **Tasks auto-resume & Telegram**: `tasks run <id> [--force]` executes a real
+  turn in session `task-<id>` with checkpoint/attempts; `[tasks] auto_resume`
+  + `max_attempts` recovery on daemon start (sequential background task);
+  Telegram `/approve` `/deny` confirmed wired to the approval broker (unit + e2e
+  tests); inbound Telegram voice/audio notes (download cap 10 MiB → STT →
+  `[voice] <transcript>`), optional spoken replies via `voice_replies` (sendVoice
+  cap 1 MiB, text fallback); doctor lines for all of it.
+- **Cloud auth helpers**: `pico-wire::sigv4` (AWS Signature V4, official test
+  vector) and `pico-wire::bedrock` (Converse body/response mapping, endpoint
+  builder, env credentials) — not yet wired into a provider preset.
+- **Repo**: MIT `LICENSE` added; README installation section refreshed with the
+  one-liner and the v0.1.0 asset table.
+- Gates: fmt/clippy clean, workspace **981 passed / 0 failed / 1 ignored**,
+  release binary **5,759,616 bytes** host / 5,751,256 bytes Docker;
+  installer fixture suite 11/11.
+- Live VM e2e for the v17 binary: **did not complete** — the 95 MiB reference
+  VM became unreachable over SSH (ICMP still answers; consistent with a guest
+  memory panic) midway through the run. Last complete VM run remains **v16
+  20/20**; a re-run is pending a host-side VM reset.

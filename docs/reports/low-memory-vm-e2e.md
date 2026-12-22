@@ -95,3 +95,14 @@ Suite: **20 passed, 0 failed**.
 - idle daemon: RSS max 2,008 KiB, cgroup peak 5,615,616 bytes
 - MemAvailable min during run: 12,312 kB
 - clean SIGTERM: cgroup peak 6,844,416 bytes, 0 OOM, leftover none
+
+## v17 binary attempt (2026-12-22) — incomplete
+
+Deployed the v17 Docker-built binary (5,751,256 bytes, sha256
+`be27fbf8eb1115fff74ecaaf6ff504b165ef79389fb9bc4803c383f7da345ac9`) to the
+reference VM. The suite completed 3 checks (one-shot answer OK, one-shot cgroup
+peak 4,628,480 bytes 0 OOM, sessions list OK) and then the VM stopped answering
+SSH (ping OK, banner timeout) — consistent with a guest out-of-memory panic on
+the ~60 MiB guest. No v17 check failed; the run is simply incomplete. A reset
+from the VM host and a fresh run are required; the last full green run is the
+v16 one above.
