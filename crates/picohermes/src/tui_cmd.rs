@@ -2,26 +2,30 @@
 //! one-shot streaming turn pipeline (context + SSE stream + AgentTools +
 //! approvals + hooks + MCP).
 //!
-//! Commands: `pico_tui::TuiApp` handles `/help`, `/clear`, `/new`, `/status`
-//! and `/quit` locally. `/approve` and `/deny` are emitted by `TuiApp` as
-//! `TuiAction::Command`, which `pico_tui::run` currently reports as unhandled,
-//! so this backend cannot receive them; mutating tools stay denied in the TUI
-//! (same as one-shot `run` without `--approve-writes`).
+//! `TuiApp` handles `/help`, `/clear`, `/new`, `/status` and `/quit` locally.
+//! `/approve <id>` and `/deny <id>` are routed to `ChatBackend::submit_command`
+//! and resolved against the same [`ApprovalBroker`] used by the daemon and
+//! Telegram. Mutating tool calls queue pending approvals and are reported to
+//! the transcript via `BackendEvent::ApprovalRequest`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pico_agent::StreamEvent;
 use pico_tui::{BackendEvent, ChatBackend};
 
-use crate::approvals::WriteGate;
+use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::Config;
 use crate::mcp::McpRuntime;
 use crate::paths::{generate_session_id, validate_session_id, RuntimePaths};
 use crate::run::{execute_turn_streaming, TurnExtras};
+use crate::semantic_refresh::SemanticRefresher;
 
 /// Title shown in the TUI header.
 pub const TUI_TITLE: &str = "PicoHermes TUI";
+/// Bound on approval summaries surfaced as TUI events.
+pub const MAX_APPROVAL_SUMMARY_BYTES: usize = 1024;
 
 /// Chat backend driving one-shot turns for the TUI.
 pub struct TuiBackend {
@@ -29,6 +33,8 @@ pub struct TuiBackend {
     paths: RuntimePaths,
     session: Option<String>,
     mcp: Option<McpRuntime>,
+    broker: Arc<ApprovalBroker>,
+    refresh: Option<Arc<SemanticRefresher>>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -47,11 +53,15 @@ impl TuiBackend {
             .enable_all()
             .build()
             .map_err(|e| format!("cannot create runtime: {e}"))?;
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let refresh = SemanticRefresher::from_config(&config, &paths).map(Arc::new);
         Ok(Self {
             config,
             paths,
             session,
             mcp,
+            broker,
+            refresh,
             runtime,
         })
     }
@@ -93,6 +103,35 @@ fn tool_summary(arguments_fragment: &str) -> String {
             end -= 1;
         }
         format!("{}…", &trimmed[..end])
+    }
+}
+
+fn bound_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    if max_bytes <= 1 {
+        return String::new();
+    }
+    let mut end = max_bytes - 1;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Parse an exact `/approve <id>` or `/deny <id>` command.
+fn parse_approval_command(command: &str) -> Result<(bool, &str), String> {
+    let mut parts = command.split_whitespace();
+    let verb = parts.next().unwrap_or("");
+    let id = parts.next().unwrap_or("");
+    if parts.next().is_some() || id.is_empty() {
+        return Err("usage: /approve <id> or /deny <id>".to_string());
+    }
+    match verb.to_ascii_lowercase().as_str() {
+        "/approve" => Ok((true, id)),
+        "/deny" => Ok((false, id)),
+        _ => Err("usage: /approve <id> or /deny <id>".to_string()),
     }
 }
 
@@ -139,6 +178,7 @@ impl ChatBackend for TuiBackend {
             mcp: self.mcp.clone(),
             preconnected_mcp: true,
             channel: "tui".to_string(),
+            refresh: self.refresh.clone(),
         };
         let result = self.runtime.block_on(execute_turn_streaming(
             &self.config,
@@ -146,10 +186,20 @@ impl ChatBackend for TuiBackend {
             Some(&session),
             prompt,
             None,
-            WriteGate::Denied,
+            WriteGate::Broker(self.broker.clone()),
             extras,
             &mut callback,
         ));
+        // Surface pending approvals queued by the turn and clear notices so
+        // they do not accumulate in memory.
+        let pending = self.broker.pending();
+        let _ = self.broker.drain_notices();
+        for (id, summary) in pending {
+            on_event(BackendEvent::ApprovalRequest {
+                id,
+                summary: bound_utf8(&summary, MAX_APPROVAL_SUMMARY_BYTES),
+            });
+        }
         match result {
             Ok(report) => {
                 let text = if report.final_text.is_empty() && !seen_text {
@@ -168,6 +218,11 @@ impl ChatBackend for TuiBackend {
                 on_event(BackendEvent::Error(error.message));
             }
         }
+    }
+
+    fn submit_command(&mut self, command: &str) -> Result<String, String> {
+        let (approve, id) = parse_approval_command(command)?;
+        self.broker.decide(id, approve)
     }
 }
 
@@ -201,6 +256,9 @@ pub const TUI_POLL: Duration = Duration::from_millis(50);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approvals::GatedTerminal;
+    use pico_agent::ToolExecutor;
+    use pico_tools::terminal::{TerminalConfig, TerminalTool};
 
     fn temp_config() -> (tempfile::TempDir, Config, RuntimePaths) {
         let dir = tempfile::tempdir().unwrap();
@@ -236,6 +294,27 @@ storage_mib = 4
         (dir, config, paths)
     }
 
+    fn queue_pending(backend: &TuiBackend) -> String {
+        let terminal = TerminalTool::new(
+            backend.config.workspace.clone(),
+            TerminalConfig {
+                enabled: true,
+                allow_commands: vec!["echo".to_string()],
+                timeout_secs: 5,
+                max_output_bytes: 1024,
+                cwd_subdir: None,
+            },
+        );
+        let mut gated = GatedTerminal::new(terminal, WriteGate::Broker(backend.broker.clone()));
+        gated.execute("terminal", r#"{"command":"echo hi"}"#);
+        backend
+            .broker
+            .pending()
+            .first()
+            .map(|(id, _)| id.clone())
+            .unwrap()
+    }
+
     #[test]
     fn submit_reports_model_disabled_as_error_event() {
         let (_dir, config, paths) = temp_config();
@@ -262,6 +341,31 @@ storage_mib = 4
         backend.submit("/resume bad/id", &mut |event| events.push(event));
         assert!(events.iter().any(|e| matches!(e, BackendEvent::Error(_))));
         assert_eq!(backend.session.as_deref(), Some("session-2"));
+    }
+
+    #[test]
+    fn submit_command_routes_approve_and_deny_to_broker() {
+        let (_dir, config, paths) = temp_config();
+        let mut backend = backend_for_test(config, paths, None).unwrap();
+        let approve_id = queue_pending(&backend);
+        let result = backend
+            .submit_command(&format!("/approve {approve_id}"))
+            .unwrap();
+        assert!(result.contains("approved"), "{result}");
+        assert!(backend.broker.pending().is_empty());
+        // Single-use: approving again fails.
+        assert!(backend
+            .submit_command(&format!("/approve {approve_id}"))
+            .is_err());
+
+        let deny_id = queue_pending(&backend);
+        let result = backend.submit_command(&format!("/deny {deny_id}")).unwrap();
+        assert!(result.contains("denied"), "{result}");
+        assert!(backend.broker.pending().is_empty());
+
+        assert!(backend.submit_command("/approve").is_err());
+        assert!(backend.submit_command("/approve a b").is_err());
+        assert!(backend.submit_command("/deny unknown").is_err());
     }
 
     #[test]

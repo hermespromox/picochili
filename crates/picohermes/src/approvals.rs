@@ -40,6 +40,7 @@ pub enum WriteGate {
 
 struct PendingWrite {
     action: PendingAction,
+    summary: String,
 }
 
 enum PendingAction {
@@ -144,6 +145,7 @@ impl ApprovalBroker {
         description: &str,
         action: PendingAction,
     ) -> Result<String, String> {
+        let summary = bound_text(description, MAX_DESCRIPTION_BYTES);
         let now = now_unix();
         let (nonce, text) = {
             let mut state = self
@@ -165,7 +167,13 @@ impl ApprovalBroker {
                 .pending
                 .request(approval)
                 .map_err(|e| format!("approval request failed: {e}"))?;
-            state.writes.insert(nonce.clone(), PendingWrite { action });
+            state.writes.insert(
+                nonce.clone(),
+                PendingWrite {
+                    action,
+                    summary: summary.clone(),
+                },
+            );
             let text = format!(
                 "approval required: {description}\nreply /approve {nonce} to execute or /deny {nonce} to reject (expires in {APPROVAL_TTL_SECS}s)"
             );
@@ -258,6 +266,34 @@ impl ApprovalBroker {
         match self.notices.lock() {
             Ok(mut notices) => std::mem::take(&mut *notices),
             Err(_) => Vec::new(),
+        }
+    }
+
+    /// Pending approvals as `(nonce, bounded summary)`; expired entries are
+    /// pruned first. Summaries never contain secrets.
+    pub fn pending(&self) -> Vec<(String, String)> {
+        let now = now_unix();
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let expired = state.pending.poll_expired(now);
+        for expired_nonce in expired {
+            state.writes.remove(&expired_nonce);
+        }
+        state
+            .writes
+            .iter()
+            .map(|(nonce, pending)| (nonce.clone(), pending.summary.clone()))
+            .collect()
+    }
+
+    /// Approve or deny a pending id on behalf of the configured owner.
+    pub fn decide(&self, id: &str, approve: bool) -> Result<String, String> {
+        let now = now_unix();
+        if approve {
+            self.approve(&self.owner, id, now)
+        } else {
+            self.deny(&self.owner, id, now)
         }
     }
 }
