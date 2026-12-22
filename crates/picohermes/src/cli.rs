@@ -29,6 +29,18 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Interactive setup wizard: writes a validated config and secret files.
+    Setup {
+        /// Config output path (defaults to the resolved config path).
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Accept defaults and PICOHERMES_* environment variables.
+        #[arg(long)]
+        non_interactive: bool,
+        /// Overwrite an existing output config.
+        #[arg(long)]
+        force: bool,
+    },
     /// One-shot text request.
     Run {
         #[arg(long)]
@@ -128,8 +140,13 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCommand {
-    /// Sign in with an OAuth device-code flow.
-    Login { provider: String },
+    /// Sign in with an OAuth device-code or PKCE flow.
+    Login {
+        provider: String,
+        /// Paste the OAuth callback URL/query instead of listening on loopback.
+        #[arg(long)]
+        manual: bool,
+    },
     /// Show whether stored OAuth tokens exist (never prints tokens).
     Status,
     /// Remove a stored OAuth token.
@@ -366,6 +383,12 @@ fn current_thread_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
     match &cli.command {
         Command::Doctor { config, json } => doctor(config.as_deref(), *json, cli.json_errors),
+        Command::Setup {
+            output,
+            non_interactive,
+            force,
+        } => crate::setup::run(output.clone(), *non_interactive, *force)
+            .map_err(|message| CliError::usage("setup", message)),
         Command::Run {
             prompt,
             session,
@@ -406,6 +429,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 mcp,
                 preconnected_mcp: true,
                 channel: "cli".to_string(),
+                refresh: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,
@@ -452,7 +476,19 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 }
             };
             let result = match command {
-                AuthCommand::Login { provider } => crate::auth::login(&cfg, provider),
+                AuthCommand::Login { provider, manual } => {
+                    if provider.trim().eq_ignore_ascii_case("openai-codex") {
+                        crate::auth::login_codex(&cfg, *manual)
+                    } else {
+                        if *manual {
+                            return Err(CliError::usage(
+                                "auth",
+                                "`--manual` is only supported for `auth login openai-codex`",
+                            ));
+                        }
+                        crate::auth::login(&cfg, provider)
+                    }
+                }
                 AuthCommand::Status => crate::auth::status(&cfg),
                 AuthCommand::Logout { provider } => crate::auth::logout(&cfg, provider),
             };
@@ -770,6 +806,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         .collect();
     let hook_count = config.hooks.hooks.len();
     let oauth_present = crate::auth::token_present(config, "xai-oauth");
+    let codex_oauth_present = crate::auth::token_present(config, "openai-codex");
     let failover_chain: Vec<String> = std::iter::once(&config.provider)
         .chain(config.provider.fallbacks.iter())
         .map(|provider| format!("{}:{}", provider.kind, provider.model))
@@ -836,7 +873,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "tui_available": true,
             "mcp_servers": mcp_servers,
             "hooks": hook_count,
-            "oauth_tokens": {"xai-oauth": oauth_present},
+            "oauth_tokens": {"xai-oauth": oauth_present, "openai-codex": codex_oauth_present},
             "failover_chain": failover_chain,
             "subagent_enabled": config.tools.subagent.enabled,
             "attachments_dir": attachments_dir.display().to_string(),
@@ -886,6 +923,10 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "oauth: xai-oauth stored={}",
             if oauth_present { "true" } else { "false" }
         ),
+        format!(
+            "oauth: openai-codex stored={}",
+            if codex_oauth_present { "yes" } else { "no" }
+        ),
         format!("failover: {}", failover_chain.join(" -> ")),
         format!(
             "subagent: {}",
@@ -901,6 +942,13 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         lines.push(format!("crate: {marker}"));
     }
     lines
+}
+
+/// Doctor report for a concrete config path, used by `setup` after writing.
+pub fn doctor_lines_for_path(path: &Path) -> Result<Vec<String>, CliError> {
+    let config = Config::load(path).map_err(config_cli_error)?;
+    config.validate_production().map_err(config_cli_error)?;
+    Ok(doctor_report(&config, path, false))
 }
 
 fn doctor(
@@ -1639,9 +1687,12 @@ storage_mib = 4
         let auth = parse(&["picohermes", "auth", "login", "xai-oauth"]);
         match auth.command {
             Command::Auth {
-                command: AuthCommand::Login { provider },
+                command: AuthCommand::Login { provider, manual },
                 ..
-            } => assert_eq!(provider, "xai-oauth"),
+            } => {
+                assert_eq!(provider, "xai-oauth");
+                assert!(!manual);
+            }
             other => panic!("unexpected: {other:?}"),
         }
         assert!(matches!(

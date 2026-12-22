@@ -7,6 +7,7 @@
 //! synchronous `WebhookHandler`/`WebChatBackend` callers stay simple.
 
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::approvals::WriteGate;
@@ -25,6 +26,7 @@ pub struct DaemonTurnRunner {
     paths: RuntimePaths,
     channel: String,
     timeout: Duration,
+    refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
 }
 
 impl DaemonTurnRunner {
@@ -34,7 +36,17 @@ impl DaemonTurnRunner {
             paths: paths.clone(),
             channel: channel.to_string(),
             timeout: Duration::from_secs(timeout_secs.max(1)),
+            refresh: None,
         }
+    }
+
+    /// Share the daemon's single debounced semantic-memory refresher.
+    pub fn with_refresh(
+        mut self,
+        refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
+    ) -> Self {
+        self.refresh = refresh;
+        self
     }
 }
 
@@ -58,6 +70,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
         let paths = self.paths.clone();
         let channel = self.channel.clone();
         let timeout = self.timeout;
+        let refresh = self.refresh.clone();
         let prompt = prompt.to_string();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -80,6 +93,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             mcp: None,
                             preconnected_mcp: true,
                             channel,
+                            refresh,
                         },
                         &mut on_event,
                     );

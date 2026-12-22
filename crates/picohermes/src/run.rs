@@ -2,6 +2,7 @@
 //! durable persistence. Used by `run`, the daemon worker and model schedules.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pico_agent::context::{
@@ -29,6 +30,7 @@ use crate::config::Config;
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::paths::{generate_session_id, validate_session_id, RuntimePaths};
+use crate::semantic_refresh::SemanticRefresher;
 
 pub const MAX_RECENT_TURNS: usize = 24;
 pub const MAX_TOOL_ROUNDS: usize = 8;
@@ -513,6 +515,7 @@ pub async fn execute_turn_with(
             mcp: None,
             preconnected_mcp: false,
             channel: "cli".to_string(),
+            refresh: None,
         },
         &mut |_| {},
     )
@@ -526,6 +529,8 @@ pub struct TurnExtras {
     /// When true, use `mcp` as-is (even `None`) instead of connecting now.
     pub preconnected_mcp: bool,
     pub channel: String,
+    /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
+    pub refresh: Option<Arc<SemanticRefresher>>,
 }
 
 impl TurnExtras {
@@ -535,6 +540,7 @@ impl TurnExtras {
             mcp: None,
             preconnected_mcp: false,
             channel: channel.to_string(),
+            refresh: None,
         }
     }
 }
@@ -715,6 +721,16 @@ async fn execute_turn_core(
     };
 
     if outcome.terminal == pico_agent::terminal::COMPLETED {
+        // Schedule a debounced background semantic re-index; never block the
+        // reply path on embeddings or disk I/O.
+        match &extras.refresh {
+            Some(refresher) => refresher.schedule(),
+            None => {
+                if let Some(refresher) = SemanticRefresher::from_config(config, paths) {
+                    refresher.schedule();
+                }
+            }
+        }
         return Ok(report);
     }
 

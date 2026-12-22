@@ -47,6 +47,362 @@ pub fn http_client_with_ca(ca_file: Option<&Path>) -> Result<HttpClient, String>
     HttpClient::new(HttpLimits::default(), extra).map_err(|e| e.to_string())
 }
 
+/// `pico-agent` model client for the OpenAI Codex (ChatGPT OAuth) Responses
+/// protocol. Requests `{base_url}/responses` with a bearer token resolved from
+/// the OAuth token store (refreshed on expiry by the caller).
+pub struct CodexModelClient {
+    http: HttpClient,
+    base_url: String,
+    api_key: String,
+    model: String,
+    max_tokens: Option<u32>,
+    max_text_bytes: usize,
+}
+
+impl CodexModelClient {
+    pub fn new(
+        http: HttpClient,
+        base_url: String,
+        api_key: String,
+        model: String,
+        max_tokens: Option<u32>,
+    ) -> Self {
+        let max_text_bytes = http.limits().event_max;
+        Self {
+            http,
+            base_url,
+            api_key,
+            model,
+            max_tokens,
+            max_text_bytes,
+        }
+    }
+}
+
+fn codex_content_text(content: &serde_json::Value) -> String {
+    match content {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn codex_request_body(
+    model: &str,
+    messages: &[serde_json::Value],
+    tools: &[serde_json::Value],
+    max_tokens: Option<u32>,
+) -> serde_json::Value {
+    let mut instructions = Vec::new();
+    let mut input = Vec::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let content = message
+            .get("content")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        match role {
+            "system" | "developer" => {
+                let text = codex_content_text(&content);
+                if !text.trim().is_empty() {
+                    instructions.push(text);
+                }
+            }
+            "assistant" => {
+                let text = codex_content_text(&content);
+                if !text.is_empty() {
+                    input.push(serde_json::json!({"role": "assistant", "content": text}));
+                }
+                if let Some(calls) = message
+                    .get("tool_calls")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for call in calls {
+                        let call_id = call
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let function = call.get("function");
+                        let name = function
+                            .and_then(|f| f.get("name"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let arguments = function
+                            .and_then(|f| f.get("arguments"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        input.push(serde_json::json!({
+                            "type": "function_call",
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments": arguments,
+                        }));
+                    }
+                }
+            }
+            "tool" => {
+                let call_id = message
+                    .get("tool_call_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                input.push(serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": codex_content_text(&content),
+                }));
+            }
+            _ => {
+                input.push(serde_json::json!({"role": "user", "content": content}));
+            }
+        }
+    }
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "model".to_string(),
+        serde_json::Value::String(model.to_string()),
+    );
+    if !instructions.is_empty() {
+        body.insert(
+            "instructions".to_string(),
+            serde_json::Value::String(instructions.join("\n\n")),
+        );
+    }
+    body.insert("input".to_string(), serde_json::Value::Array(input));
+    body.insert("stream".to_string(), serde_json::Value::Bool(true));
+    body.insert("store".to_string(), serde_json::Value::Bool(false));
+    if let Some(max_tokens) = max_tokens {
+        body.insert(
+            "max_output_tokens".to_string(),
+            serde_json::Value::from(max_tokens),
+        );
+    }
+    let translated_tools: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|tool| {
+            if let Some(function) = tool.get("function") {
+                let mut out = serde_json::Map::new();
+                out.insert(
+                    "type".to_string(),
+                    serde_json::Value::String("function".to_string()),
+                );
+                for key in ["name", "description", "parameters"] {
+                    if let Some(value) = function.get(key) {
+                        out.insert(key.to_string(), value.clone());
+                    }
+                }
+                serde_json::Value::Object(out)
+            } else {
+                tool.clone()
+            }
+        })
+        .collect();
+    if !translated_tools.is_empty() {
+        body.insert(
+            "tools".to_string(),
+            serde_json::Value::Array(translated_tools),
+        );
+    }
+    serde_json::Value::Object(body)
+}
+
+fn status_error(status: u16, headers: &[(String, String)], body: &str) -> HttpError {
+    let retry = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .map(|(_, value)| format!(" (retry-after: {value})"))
+        .unwrap_or_default();
+    match status {
+        401 | 403 => HttpError::Auth(format!("HTTP {status}: {body}")),
+        429 | 500..=599 => HttpError::Transient(format!("HTTP {status}: {body}{retry}")),
+        413 => HttpError::TooLarge(format!("HTTP {status}: {body}")),
+        _ => HttpError::Protocol(format!("HTTP {status}: {body}")),
+    }
+}
+
+impl ModelClient for CodexModelClient {
+    fn stream_chat<'a>(
+        &'a self,
+        messages: &'a [serde_json::Value],
+        tools: &'a [serde_json::Value],
+        on_event: &'a mut dyn FnMut(StreamEvent),
+    ) -> ModelFuture<'a> {
+        Box::pin(async move {
+            let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
+            let body = codex_request_body(&self.model, messages, tools, self.max_tokens);
+            let encoded = serde_json::to_vec(&body).map_err(|e| {
+                map_http_error(HttpError::Protocol(format!("encode codex request: {e}")))
+            })?;
+            let headers = vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), "text/event-stream".to_string()),
+                (
+                    "Authorization".to_string(),
+                    format!("Bearer {}", self.api_key),
+                ),
+            ];
+            let mut stream = self
+                .http
+                .send_stream("POST", &url, &headers, Some(encoded))
+                .await
+                .map_err(map_http_error)?;
+            let status = stream.status();
+            if !(200..300).contains(&status) {
+                let mut snippet = Vec::new();
+                while snippet.len() < 512 {
+                    match stream.next_chunk().await {
+                        Ok(Some(chunk)) => {
+                            let take = (512 - snippet.len()).min(chunk.len());
+                            snippet.extend_from_slice(&chunk[..take]);
+                            if take < chunk.len() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&snippet).to_string();
+                return Err(map_http_error(status_error(
+                    status,
+                    stream.headers(),
+                    &text,
+                )));
+            }
+            let mut decoder = pico_wire::sse::SseDecoder::new();
+            let mut events = Vec::new();
+            let mut text_bytes = 0usize;
+            let mut tool_items: std::collections::HashMap<String, (usize, Option<String>)> =
+                std::collections::HashMap::new();
+            let mut next_tool_index = 0usize;
+            while let Some(chunk) = stream.next_chunk().await.map_err(map_http_error)? {
+                events.clear();
+                decoder.feed_into(&chunk, &mut events).map_err(|e| {
+                    map_http_error(HttpError::Protocol(format!("SSE decode failed: {e}")))
+                })?;
+                for event in events.drain(..) {
+                    let data = event.data.trim();
+                    if data.is_empty() || data == "[DONE]" {
+                        continue;
+                    }
+                    let value: serde_json::Value = serde_json::from_str(data).map_err(|e| {
+                        map_http_error(HttpError::Protocol(format!("malformed codex JSON: {e}")))
+                    })?;
+                    if let Some(error) = value.get("error") {
+                        if !error.is_null() {
+                            let message = error
+                                .get("message")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("codex error");
+                            return Err(map_http_error(HttpError::Protocol(format!(
+                                "provider error: {message}"
+                            ))));
+                        }
+                    }
+                    let kind = value
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .or(event.event.as_deref())
+                        .unwrap_or("");
+                    match kind {
+                        "response.output_text.delta" | "response.refusal.delta" => {
+                            if let Some(delta) =
+                                value.get("delta").and_then(serde_json::Value::as_str)
+                            {
+                                if !delta.is_empty() && text_bytes < self.max_text_bytes {
+                                    let remaining = self.max_text_bytes - text_bytes;
+                                    let clipped: String = delta.chars().take(remaining).collect();
+                                    text_bytes += clipped.len();
+                                    on_event(StreamEvent::TextDelta(clipped));
+                                }
+                            }
+                        }
+                        "response.output_item.added" => {
+                            if let Some(item) = value.get("item") {
+                                if item.get("type").and_then(serde_json::Value::as_str)
+                                    == Some("function_call")
+                                {
+                                    let item_id = item
+                                        .get("id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let name = item
+                                        .get("name")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(ToOwned::to_owned);
+                                    let call_id = item
+                                        .get("call_id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(ToOwned::to_owned);
+                                    let index = next_tool_index;
+                                    next_tool_index += 1;
+                                    tool_items.insert(item_id, (index, name.clone()));
+                                    on_event(StreamEvent::ToolCallDelta {
+                                        index,
+                                        id: call_id,
+                                        name,
+                                        arguments_fragment: String::new(),
+                                    });
+                                }
+                            }
+                        }
+                        "response.function_call_arguments.delta" => {
+                            let item_id = value
+                                .get("item_id")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let index = tool_items.get(item_id).map(|(i, _)| *i).unwrap_or(0);
+                            let delta = value
+                                .get("delta")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            if !delta.is_empty() {
+                                on_event(StreamEvent::ToolCallDelta {
+                                    index,
+                                    id: None,
+                                    name: None,
+                                    arguments_fragment: delta.to_string(),
+                                });
+                            }
+                        }
+                        "response.completed" | "response.done" => {
+                            if let Some(usage) = value
+                                .get("response")
+                                .and_then(|r| r.get("usage"))
+                                .or_else(|| value.get("usage"))
+                            {
+                                let input = usage
+                                    .get("input_tokens")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0);
+                                let output = usage
+                                    .get("output_tokens")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0);
+                                on_event(StreamEvent::Usage(Usage {
+                                    input_tokens: input,
+                                    output_tokens: output,
+                                }));
+                            }
+                            on_event(StreamEvent::Completion(Completion {
+                                finish_reason: Some("stop".to_string()),
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// `pico-agent` model client backed by the streaming OpenAI-compatible wire
 /// adapter. Only the transport mapping lives here; retries and budgets stay in
 /// `pico_agent::run_turn`.
@@ -325,6 +681,15 @@ fn build_model_client_single(
     let base_url = provider.effective_base_url().map_err(|e| e.to_string())?;
     let max_tokens = u32::try_from(provider.reserve_output_tokens).ok();
     let model = provider.model.clone();
+    if crate::config::is_codex_provider(provider) {
+        return Ok(Box::new(CodexModelClient::new(
+            http.clone(),
+            base_url,
+            key,
+            model,
+            max_tokens,
+        )));
+    }
     match normalize_provider_kind(&provider.kind).as_str() {
         "openai-compatible" | "xai-oauth" => Ok(Box::new(
             OpenAiModelClient::new(
@@ -1186,6 +1551,7 @@ mod tests {
             context_tokens: 8192,
             reserve_output_tokens: 1024,
             preset: Some("deepseek".to_string()),
+            key_env: None,
             ca_file: None,
             fallbacks: Vec::new(),
         };

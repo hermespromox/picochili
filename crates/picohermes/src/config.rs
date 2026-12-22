@@ -88,6 +88,10 @@ pub struct SemanticConfig {
     pub ca_file: Option<PathBuf>,
     #[serde(default = "default_semantic_top_k")]
     pub top_k: usize,
+    /// Debounced background re-index after a completed turn (only active when
+    /// `enabled = true`).
+    #[serde(default = "default_true")]
+    pub auto_refresh: bool,
 }
 
 impl Default for SemanticConfig {
@@ -99,6 +103,7 @@ impl Default for SemanticConfig {
             key_file: None,
             ca_file: None,
             top_k: default_semantic_top_k(),
+            auto_refresh: true,
         }
     }
 }
@@ -580,6 +585,10 @@ pub struct ProviderConfig {
     /// `openrouter`, ...). Fills `base_url` when it is empty or `"preset"`.
     #[serde(default)]
     pub preset: Option<String>,
+    /// Optional environment variable holding the provider API key (alternative
+    /// to reading `key_file`).
+    #[serde(default)]
+    pub key_env: Option<String>,
     /// Optional extra PEM trust root for a private provider endpoint.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
@@ -1324,6 +1333,27 @@ pub fn normalize_provider_kind(kind: &str) -> String {
     kind.trim().to_ascii_lowercase()
 }
 
+/// Default base URL for the OpenAI Codex (ChatGPT OAuth) responses endpoint.
+pub const DEFAULT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+/// Default model for the OpenAI Codex provider.
+pub const DEFAULT_CODEX_MODEL: &str = "gpt-5.1-codex";
+/// Token store key / OAuth provider name for OpenAI Codex.
+pub const CODEX_TOKEN_KEY: &str = "openai-codex";
+
+/// Whether this provider uses the stored OpenAI Codex OAuth token, either with
+/// `kind = "openai-codex"` or `preset = "openai-codex"`.
+pub fn is_codex_provider(provider: &ProviderConfig) -> bool {
+    if normalize_provider_kind(&provider.kind) == "openai-codex" {
+        return true;
+    }
+    normalize_provider_kind(&provider.kind) == "openai-compatible"
+        && provider
+            .preset
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|name| name.eq_ignore_ascii_case("openai-codex"))
+}
+
 /// Validate an HTTP(S) URL, allowing plain HTTP only for loopback endpoints
 /// (local model servers such as Ollama/LM Studio).
 fn validate_provider_url(url: &str, context: &str) -> Result<(), ConfigError> {
@@ -1382,12 +1412,19 @@ impl ProviderConfig {
         let kind = normalize_provider_kind(&self.kind);
         if !matches!(
             kind.as_str(),
-            "openai-compatible" | "anthropic" | "gemini" | "xai-oauth"
+            "openai-compatible" | "anthropic" | "gemini" | "xai-oauth" | "openai-codex"
         ) {
             return Err(validation(format!(
-                "provider.kind must be `openai-compatible`, `anthropic`, `gemini` or `xai-oauth`, got `{}`",
+                "provider.kind must be `openai-compatible`, `anthropic`, `gemini`, `xai-oauth` or `openai-codex`, got `{}`",
                 self.kind
             )));
+        }
+        if kind == "openai-codex" {
+            let base = self.base_url.trim();
+            if base.is_empty() || base.eq_ignore_ascii_case("preset") {
+                return Ok(DEFAULT_CODEX_BASE_URL.to_string());
+            }
+            return Ok(self.base_url.clone());
         }
         if kind == "xai-oauth" {
             let base = self.base_url.trim();
@@ -1412,6 +1449,15 @@ impl ProviderConfig {
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
+        if kind == "openai-compatible"
+            && preset.is_some_and(|name| name.eq_ignore_ascii_case("openai-codex"))
+        {
+            let base = self.base_url.trim();
+            if base.is_empty() || base.eq_ignore_ascii_case("preset") {
+                return Ok(DEFAULT_CODEX_BASE_URL.to_string());
+            }
+            return Ok(self.base_url.clone());
+        }
         if preset.is_some() && kind != "openai-compatible" {
             return Err(validation(
                 "provider.preset is only valid for provider.kind `openai-compatible`",
@@ -1967,6 +2013,11 @@ impl Config {
         if self.provider.key_file.as_os_str().is_empty() {
             return Err(validation("provider.key_file must not be empty"));
         }
+        if let Some(key_env) = &self.provider.key_env {
+            if key_env.trim().is_empty() {
+                return Err(validation("provider.key_env must not be empty"));
+            }
+        }
         self.channels.validate()?;
         self.tools.validate()?;
         self.mcp.validate()?;
@@ -2097,6 +2148,25 @@ impl Config {
             } else {
                 ModelTurnsStatus::DisabledMissingKeyFile
             };
+        }
+        if is_codex_provider(&self.provider) {
+            let store = pico_wire::oauth::TokenStore::new(self.oauth_token_store_path());
+            let present = matches!(store.load(CODEX_TOKEN_KEY), Ok(Some(_)));
+            return if present {
+                ModelTurnsStatus::Enabled
+            } else {
+                ModelTurnsStatus::DisabledMissingKeyFile
+            };
+        }
+        if let Some(key_env) = &self.provider.key_env {
+            let key_env = key_env.trim();
+            if !key_env.is_empty()
+                && std::env::var(key_env)
+                    .map(|value| !value.trim().is_empty())
+                    .unwrap_or(false)
+            {
+                return ModelTurnsStatus::Enabled;
+            }
         }
         let metadata = std::fs::metadata(&self.provider.key_file);
         let usable = metadata.map(|m| m.is_file()).unwrap_or(false)
@@ -2955,6 +3025,7 @@ reserve_output_tokens = 1024\n"
         assert_eq!(config.memory.semantic.model, "text-embedding-3-small");
         assert_eq!(config.memory.semantic.top_k, 5);
         assert_eq!(config.memory.semantic.base_url, "https://api.openai.com/v1");
+        assert!(config.memory.semantic.auto_refresh);
         assert!(!config.voice.configured());
         assert_eq!(config.voice.stt_model, "whisper-1");
         assert_eq!(config.voice.tts_model, "tts-1");

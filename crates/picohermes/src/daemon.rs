@@ -51,7 +51,7 @@ use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_streaming, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
-use crate::webui_web::build_webui;
+use crate::webui_web::build_webui_with_broker;
 
 #[derive(Debug)]
 pub struct DaemonError {
@@ -1060,6 +1060,7 @@ async fn run_turn_worker(
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
     mcp: Option<McpRuntime>,
+    refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1075,6 +1076,7 @@ async fn run_turn_worker(
             mcp: mcp.clone(),
             preconnected_mcp: true,
             channel: "daemon".to_string(),
+            refresh: refresh.clone(),
         };
         let result = execute_turn_streaming(
             &config,
@@ -1327,6 +1329,8 @@ fn start_a2a_and_webui(
     paths: &RuntimePaths,
     status: &Arc<Mutex<StatusSnapshot>>,
     webhook_stop: &Arc<AtomicBool>,
+    broker: &Arc<ApprovalBroker>,
+    refresh: Option<&Arc<crate::semantic_refresh::SemanticRefresher>>,
     handles: &mut Vec<tokio::task::JoinHandle<()>>,
 ) {
     if config.a2a.enabled {
@@ -1338,12 +1342,15 @@ fn start_a2a_and_webui(
         match secret {
             Ok(secret) => {
                 let runner: Option<Arc<dyn ReadOnlyTurnRunner>> = if config.a2a.run_turn {
-                    Some(Arc::new(DaemonTurnRunner::new(
-                        config,
-                        paths,
-                        "a2a",
-                        config.limits.turn_timeout_secs,
-                    )))
+                    Some(Arc::new(
+                        DaemonTurnRunner::new(
+                            config,
+                            paths,
+                            "a2a",
+                            config.limits.turn_timeout_secs,
+                        )
+                        .with_refresh(refresh.cloned()),
+                    ))
                 } else {
                     None
                 };
@@ -1375,14 +1382,12 @@ fn start_a2a_and_webui(
         };
         match secret {
             Ok(secret) => {
-                let runner: Arc<dyn ReadOnlyTurnRunner> = Arc::new(DaemonTurnRunner::new(
-                    config,
-                    paths,
-                    "webui",
-                    config.limits.turn_timeout_secs,
-                ));
+                let runner: Arc<dyn ReadOnlyTurnRunner> = Arc::new(
+                    DaemonTurnRunner::new(config, paths, "webui", config.limits.turn_timeout_secs)
+                        .with_refresh(refresh.cloned()),
+                );
                 let server_secret = secret.clone();
-                let ui = build_webui(config, secret, runner);
+                let ui = build_webui_with_broker(config, secret, runner, Some(broker.clone()));
                 let handler: Arc<dyn WebhookHandler + Send + Sync> = Arc::new(ui);
                 start_external_webhook(
                     "webui",
@@ -1853,6 +1858,8 @@ async fn run_daemon_async(
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+    let refresher =
+        crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
 
     let mut handles = Vec::new();
 
@@ -1890,6 +1897,7 @@ async fn run_daemon_async(
             status,
             worker_broker,
             mcp,
+            refresher.clone(),
         )));
     }
     {
@@ -2073,7 +2081,15 @@ async fn run_daemon_async(
             }
         }
     }
-    start_a2a_and_webui(&config, &paths, &status, &webhook_stop, &mut handles);
+    start_a2a_and_webui(
+        &config,
+        &paths,
+        &status,
+        &webhook_stop,
+        &broker,
+        refresher.as_ref(),
+        &mut handles,
+    );
     status_update(&status, |s| {
         s.channels = active_channel_names.clone();
     });
