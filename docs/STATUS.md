@@ -134,3 +134,29 @@ peak 3.71 MiB, 19/20 scenario checks (harness-only SIGTERM failure, verified
 clean when signalling the daemon pid directly). Notes: after a guest kernel panic
 (caused by earlier `sshd` OOM kills when staging binaries in `/tmp` tmpfs), durable
 state survived and `telegram-state.json` dedupe correctly ignored replayed updates.
+## Wave v12–v13 (2026-12-22) — P2 integration, native SSH, dependency policy
+
+- **Dependency policy (v13)**: PicoHermes code remains 100% Rust, standalone binary;
+  C/assembly is allowed for well-maintained security-critical dependencies:
+  TLS default is `rustls` + `ring`, SSH uses `russh` + `ring`. The pure-Rust
+  `rustcrypto` TLS provider is opt-in experimental.
+- **Native SSH** (`pico-tools`, feature `ssh`, on by default): real `russh` client
+  with strict `known_hosts` verification (unknown/mismatch/`@revoked` refused
+  pre-connect), 0600 key file, single exec channel, bounded stdout/stderr, exit code,
+  15 s timeout, dedicated worker thread. Binary delta +122 KB on that branch.
+- **Semantic memory** (`[memory.semantic]`): embeddings client + cosine index,
+  `memory index` / `memory search`, optional `memory_search` tool.
+- **Voice** (`[voice]`): `voice transcribe FILE` / `voice speak TEXT --out FILE`.
+- **A2A** (`[a2a]`): agent card + task endpoints served by the daemon; optional
+  `run_turn` completes tasks via a bounded read-only turn.
+- **Browser tool** (`[tools.browser]`): `browser_navigate` / `browser_eval` through a
+  loopback-only CDP client (HTTP discovery + WebSocket).
+- **Web UI** (`[webui]`): single-page inline chat UI + `api/chat`, served behind the
+  webhook server secret; backed by a bounded read-only one-shot turn.
+- **Hardware guide**: `docs/HARDWARE.md` (cheap 64 MB boards, measured budget,
+  cross-compile and minimal-rootfs recipes).
+- Gates: fmt/clippy clean, workspace **820 passed / 0 failed / 1 ignored**, release
+  binary **4,214,592 bytes** host / 4,212,680 bytes Docker build; live reference VM
+  e2e **20/20** (`docs/reports/low-memory-vm-e2e.md`).
+- Known gaps: `voice.ca_file` parsed but not applied (no custom CA in voice client);
+  A2A/webui run-turn is read-only by design; hardware board validation pending.

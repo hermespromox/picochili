@@ -44,3 +44,15 @@ Test-harness fix: the cgroup wait loop used `test -s cgroup.procs`, which is alw
 false for that virtual file (size 0), so the stop script checked leftovers
 immediately. It now waits for `cgroup.procs` content to become empty; the daemon
 itself shuts down cleanly in ~5-7 s.
+
+## Re-run on the v12/v13 binary (2026-12-22)
+
+Binary: 4,212,680 bytes, built through the project `Dockerfile` (max GLIBC 2.34);
+release build with `ring` TLS default and `russh` SSH compiled in.
+
+Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 2,953,216 bytes, 0 OOM
+- idle daemon: RSS max 2,472 KiB, cgroup peak 4,943,872 bytes
+- MemAvailable min during run: 12,464 kB
+- clean SIGTERM: cgroup peak 5,312,512 bytes, 0 OOM, leftover none
