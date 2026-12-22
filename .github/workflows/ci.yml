@@ -1,11 +1,13 @@
 name: ci
+
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
 
 jobs:
-  q01:
+  check:
+    name: fmt + clippy + test (x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,9 +16,56 @@ jobs:
           toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked --bin picohermes
-      - name: Inventory (linked objects)
-        run: cargo run --locked --release -p xtask -- inventory || true
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: tests
+        run: cargo test --workspace --locked
+
+  release-x86_64:
+    name: release build (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: build
+        run: cargo build --release --locked --bin picohermes
+      - name: upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: picohermes-x86_64-unknown-linux-gnu
+          path: target/release/picohermes
+          if-no-files-found: error
+
+  cross-smoke:
+    # Cross-compile smoke only: these targets are compiled via `cross`, not
+    # executed and not tested. The pure-Rust fmt/clippy/test checks run on
+    # x86_64 in the `check` job above.
+    name: cross-compile smoke (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-unknown-linux-gnu
+          - armv7-unknown-linux-gnueabihf
+          - riscv64gc-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: install cross
+        run: cargo install cross --locked
+      - name: build (smoke)
+        run: cross build --release --locked --target ${{ matrix.target }} --bin picohermes
+      - name: upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: picohermes-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/picohermes
+          if-no-files-found: error
