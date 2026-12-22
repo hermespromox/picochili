@@ -23,3 +23,24 @@ MemAvailable: 16748 kB
 - **PASS** — recovery -> RESOLVED alert, monitor Healthy — - 1797860010: PICOHERMES RESOLVED incident=inc:test:api:1797859950 host=test alias=lab check=api severity=warning | opened_at=1797859950 detected_at=1797859950 
 - **FAIL** — daemon SIGTERM clean, cgroup peak <= 32MiB, 0 OOM, no leftover procs — peak=4153344
 - **PASS** — durable session/monitor/status/workspace artifacts present — memories monitor-lab.json outbox.jsonl scheduler-state.json sessions status.json telegram-state.json approved e2e content
+## Re-run on the v11 binary (2026-12-22)
+
+Binary: 3,955,328 bytes, built through the project `Dockerfile` (Rust 1.100.1
+toolchain on a Debian bookworm base, max GLIBC symbol 2.34) so the artifact runs on
+older distros; the host-native build required GLIBC 2.39 and was not deployable on
+the Debian 12 test VM.
+
+Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 4,468,736 bytes, 0 OOM
+- idle daemon: RSS max 2,308 KiB, cgroup peak 4,792,320 bytes
+- MemAvailable min during run: 13,872 kB
+- clean SIGTERM: leftover none, cgroup peak 5,320,704 bytes, 0 OOM
+- approval `/approve` + `/deny`, `/status` `/help` `/new`, provider 500 bounded
+  retries (3 attempts), incident OPENED/RESOLVED with 0 model calls, durable state
+  and workspace files all PASS
+
+Test-harness fix: the cgroup wait loop used `test -s cgroup.procs`, which is always
+false for that virtual file (size 0), so the stop script checked leftovers
+immediately. It now waits for `cgroup.procs` content to become empty; the daemon
+itself shuts down cleanly in ~5-7 s.
