@@ -56,3 +56,16 @@ Suite: **20 passed, 0 failed**.
 - idle daemon: RSS max 2,472 KiB, cgroup peak 4,943,872 bytes
 - MemAvailable min during run: 12,464 kB
 - clean SIGTERM: cgroup peak 5,312,512 bytes, 0 OOM, leftover none
+
+## Re-run on the v14 binary (2026-12-22)
+
+Binary: 5,442,008 bytes, built through the project `Dockerfile` (max GLIBC 2.34);
+ring TLS + native `russh` SSH linked in (`[tools.ssh]` available behind owner
+approval).
+
+Suite: **20 passed, 0 failed**.
+
+- one-shot cgroup peak: 4,153,344 bytes, 0 OOM
+- idle daemon: RSS max 2,240 KiB, cgroup peak 5,496,832 bytes
+- MemAvailable min during run: 12,348 kB
+- clean SIGTERM: cgroup peak 5,971,968 bytes, 0 OOM, leftover none

@@ -160,3 +160,21 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   e2e **20/20** (`docs/reports/low-memory-vm-e2e.md`).
 - Known gaps: `voice.ca_file` parsed but not applied (no custom CA in voice client);
   A2A/webui run-turn is read-only by design; hardware board validation pending.
+
+## Wave v14 (2026-12-22) — closing logged gaps
+
+- **`[tools.ssh]` in the binary**: `enabled=false`, `known_hosts_file`, `key_file`,
+  `max_output_bytes=16384`, `timeout_secs=15`; `ssh_exec` {host, command} is exposed
+  only when enabled and goes through the same owner approval broker as `terminal`
+  (canonical arg digest, full host+command notice, `/deny` refuses before any
+  connection). Doctor line `tools.ssh: enabled hosts=<known_hosts path>|disabled`
+  (no secrets). Host-key refusal now surfaces as `Denied`.
+- **Voice custom CA**: `VoiceConfig.ca_file` applied to STT + TTS, missing/empty/
+  oversized file rejected before network I/O; loopback self-signed HTTPS test.
+- **Loopback SSH server tests**: in-process `russh` server — exec success
+  (exit code/stdout/stderr), host-key mismatch denied, unknown host refused,
+  timeout `timed_out`, truncation `truncated`; no aws-lc-rs in the tree.
+- Gates: fmt/clippy clean, workspace **833 passed / 0 failed / 1 ignored**, release
+  binary **5,439,824 bytes** host / 5,442,008 bytes Docker build (SSH linked in:
+  +1.23 MB vs v12, RAM unchanged); live reference VM e2e **20/20**
+  (`docs/reports/low-memory-vm-e2e.md`).

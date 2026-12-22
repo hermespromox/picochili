@@ -38,16 +38,18 @@ From the v11 end-to-end run on the reference test VM
 
 | Measurement | Value | Approx. |
 |---|---|---|
-| Release binary (`picohermes`, v12) | 4,212,680 bytes | ~4.02 MiB |
-| One-shot run, cgroup peak | 2,953,216 bytes | ~2.82 MiB |
-| Idle daemon, RSS max | 2,472 KiB | ~2.41 MiB |
-| Idle daemon, cgroup peak | 4,943,872 bytes | ~4.71 MiB |
-| Clean SIGTERM shutdown, cgroup peak | 5,312,512 bytes | ~5.07 MiB |
-| MemAvailable min during run (95 MiB reference VM) | 12,464 kB | ~12.17 MiB |
+| Release binary (`picohermes`, v14) | 5,442,008 bytes | ~5.19 MiB |
+| One-shot run, cgroup peak | 4,153,344 bytes | ~3.96 MiB |
+| Idle daemon, RSS max | 2,240 KiB | ~2.19 MiB |
+| Idle daemon, cgroup peak | 5,496,832 bytes | ~5.24 MiB |
+| Clean SIGTERM shutdown, cgroup peak | 5,971,968 bytes | ~5.70 MiB |
+| MemAvailable min during run (95 MiB reference VM) | 12,348 kB | ~12.06 MiB |
 
-Measured on the v12/v13 binary (ring TLS + native SSH compiled in), Docker-built
-artifact; earlier v11 numbers were slightly lower (binary 3,955,328 B, idle cgroup
-peak 4,792,320 B).
+Measured on the v14 binary (ring TLS + native SSH reachable from the binary),
+Docker-built artifact. The binary grew from 4,212,680 B (v12) because `ssh_exec`
+is now referenced by the binary so the linker keeps `russh`; RAM is essentially
+unchanged (idle cgroup peak 4.94 MB at v12). Earlier v11 numbers: binary
+3,955,328 B, idle cgroup peak 4,792,320 B.
 
 **What these numbers exclude:** OS and kernel memory, filesystem/page cache
 outside the measured cgroup, init and other userspace processes, and the remote
