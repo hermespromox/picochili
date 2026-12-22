@@ -29,8 +29,9 @@ Options:
 Environment:
   PICOCHILI_TEST_ARCH   Override architecture detection (test hook)
 
-Install root: ${BASE_URL%/}/download/${VERSION}/<asset>
-Checksums:    ${BASE_URL%/}/download/${VERSION}/SHA256SUMS
+Install root: ${BASE_URL%/}/latest/download/<asset>          (default: latest)
+              ${BASE_URL%/}/download/<tag>/<asset>            (with --version TAG)
+Checksums:    <same base>/SHA256SUMS
 EOF
 }
 
@@ -154,8 +155,13 @@ case "$ARCH" in
 esac
 
 BASE_URL="${BASE_URL%/}"
-ASSET_URL="${BASE_URL}/download/${VERSION}/${ASSET}"
-SUMS_URL="${BASE_URL}/download/${VERSION}/SHA256SUMS"
+if [ "$VERSION" = "latest" ]; then
+  RELEASE_URL="${BASE_URL}/latest/download"
+else
+  RELEASE_URL="${BASE_URL}/download/${VERSION}"
+fi
+ASSET_URL="${RELEASE_URL}/${ASSET}"
+SUMS_URL="${RELEASE_URL}/SHA256SUMS"
 TARGET="${INSTALL_DIR%/}/${BIN_NAME}"
 
 if [ "$DRY_RUN" -eq 1 ]; then

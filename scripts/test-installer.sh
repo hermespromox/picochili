@@ -49,16 +49,16 @@ chmod 755 "$SRC"
 ASSETS="picochili-x86_64-unknown-linux-musl picochili-aarch64-unknown-linux-musl picochili-armv7-unknown-linux-musleabihf picochili-riscv64gc-unknown-linux-gnu"
 
 FIX="$WORK/www"
-mkdir -p "$FIX/download/latest" "$FIX/download/bad"
+mkdir -p "$FIX/latest/download" "$FIX/download/bad"
 
 for name in $ASSETS; do
-    cp "$SRC" "$FIX/download/latest/$name"
+    cp "$SRC" "$FIX/latest/download/$name"
     cp "$SRC" "$FIX/download/bad/$name"
 done
 
 # Good checksums (sha256sum format).
 (
-    cd "$FIX/download/latest"
+    cd "$FIX/latest/download"
     # shellcheck disable=SC2086
     sha256sum $ASSETS > SHA256SUMS
 )
@@ -214,6 +214,18 @@ elif ! printf '%s' "$OUT" | grep -q 'download/v9.9.9/picochili-riscv64gc-unknown
     fail "dry-run did not print expected asset URL: $OUT"
 elif ! printf '%s' "$OUT" | grep -qi 'dry-run'; then
     fail "dry-run output missing dry-run marker: $OUT"
+else
+    ok
+fi
+
+# 4b. Default (latest) dry-run points at /releases/latest/download.
+CASE="dry-run-latest"
+run_installer env PICOCHILI_TEST_ARCH=x86_64 \
+    "$INSTALLER" --dry-run --base-url "http://127.0.0.1:1" --dir "$WORK/install-dry-latest"
+if [ "$RC" -ne 0 ]; then
+    fail "dry-run (latest) exited $RC: $OUT"
+elif ! printf '%s' "$OUT" | grep -q 'http://127.0.0.1:1/latest/download/picochili-x86_64-unknown-linux-musl'; then
+    fail "dry-run (latest) did not print latest/download URL: $OUT"
 else
     ok
 fi
