@@ -3,13 +3,19 @@
 //! Serving plain HTTP is intentional: deploy behind a TLS-terminating reverse
 //! proxy. The server is deliberately minimal and bounded:
 //!
-//! * one configured path (exact match), `GET` and `POST` only;
+//! * one configured path prefix: `{path}` and any path starting with it (e.g.
+//!   `{path}api/chat`) reach the handler, which decides what to do; other
+//!   paths get 404; `GET` and `POST` only;
 //! * authentication via `x-pico-secret` header or `?secret=` query parameter,
 //!   compared in constant time (secrets are never logged);
 //! * request head <= 8 KiB, body <= `max_body` (413 before buffering);
+//! * response body <= 1 MiB (replaced by a JSON 500 when exceeded);
 //! * per-connection read timeout (408 on expiry);
 //! * at most `max_connections` concurrent requests (extra connections get 503);
 //! * every response carries `Connection: close`.
+//!
+//! Plain HTTP is intentional: this server is for loopback/local use or must sit
+//! behind a TLS-terminating reverse proxy.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +28,8 @@ use tokio::sync::Semaphore;
 
 /// Maximum request line plus header bytes accepted (8 KiB).
 pub const MAX_HEAD_BYTES: usize = 8 * 1024;
+/// Maximum response body bytes written by [`serve`] (1 MiB).
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Maximum number of request headers accepted.
 pub const MAX_HEADERS: usize = 64;
 
@@ -84,11 +92,98 @@ pub struct WebhookRequest {
     pub body: Vec<u8>,
 }
 
+/// Full HTTP response returned by [`WebhookHandler::respond`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookResponse {
+    /// HTTP status code (`100..=599`; invalid values become a JSON 500).
+    pub status: u16,
+    /// Value of the `Content-Type` response header.
+    pub content_type: String,
+    /// Response body (capped at [`MAX_RESPONSE_BYTES`] by [`serve`]).
+    pub body: Vec<u8>,
+}
+
+impl WebhookResponse {
+    /// JSON response with the default body: `{"ok":true}` for 2xx, empty for
+    /// 204, and `{"ok":false,"error":"<reason>"}` otherwise.
+    pub fn json(status: u16) -> Self {
+        let body = if status == 204 {
+            Vec::new()
+        } else if (200..300).contains(&status) {
+            b"{\"ok\":true}".to_vec()
+        } else {
+            let phrase = reason_phrase(status);
+            let reason = if (400..600).contains(&status) {
+                phrase.to_ascii_lowercase()
+            } else {
+                "error".to_owned()
+            };
+            error_json(&reason)
+        };
+        Self {
+            status,
+            content_type: "application/json".to_owned(),
+            body,
+        }
+    }
+
+    /// HTML response with the given body.
+    pub fn html(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type: "text/html; charset=utf-8".to_owned(),
+            body: body.into(),
+        }
+    }
+
+    /// JSON response serializing the given value as the body.
+    pub fn json_body(status: u16, value: &serde_json::Value) -> Self {
+        let body = serde_json::to_vec(value)
+            .unwrap_or_else(|_| b"{\"ok\":false,\"error\":\"internal error\"}".to_vec());
+        Self {
+            status,
+            content_type: "application/json".to_owned(),
+            body,
+        }
+    }
+
+    /// Plain-text response with the given body.
+    pub fn text(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: body.into(),
+        }
+    }
+}
+
 /// Callback invoked for each authenticated request.
 pub trait WebhookHandler {
     /// Return the HTTP status to send (`Ok(status)`) or an error message that
     /// is reported as a JSON 500 response.
     fn handle(&self, req: &WebhookRequest) -> Result<u16, String>;
+
+    /// Return the full response for a request.
+    ///
+    /// The default implementation delegates to [`WebhookHandler::handle`]:
+    /// 2xx becomes `{"ok":true}` (204 is empty), any other status becomes a
+    /// JSON error, and `Err(message)` becomes a JSON 500.
+    fn respond(&self, req: &WebhookRequest) -> WebhookResponse {
+        match self.handle(req) {
+            Ok(status) if (100..=599).contains(&status) => WebhookResponse::json(status),
+            Ok(_) => WebhookResponse::json_body(
+                500,
+                &serde_json::json!({
+                    "ok": false,
+                    "error": "handler returned an invalid status code"
+                }),
+            ),
+            Err(message) => WebhookResponse::json_body(
+                500,
+                &serde_json::json!({ "ok": false, "error": message }),
+            ),
+        }
+    }
 }
 
 /// Run the webhook server until `stop` is set.
@@ -138,6 +233,7 @@ pub async fn serve(
                     write_response(
                         &mut stream,
                         503,
+                        "application/json",
                         b"{\"ok\":false,\"error\":\"busy\"}",
                         read_timeout,
                     )
@@ -175,6 +271,7 @@ async fn handle_connection(
             write_response(
                 &mut stream,
                 400,
+                "application/json",
                 b"{\"ok\":false,\"error\":\"bad request\"}",
                 read_timeout,
             )
@@ -185,6 +282,7 @@ async fn handle_connection(
             write_response(
                 &mut stream,
                 400,
+                "application/json",
                 b"{\"ok\":false,\"error\":\"headers too large\"}",
                 read_timeout,
             )
@@ -195,6 +293,7 @@ async fn handle_connection(
             write_response(
                 &mut stream,
                 413,
+                "application/json",
                 b"{\"ok\":false,\"error\":\"payload too large\"}",
                 read_timeout,
             )
@@ -205,6 +304,7 @@ async fn handle_connection(
             write_response(
                 &mut stream,
                 408,
+                "application/json",
                 b"{\"ok\":false,\"error\":\"timeout\"}",
                 read_timeout,
             )
@@ -217,6 +317,7 @@ async fn handle_connection(
         write_response(
             &mut stream,
             405,
+            "application/json",
             b"{\"ok\":false,\"error\":\"method not allowed\"}",
             read_timeout,
         )
@@ -224,11 +325,12 @@ async fn handle_connection(
         return;
     }
 
-    if head.path != config.path || !authorized(&head, &config.secret) {
+    if !path_matches(&head.path, &config.path) || !authorized(&head, &config.secret) {
         // Wrong path and wrong secret are indistinguishable.
         write_response(
             &mut stream,
             404,
+            "application/json",
             b"{\"ok\":false,\"error\":\"not found\"}",
             read_timeout,
         )
@@ -243,18 +345,33 @@ async fn handle_connection(
         body: head.leftover,
     };
 
-    let (status, body) = match handler.handle(&req) {
-        Ok(status) if (100..=599).contains(&status) => {
-            if status == 204 {
-                (status, Vec::new())
-            } else {
-                (status, b"{\"ok\":true}".to_vec())
-            }
-        }
-        Ok(_) => (500, error_json("handler returned an invalid status code")),
-        Err(message) => (500, error_json(&message)),
-    };
-    write_response(&mut stream, status, &body, read_timeout).await;
+    let mut resp = handler.respond(&req);
+    if !(100..=599).contains(&resp.status) {
+        resp = WebhookResponse::json_body(
+            500,
+            &serde_json::json!({
+                "ok": false,
+                "error": "handler returned an invalid status code"
+            }),
+        );
+    }
+    if resp.body.len() > MAX_RESPONSE_BYTES {
+        resp = WebhookResponse::json_body(
+            500,
+            &serde_json::json!({
+                "ok": false,
+                "error": "response body too large"
+            }),
+        );
+    }
+    write_response(
+        &mut stream,
+        resp.status,
+        &resp.content_type,
+        &resp.body,
+        read_timeout,
+    )
+    .await;
 }
 
 async fn read_request(stream: &mut TcpStream, config: &WebhookConfig) -> Result<Head, Reject> {
@@ -489,16 +606,46 @@ fn reason_phrase(status: u16) -> &'static str {
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
     }
 }
 
-async fn write_response(stream: &mut TcpStream, status: u16, body: &[u8], timeout: Duration) {
+/// Whether a request path lies at or under the configured prefix.
+///
+/// Sub-paths (`{path}api/chat`, `{path}tasks`, ...) are forwarded to the
+/// handler, which is responsible for routing or answering 404.
+fn path_matches(request_path: &str, configured: &str) -> bool {
+    request_path.starts_with(configured)
+}
+
+/// Keep only visible ASCII in a content type to prevent header injection.
+fn sanitize_content_type(content_type: &str) -> String {
+    let cleaned: String = content_type
+        .bytes()
+        .filter(|b| (0x20..=0x7e).contains(b))
+        .map(char::from)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "application/octet-stream".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+) {
+    let content_type = sanitize_content_type(content_type);
     let mut response = Vec::with_capacity(body.len() + 128);
     response.extend_from_slice(
         format!(
-            "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             reason_phrase(status),
             body.len()
         )
@@ -943,5 +1090,161 @@ mod tests {
         let text = format!("{config:?}");
         assert!(!text.contains("hide-me"));
         assert!(text.contains("<redacted>"));
+    }
+
+    #[test]
+    fn response_constructors_shape_status_and_body() {
+        let ok = WebhookResponse::json(200);
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.content_type, "application/json");
+        assert_eq!(ok.body, b"{\"ok\":true}");
+
+        let no_content = WebhookResponse::json(204);
+        assert!(no_content.body.is_empty());
+
+        let not_found = WebhookResponse::json(404);
+        assert_eq!(not_found.status, 404);
+        let parsed: serde_json::Value = serde_json::from_slice(&not_found.body).unwrap();
+        assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
+        assert_eq!(parsed["error"], "not found");
+
+        let page = WebhookResponse::html(200, "<h1>x</h1>");
+        assert_eq!(page.status, 200);
+        assert!(page.content_type.starts_with("text/html"));
+        assert_eq!(page.body, b"<h1>x</h1>");
+
+        let custom = WebhookResponse::json_body(502, &serde_json::json!({"error": "upstream"}));
+        assert_eq!(custom.status, 502);
+        let parsed: serde_json::Value = serde_json::from_slice(&custom.body).unwrap();
+        assert_eq!(parsed["error"], "upstream");
+
+        let plain = WebhookResponse::text(400, "nope");
+        assert_eq!(plain.status, 400);
+        assert!(plain.content_type.starts_with("text/plain"));
+        assert_eq!(plain.body, b"nope");
+    }
+
+    #[test]
+    fn respond_default_delegates_to_handle() {
+        let req = WebhookRequest {
+            method: "GET".into(),
+            path: "/hook".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+
+        let resp = RecordingHandler::new(200).respond(&req);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"{\"ok\":true}");
+
+        let resp = RecordingHandler::new(204).respond(&req);
+        assert_eq!(resp.status, 204);
+        assert!(resp.body.is_empty());
+
+        let resp = RecordingHandler::new(404).respond(&req);
+        assert_eq!(resp.status, 404);
+        let parsed: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
+
+        let resp = RecordingHandler::failing("boom").respond(&req);
+        assert_eq!(resp.status, 500);
+        let parsed: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(parsed["error"], "boom");
+    }
+
+    struct HtmlHandler {
+        body_len: usize,
+    }
+
+    impl WebhookHandler for HtmlHandler {
+        fn handle(&self, _req: &WebhookRequest) -> Result<u16, String> {
+            Ok(200)
+        }
+
+        fn respond(&self, _req: &WebhookRequest) -> WebhookResponse {
+            WebhookResponse::html(200, vec![b'a'; self.body_len])
+        }
+    }
+
+    #[test]
+    fn serve_uses_respond_content_type_and_caps_body_at_1mib() {
+        runtime().block_on(async {
+            let config = base_config("s3cret");
+            let addr = config.bind.clone();
+            let handler = Arc::new(HtmlHandler {
+                body_len: MAX_RESPONSE_BYTES + 1,
+            });
+            let stop = Arc::new(AtomicBool::new(false));
+            let server = tokio::spawn(serve(
+                config,
+                handler as Arc<dyn WebhookHandler + Send + Sync>,
+                Arc::clone(&stop),
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            // Over the cap: the server replaces the body with a JSON 500.
+            let raw = b"GET /hook?secret=s3cret HTTP/1.1\r\nHost: x\r\n\r\n";
+            let resp = send_raw(&addr, raw).await;
+            assert_status(&resp, 500);
+            let body = resp.split("\r\n\r\n").nth(1).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
+            assert!(body.len() < 256);
+
+            // Within the cap: HTML content type is preserved.
+            let config = base_config("s3cret");
+            let addr = config.bind.clone();
+            let handler = Arc::new(HtmlHandler { body_len: 64 });
+            let server2 = tokio::spawn(serve(
+                config,
+                handler as Arc<dyn WebhookHandler + Send + Sync>,
+                Arc::clone(&stop),
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let raw = b"GET /hook?secret=s3cret HTTP/1.1\r\nHost: x\r\n\r\n";
+            let resp = send_raw(&addr, raw).await;
+            assert_status(&resp, 200);
+            assert!(resp.contains("Content-Type: text/html; charset=utf-8\r\n"));
+            let (head, body) = resp.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("Content-Length: 64"));
+            assert_eq!(body.len(), 64);
+
+            stop.store(true, Ordering::SeqCst);
+            server.await.unwrap().unwrap();
+            server2.await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn subpaths_under_configured_path_reach_handler() {
+        runtime().block_on(async {
+            let config = base_config("s3cret");
+            let addr = config.bind.clone();
+            let handler = Arc::new(RecordingHandler::new(200));
+            let stop = Arc::new(AtomicBool::new(false));
+            let server = tokio::spawn(serve(
+                config,
+                handler.clone() as Arc<dyn WebhookHandler + Send + Sync>,
+                Arc::clone(&stop),
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            // Unauthenticated sub-path is still indistinguishable from 404.
+            let raw = b"POST /hookapi/chat HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}";
+            let resp = send_raw(&addr, raw).await;
+            assert_status(&resp, 404);
+
+            let raw = b"POST /hookapi/chat HTTP/1.1\r\nHost: x\r\nx-pico-secret: s3cret\r\nContent-Length: 2\r\n\r\n{}";
+            let resp = send_raw(&addr, raw).await;
+            assert_status(&resp, 200);
+            assert_eq!(handler.requests()[0].path, "/hookapi/chat");
+
+            let raw = b"GET /unrelated?secret=s3cret HTTP/1.1\r\nHost: x\r\n\r\n";
+            let resp = send_raw(&addr, raw).await;
+            assert_status(&resp, 404);
+
+            stop.store(true, Ordering::SeqCst);
+            server.await.unwrap().unwrap();
+        });
     }
 }
