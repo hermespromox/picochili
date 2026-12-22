@@ -3,7 +3,9 @@
 PicoHermes is a Cargo workspace of library crates plus the `picohermes` binary.
 You can depend on the workspace directly from Git and use the crates as a
 library. The crates are `#![forbid(unsafe_code)]`, use bounded I/O and budgets,
-and expose no global state.
+and expose no global state. TLS uses `rustls` with the audited, maintained `ring`
+provider by default (third-party C/assembly allowed for security-critical
+dependencies); the pure-Rust `rustcrypto` provider is an opt-in experiment.
 
 > Status: the workspace has not been published to crates.io. `picohermes`,
 > `pico-agent` and `pico-wire` are available via Git dependency as shown below.
@@ -172,7 +174,7 @@ them in source or logs.
   dependencies. This verifies they compile and link against the current public
   APIs; it does not cover their runtime behavior beyond what the workspace unit
   tests cover.
-- The workspace's own pure-Rust fmt/clippy/test checks run on x86_64 in CI.
+- The workspace's own fmt/clippy/test checks run on x86_64 in CI.
 - Not verified: published crates.io packages (not published), cross-target
   execution of the SDK, docs.rs builds, and API stability guarantees for a
   0.1.0 workspace.

@@ -37,9 +37,10 @@ pub const MAX_ROOT_PEM_BYTES: usize = 256 * 1024;
 
 /// Return the explicitly selected rustls CryptoProvider.
 ///
-/// Exactly one provider feature must be enabled. Default is `rustcrypto`
-/// (the pure-Rust `rustls-rustcrypto` provider);
-/// `--no-default-features --features ring` selects the native `ring` provider.
+/// Exactly one provider feature must be enabled. Default is `ring`
+/// (the audited, maintained rustls provider);
+/// `--no-default-features --features rustcrypto` selects the experimental
+/// pure-Rust `rustls-rustcrypto` provider (pre-release, unaudited).
 #[cfg(feature = "rustcrypto")]
 pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
     rustls_rustcrypto::provider()
@@ -56,7 +57,9 @@ pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
 compile_error!("enable exactly one of pico-wire's `ring` and `rustcrypto` features");
 
 #[cfg(not(any(feature = "rustcrypto", feature = "ring")))]
-compile_error!("pico-wire requires a TLS provider feature: `rustcrypto` (default) or `ring`");
+compile_error!(
+    "pico-wire requires a TLS provider feature: `ring` (default) or experimental `rustcrypto`"
+);
 
 /// Human-readable name of the compiled-in provider.
 pub fn provider_name() -> &'static str {

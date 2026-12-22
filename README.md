@@ -1,7 +1,13 @@
 # PicoHermes
 
-**A full-featured, ultra-lightweight AI agent framework written entirely in Rust,
+**A full-featured, ultra-lightweight AI agent framework written in Rust,
 designed to run on devices with as little as 100 MB of RAM.**
+
+PicoHermes is a standalone binary built from 100% Rust code (`#![forbid(unsafe_code)]`
+in its crates). Third-party crates may use C/assembly when they are well-maintained,
+security-critical and standard: TLS uses `rustls` + `ring` (the default), and SSH uses
+`russh` + `ring`. Audited, maintained dependencies are preferred over language purity.
+The pure-Rust `rustcrypto` TLS provider is kept as an opt-in experimental feature.
 
 General-purpose agent (CLI, TUI, channels, tools, MCP, providers) — not tied to one
 use case. The core stays within 100 MB of physical RAM (reference guest 95 MiB,
@@ -129,12 +135,23 @@ active turns 1, queue 16, tool rounds 8 / calls 16, input 16 KiB, tool args 16 K
 tool output exposed 16 KiB, request 256 KiB, response 512 KiB, stream line 32 KiB,
 event 64 KiB, turn timeout 180 s (5 s connect, 30 s stream idle), storage 64 MiB.
 
+## Dependency policy
+
+PicoHermes code is 100% Rust (`#![forbid(unsafe_code)]`) and ships as a single
+standalone binary. Third-party crates may use C/assembly when they are
+well-maintained, security-critical and standard: TLS uses `rustls` + `ring`
+(the default) and SSH uses `russh` + `ring`. Audited/maintained dependencies are
+preferred over language purity; unaudited or exotic native dependencies are
+refused. The pure-Rust `rustcrypto` TLS provider remains opt-in experimental.
+See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md).
+
 ## Known gaps (honest list)
 
 - No 95 MiB VM / physical-board qualification, no 7-day soak; memory numbers in
   `docs/reports/memory-baseline.md` were measured on the x86_64 build host container only.
-- TLS provider decision open: default build uses `ring` (native C/asm); opt-in
-  pure-Rust `rustls-rustcrypto` is pre-release and unaudited.
+- TLS uses `rustls` with the audited, maintained `ring` provider by default (native
+  C/assembly); opt-in pure-Rust `rustls-rustcrypto` remains experimental (pre-release,
+  unaudited). See the dependency-policy note below.
 - Context replay sends user/assistant text (tool results are persisted but not replayed).
 - Second provider endpoint not yet validated.
 - Controlled SSH actions, remote MCP and delegated agents are out of v1 (spec §8).

@@ -1,8 +1,27 @@
-# ADR 0001 — TLS provider and strict Rust boundary
+# ADR 0001 — TLS provider and dependency boundary (superseded)
 
-- Status: **Accepted — pure-Rust `rustcrypto` provider is the `pico-wire` default.** Measured outcome added 2026-12-21; independent security review remains an open item.
-- Date: 2026-12-20 (decision point); measured outcome 2026-12-21
+- Status: **Superseded (2026-12-22) — `ring` is the `pico-wire` default TLS provider; pure-Rust `rustcrypto` is opt-in experimental.** The earlier pure-Rust default decision (2026-12-21) is retained below as historical evidence and measurements.
+- Date: 2026-12-20 (decision point); measured outcome 2026-12-21; superseded 2026-12-22 (Addendum v13)
 - Evidence collected: 2026-12-20 from crates.io API, docs.rs for `rustls 0.23.49`, and repository files at the commits noted below. Unverified claims are marked explicitly.
+
+## Superseding decision (2026-12-22, Addendum v13)
+
+The dependency policy changed: PicoHermes code stays 100% Rust (`#![forbid(unsafe_code)]`)
+and ships as a single standalone binary, but third-party crates may use C/assembly when
+they are well-maintained, security-critical and standard (rustls + ring, russh + ring).
+Audited/maintained dependencies are preferred over language purity; unaudited or exotic
+native dependencies remain refused.
+
+- **`pico-wire` default: `ring` (`default = ["ring"]`).** `ring` is the audited, maintained
+  provider resolved by `rustls 0.23` and is the standard choice for security-critical TLS;
+  it uses native C/assembly internally, which is now explicitly allowed.
+- **`rustcrypto` is opt-in experimental:** kept for size/portability experiments via
+  `--no-default-features --features rustcrypto`. It remains pre-release (`0.1.0-pre.0`)
+  and unaudited; it is not the default. The two provider features are mutually exclusive.
+- Verification is still never disabled, and `--locked` builds are retained.
+- The evidence table, measurements and open items below are historical records of the
+  2026-12-20/21 evaluation; pure-Rust measurements are re-labeled as the
+  **rustcrypto opt-in experiment**.
 
 ## Context
 
@@ -45,7 +64,7 @@ Crates.io search also surfaced wrapper/proxy crates (`typeduck-codex-utils-rustl
 
 ## Decision point (Phase 1)
 
-**At the Phase 1 decision point no provider was selected by this ADR.** Phase 1 (P1.2–P1.4) was to evaluate the candidates against the same bounded HTTPS/SSE workload on the 95 MiB reference guest and the named board, then choose one provider or record a blocker. Measurements and linked-object evidence were designated for `docs/reports/p1-tls.md`. Following the measured outcome above, `rustcrypto` was adopted as the default on 2026-12-21 with the review caveat still open.
+**At the Phase 1 decision point no provider was selected by this ADR.** Phase 1 (P1.2–P1.4) was to evaluate the candidates against the same bounded HTTPS/SSE workload on the 95 MiB reference guest and the named board, then choose one provider or record a blocker. Measurements and linked-object evidence were designated for `docs/reports/p1-tls.md`. The measured outcome on 2026-12-21 adopted `rustcrypto` as the default with the review caveat still open; that pure-Rust default was **superseded on 2026-12-22** in favor of `ring` (see the superseding decision above).
 
 The Phase 1 report must include, per candidate:
 
@@ -56,9 +75,11 @@ The Phase 1 report must include, per candidate:
 
 Selection gate: maintained provider, compatible license and attribution, required certificate-chain/suite coverage, no native C or assembly, acceptable memory/latency, and a credible path to the required independent security review. Until that review and the real-endpoint check pass, the strict claim remains unresolved.
 
-## Measured outcome (2026-12-21)
+## Measured outcome (2026-12-21) — rustcrypto opt-in experiment (historical)
 
-`crates/pico-wire/Cargo.toml` now sets `default = ["rustcrypto"]`; `ring` remains an optional non-default feature selected with `--no-default-features --features ring`. The `tls.rs` public API is unchanged.
+> Policy-change note (2026-12-22): these results were measured when the rustcrypto provider was the default. That default is superseded by `ring`; the results are retained as the **rustcrypto opt-in experiment** (select with `--no-default-features --features rustcrypto`).
+
+`crates/pico-wire/Cargo.toml` set `default = ["rustcrypto"]` at that time; `ring` was an optional non-default feature selected with `--no-default-features --features ring`. The `tls.rs` public API is unchanged.
 
 Verification on branch `feat/tls-rust` with a shared `CARGO_TARGET_DIR` (`--locked`):
 
@@ -72,11 +93,13 @@ Remaining caveats from the evidence table still apply: `rustls-rustcrypto 0.1.0-
 
 ## Consequences
 
-- Default `rustls` features are not acceptable for the strict build; they select native `aws-lc-rs`.
+> Historical consequences from the 2026-12-20/21 pure-Rust policy. The 2026-12-22 superseding decision replaces the ring/aws-lc exclusion: `ring` is now the default; `aws-lc-rs` remains non-selected; pure-Rust candidates remain experimental/opt-in.
+
+- Default `rustls` features are not acceptable for a controlled provider build; they select native `aws-lc-rs`.
 - `ring` and `aws-lc-rs` are excluded from the strict build. They may be used only in a separately labeled development/native-backend build, never as a silent fallback and never with verification disabled.
 - `rustls-graviola` is not strict-clean because it contains inline assembly despite needing no C toolchain.
 - `rustls-rustcrypto` (pre-release, incomplete suites, production warning) and `rustls-pure` (TLS 1.3 only, no RSA certificate chains, unaudited) are research candidates only, not approved dependencies. If neither passes the Phase 1 gate or the independent review, publish the blocker and keep the strict build experimental.
-- No code, dependency or Cargo.lock change is made by this ADR.
+- No code, dependency or Cargo.lock change was made by the original ADR; the setting was later changed to `default = ["rustcrypto"]` (2026-12-21) and then to `default = ["ring"]` (2026-12-22).
 
 ## Unverified / open items
 

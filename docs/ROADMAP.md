@@ -14,7 +14,7 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 |---|---|---|
 | `pico-core` | Core: typed events, state machine, budgets, cancellation, clock | always on |
 | `pico-store` | Durable sessions, memory, skills, index, quotas | always on |
-| `pico-wire` | TLS, bounded HTTP, SSE, provider + channel clients | TLS 100 % Rust (P0) |
+| `pico-wire` | TLS, bounded HTTP, SSE, provider + channel clients | TLS via `rustls` + `ring` (P0) |
 | `pico-agent` | Context planning, model loop, tool/result pairing, sub-agents | always on |
 | `pico-tools` | Tools: files, terminal (sandboxed), web, SSH, MCP | feature-gated |
 | `pico-gateway` | Telegram/Discord/Slack/…, scheduler, incidents, webhook server | feature-gated |
@@ -32,11 +32,11 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 | MCP client + server | P0 | `pico-mcp`, `features = ["mcp-client","mcp-server"]` | stdio (child process) and Streamable HTTP; tool discovery → policy intersection |
 | Interactive TUI | P0 | `pico-tui`, `feature = "tui"` | pure Rust, bounded redraws, streaming text, tool timeline, `/commands` |
 | Web search + HTTP navigation | P0 | `pico-tools`, `feature = "web"` | `web_fetch` (bounded, HTML→text) + `web_search` (Brave / SearXNG-compatible), SSRF guard |
-| TLS 100 % Rust | P0 | `pico-wire` default provider | `rustls` + pure-Rust provider; ring optional/legacy; verification never disabled |
+| TLS (rustls + ring) | P0 | `pico-wire` default provider | `rustls` + `ring` default; pure-Rust `rustcrypto` opt-in experimental; verification never disabled |
 | OAuth + LLM subscriptions | P0 | `pico-wire::oauth`, `picohermes` | device-code / browser callback; token store 0600 + refresh; no secrets in logs |
 | Automatic provider failover | P1 | `picohermes` provider chain | ordered list, transient-only failover, bounded cooldown |
 | Sub-agents / delegation | P1 | `pico-agent` | separate contexts, shared parent budget, recursion denied by default |
-| Native SSH client | P1 | `pico-tools`, `feature = "ssh"` | pure-Rust SSH (`russh`) or bounded exec; pinned host keys |
+| Native SSH client | P1 | `pico-tools`, `feature = "ssh"` | `russh` + `ring` (no longer blocked under the v13 policy); pinned host keys |
 | Plugin + hook system | P1 | `pico-ext`, `feature = "plugins"` | manifest, isolated hooks (before/after turn/tool), no dynamic native loading |
 | Attachments / multimodality | P1 | `pico-wire`, `pico-store` | image/audio parts, size caps, spool to disk |
 | Advanced context management | P1 | `pico-agent` | auto-compaction, retrieval, structured summaries, pinned facts |
@@ -57,7 +57,7 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 
 ## Milestones
 
-- **M1 (P0 core)** — pure-Rust TLS gate, `web_fetch`/`web_search`, sandboxed
+- **M1 (P0 core)** — TLS gate (rustls + ring), `web_fetch`/`web_search`, sandboxed
   terminal tool, MCP client/server, TUI, OAuth device-code.
 - **M2 (P1)** — failover, sub-agents, SSH, plugins/hooks, attachments, context engine.
 - **M3 (P2)** — semantic memory, CDP, A2A, voice, web UI.
@@ -65,17 +65,18 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 
 ## Current state (2026-12-22)
 
-Done and pushed on `main` (all Rust, pure-Rust TLS default, 733 tests green):
-- P0: pure-Rust TLS default, web tools (`web_fetch`/`web_search`), sandboxed
+Done and pushed on `main` (all Rust code, TLS via `rustls` + `ring` default, 733 tests green):
+- P0: TLS via `rustls` + `ring` default (pure-Rust `rustcrypto` opt-in experimental), web tools (`web_fetch`/`web_search`), sandboxed
   terminal with owner approval, MCP client/server (`pico-mcp`), TUI (`pico-tui`),
   OAuth device-code + token store (`xai-oauth` preset, 0600 store).
 - P1: provider failover (transient-only), sub-agent delegation, hooks/plugins
   (`pico-ext`), multimodal attachments (`UserContent` + `AttachmentStore`),
   channels v4/v5, 34 provider presets + Anthropic + Gemini.
-- Blocked: native SSH client (pure-Rust `russh` unavailable: needs ring/aws-lc-rs);
-  parsers for `known_hosts`/`user@host` exist, `ssh_exec` denies cleanly.
-- Explicitly out of strict-Rust scope: WhatsApp bridge, Signal, Simplex,
-  BlueBubbles, Buzz, Photon, Raft (external bridges/runtimes).
+- SSH: no longer blocked under the v13 dependency policy (C/asm allowed for
+  security-critical deps; `russh` + `ring`), native `ssh_exec` tracked separately;
+  parsers for `known_hosts`/`user@host` exist.
+- Explicitly out of scope (external bridges/runtimes): WhatsApp bridge, Signal, Simplex,
+  BlueBubbles, Buzz, Photon, Raft.
 - In progress (v11 wave): embeddings + semantic index, voice STT/TTS client,
   A2A protocol + CDP codec/client, distribution files (Dockerfile, CI, SDK docs).
 - Not started: live end-to-end runs for MCP/TUI/voice/v4/v5 channels; web UI;

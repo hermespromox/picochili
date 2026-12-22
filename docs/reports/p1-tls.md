@@ -9,6 +9,12 @@ All numbers below come from commands run in this worktree on this host
 (x86_64 Linux, rustc/cargo 1.100.1, shared target dir). Where something was not built, run or
 reviewed, it is marked **unverified** rather than inferred.
 
+> **Policy-change note (2026-12-22, Addendum v13):** the dependency policy now allows
+> C/assembly in well-maintained, security-critical third-party crates. `ring` is the
+> `pico-wire` default TLS provider; the pure-Rust `rustcrypto` provider is retained as
+> an **opt-in experiment**. Measurements below made with `rustcrypto` are kept as
+> historical results of the **rustcrypto opt-in experiment**.
+
 ## What was implemented
 
 ### `crates/pico-wire/src/sse.rs` — incremental SSE decoder
@@ -208,7 +214,7 @@ Debug **test** binaries: the default `ring` test binary has 119 `ring_core_`
 symbols; the `rustcrypto` test binary has 51 `ring_core_` symbols because the
 dev-only `rcgen` cert generator uses ring, while its provider references are
 `rustls_rustcrypto` (519 demangled symbol lines) — the pure-Rust provider
-itself is confirmed ring-free in the example binary.
+of the rustcrypto opt-in experiment is confirmed ring-free in the example binary.
 
 Release `examples/footprint` binaries built with the workspace release profile
 (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`,
@@ -224,7 +230,7 @@ Observed conclusion:
   routines, compiled via `cc 1.15.0`). It is **not** a strict no-native-code
   dependency under spec §1, even though it is statically linked and `ldd`
   shows no crypto shared library.
-- `rustls-rustcrypto` 0.1.0-pre.0 is pure Rust in the normal dependency graph
+- `rustls-rustcrypto` 0.1.0-pre.0 (rustcrypto opt-in experiment) is pure Rust in the normal dependency graph
   and passes the same 50 tests, including a full local TLS handshake + GET
   and certificate/hostname rejection, with zero `ring_core_`/ring/aws-lc
   symbols in the example binary. It is a pre-release with no independent
@@ -237,29 +243,30 @@ Observed conclusion:
 ## Chosen provider and why
 
 The crate's default feature is `ring` (`default = ["ring"]`); the pure-Rust
-provider is selectable with
+`rustcrypto` provider is an opt-in experiment selectable with
 `--no-default-features --features rustcrypto`. Both install their provider
 explicitly via `builder_with_provider`; neither ever disables peer or hostname
 verification.
 
-Rationale: `ring` is the maintained stable provider resolved by rustls
-0.23.49 here, is available in the environment, passes all 50 tests, and was
-substantially faster and lower-RSS in the local 100-trip debug measurement.
-`rustls-rustcrypto` is proven usable for the same local TLS flow and gives a
-pure-Rust option, but the only observed version is `0.1.0-pre.0` (pre-release)
-with no independent security review, so it remains experimental/opt-in rather
-than the default.
+Rationale (updated 2026-12-22, Addendum v13): `ring` is the audited, maintained
+provider resolved by rustls 0.23.49 and the standard choice for security-critical
+TLS; it passes all tests and is substantially faster and lower-RSS in the local
+100-trip debug measurement. `rustls-rustcrypto` is proven usable for the same
+local TLS flow and gives a pure-Rust option, but the only observed version is
+`0.1.0-pre.0` (pre-release) with no independent security review, so it remains
+experimental/opt-in rather than the default.
 
-Consequence for the strict-Rust decision: the default `ring` build links native
-C/assembly and therefore cannot be claimed as strict Rust. The strict build can
-be built experimentally with `--no-default-features --features rustcrypto`,
-but a strict release claim still requires the security review/maintenance and
-target measurements owned by ADR 0001. That decision remains open here.
+Consequence for the dependency-policy decision: under the 2026-12-22 policy, the
+default `ring` build links native C/assembly, which is allowed for
+well-maintained, security-critical dependencies. The earlier "strict Rust" claim
+is retired; the rustcrypto opt-in experiment remains available for
+size/portability tests and still requires review before any production claim.
 
 ## Blockers / not done in this scope
 
-- Strict-Rust claim unresolved: ring links native code; rustls-rustcrypto is
-  pre-release and unreviewed; ADR 0001 is owned elsewhere.
+- Earlier strict-Rust claim retired by the 2026-12-22 policy (ring links native
+  C/assembly, now allowed for security-critical deps); rustls-rustcrypto stays
+  pre-release/unreviewed as an opt-in experiment; ADR 0001 is owned elsewhere.
 - No target-device or 95 MiB VM / cgroup measurement; only host debug-test
   elapsed/RSS and release binary sizes were measured.
 - No live endpoint smoke test, no connection pool/idle limits, no DNS fault or

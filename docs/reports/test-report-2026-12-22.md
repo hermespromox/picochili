@@ -2,8 +2,13 @@
 
 Environment: x86_64 build host container (Linux 6.17, 71 GiB root disk), Rust
 toolchain, shared `CARGO_TARGET_DIR=<shared-target-dir>`,
-`CARGO_INCREMENTAL=0`, `[profile.dev] debug = 0`, pure-Rust TLS provider
-(`rustcrypto`, the default).
+`CARGO_INCREMENTAL=0`, `[profile.dev] debug = 0`, TLS provider measured with the
+rustcrypto opt-in experiment (`--no-default-features --features rustcrypto`).
+
+> **Policy-change note (2026-12-22, Addendum v13):** `ring` is now the default
+> `pico-wire` TLS provider (audited, maintained; C/assembly allowed for
+> security-critical deps). Results in this report were measured with the earlier
+> pure-Rust default and are re-labeled as the **rustcrypto opt-in experiment**.
 
 ## Commands
 
@@ -62,7 +67,9 @@ attachments_dir: <data_dir>/attachments
 - No live end-to-end run for MCP servers, TUI, OAuth device flow (requires real
   provider), hooks in daemon, or the v4/v5 chat channels (need real bot tokens).
 - TUI does not forward `/approve` / `/deny` to the backend yet.
-- SSH tool is parser-only: `russh` requires C crypto (ring/aws-lc-rs), refused for
-  the pure-Rust default build.
+- SSH tool is parser-only: `russh` requires C crypto (ring/aws-lc-rs), which the
+  earlier pure-Rust policy refused. Under the v13 dependency policy (2026-12-22)
+  C/assembly is allowed for security-critical deps, so SSH is no longer blocked;
+  native `ssh_exec` is tracked separately.
 - P2 items (embeddings/semantic memory, CDP browser, A2A, voice, web UI) and
   distribution (Dockerfile, CI cross-build matrix, SDK docs) are not started.

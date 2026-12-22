@@ -7,12 +7,13 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-# Pure-Rust provider (RustCrypto crates) is the default: no C compiler,
-# assembler, or native crypto backend in the strict build.
-default = ["rustcrypto"]
-# Optional native C/assembly provider. Select with
-# `--no-default-features --features ring`; never combined with `rustcrypto`.
+# Default provider: `ring`, the audited, maintained rustls provider
+# (uses C/assembly internally, allowed for security-critical dependencies).
+default = ["ring"]
 ring = ["rustls/ring"]
+# Optional experimental pure-Rust provider for size/portability experiments.
+# Select with `--no-default-features --features rustcrypto`; never combined
+# with `ring`. Pre-release and unaudited; not the default.
 rustcrypto = ["dep:rustls-rustcrypto"]
 
 [dependencies]

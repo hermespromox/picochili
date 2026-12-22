@@ -81,7 +81,8 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
   fallback, web tools, searxng, subagent, hook, telegram.
 - Known gaps: TUI does not route `/approve`/`/deny` commands to the backend (uses WriteGate::Denied);
   MCP/subagent run on worker threads; no live MCP server e2e; hooks inline list only (no dir);
-  SSH pure-Rust blocked (russh needs C crypto); P2 items not started.
+  SSH was blocked under the earlier pure-Rust policy (russh needs C crypto) — no longer
+  blocked under the v13 dependency policy; P2 items not started.
 
 ## Full integration wave (v5)
 
@@ -96,21 +97,26 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
   clean; release binary **3,230,776 bytes**. `doctor` verified on a config with
   `preset=openrouter`, whatsapp_cloud, ntfy and irc (`channels: telegram, whatsapp_cloud,
   ntfy, irc`). All v5 channels are unit/config tested only — no live endpoint run.
-- Not integrable in strict pure Rust (need external bridge/runtime): WhatsApp (whatsapp
+- Not integrable without external bridge/runtime: WhatsApp (whatsapp
   bridge), Signal (signal-cli), Simplex, BlueBubbles (macOS), Buzz, Photon, Raft.
   LINE HMAC signature verification, Teams JWT validation and attachment/thread handling
   are not implemented (shared-secret path auth only, behind a TLS reverse proxy).
 
-## Strict Rust / TLS provider
+## TLS provider and dependency policy
 
-**Pure-Rust default; independent security review still open.** Default build uses the
-pure-Rust `rustcrypto` provider (`rustls-rustcrypto 0.1.0-pre.0`, pre-release,
-unaudited); the native `ring` provider is optional via
-`--no-default-features --features ring`. The pure default dependency tree contains no
-C/assembly crates (`ring`/`cc` appear only under the dev-dependency `rcgen` for test
-certificates), and verification is never disabled. Workspace tests (573 passed),
-`tests/e2e.rs` (11 passed) and `tls` tests (142 passed) pass with the pure provider.
-See `docs/decisions/0001-tls-provider.md` and `docs/reports/p1-tls.md`.
+**Policy change (2026-12-22, Addendum v13): `ring` is the default TLS provider;
+the pure-Rust `rustcrypto` provider is an opt-in experiment.** PicoHermes code stays
+100% Rust and ships as a single standalone binary, but third-party crates may use
+C/assembly when they are well-maintained, security-critical and standard (rustls +
+ring, russh + ring). The default `pico-wire` build uses the audited, maintained
+`ring` provider via `rustls`; the experimental `rustcrypto` provider
+(`rustls-rustcrypto 0.1.0-pre.0`, pre-release, unaudited) is selectable with
+`--no-default-features --features rustcrypto`. Verification is never disabled.
+Historical measurements made with the `rustcrypto` default remain below and in
+`docs/reports/` as the **rustcrypto opt-in experiment**; the workspace test count
+below (573 passed), `tests/e2e.rs` (11 passed) and `tls` tests (142 passed) were
+recorded on that experiment. See `docs/decisions/0001-tls-provider.md` and
+`docs/reports/p1-tls.md`.
 
 ## Not done / known gaps
 

@@ -20,7 +20,7 @@ The Lumio repository's `README.md` states that its reference baseline is `NousRe
 | `NousResearch/hermes-agent` | `LICENSE` begins `MIT License`, `Copyright (c) 2025 Nous Research`. The same file appends a `Third-Party Credentials and Fork Notice`: forks/redistributions need their own Google Cloud OAuth client and may not reuse Nous Research's registered client credentials; the MIT grant covers source code and does not grant those credentials. GitHub's license API reports `NOASSERTION` because of the appended notice. | MIT terms for the source code, plus a non-MIT notice on OAuth credentials. Preserve both the MIT notice and the credential notice if any code is adapted. |
 | `Lumio-Research/hermes-agent-rs` | `LICENSE` is `MIT License`, `Copyright (c) 2026 Lumio Research`; GitHub license API reports `MIT`. README says `MIT — see LICENSE` and credits Hermes Agent by Nous Research. | MIT. |
 
-Attribution note: PicoHermes must not import upstream code until license, attribution, dependency cost and fixture compatibility are checked (Spec §3). Lumio's `rusqlite`/bundled SQLite and `ring` dependencies are incompatible with the strict Rust build (see below), so Lumio is a behavioral comparison only unless individual pure-Rust portions are re-checked.
+Attribution note: PicoHermes must not import upstream code until license, attribution, dependency cost and fixture compatibility are checked (Spec §3). Lumio's `rusqlite`/bundled SQLite dependency remains outside project scope; its `ring` dependency is acceptable for security-critical use under the 2026-12-22 dependency policy (Addendum v13). Lumio is a behavioral comparison only unless individual portions are re-checked.
 
 ## Spec §7 reference-path check
 
