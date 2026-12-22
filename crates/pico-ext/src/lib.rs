@@ -5,6 +5,7 @@ pub mod a2a;
 pub mod cdp;
 mod hooks;
 mod plugins;
+pub mod webui;
 
 pub use hooks::{
     Hook, HookDecision, HookEvent, HookOutcome, HookRegistry, HooksConfig,

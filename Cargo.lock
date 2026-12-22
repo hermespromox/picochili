@@ -1356,6 +1356,7 @@ dependencies = [
 name = "pico-ext"
 version = "0.1.0"
 dependencies = [
+ "pico-wire",
  "serde",
  "serde_json",
  "tempfile",
