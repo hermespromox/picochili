@@ -993,3 +993,59 @@ Wire remaining P2 pieces into `crates/picohermes/**` (existing tests stay green)
    index/search with a fake embedding client (factor a trait so tests avoid network); voice
    CLI arg parse + file write refusal; A2A routing with fake handler; browser tool arg parse +
    disabled denial; webui config + fake WebChatBackend wiring.
+
+---
+
+# Addendum v13 — dependency policy change: C/asm allowed for security-critical deps; native SSH (2026-12-22)
+
+Policy (supersedes "pure-Rust-only" constraints in earlier addenda): PicoHermes code
+stays 100% Rust (`#![forbid(unsafe_code)]`), lightweight, single standalone binary.
+Third-party crates may use C/assembly when they are well-maintained, security-critical
+and standard (rustls + ring, russh + ring). Prefer audited/maintained over language
+purity; keep bounds/limits and `--locked` builds. Unaudited/exotic native deps are
+still refused.
+
+## `pico-tools` — native SSH client with russh (owner: ssh-russh)
+
+- Add `russh = "0.66"` (features: `ring`, minimal; inspect `cargo info russh` for the
+  exact feature names, avoid aws-lc-rs) and `tokio` (already a workspace dep with
+  net/io-util/sync/time/rt) to `crates/pico-tools/Cargo.toml`; add an `ssh` cargo
+  feature enabled by default. Update Cargo.lock.
+- Implement in `crates/pico-tools/src/ssh.rs` (existing file contains pure parsers
+  `HostSpec`, `KnownHosts`, fingerprints, `SshConfig`; keep them and their tests):
+  `SshTool` ToolExecutor spec `ssh_exec` args `{"host":"user@host[:port]","command":"..."}`
+  (command <= 4096 B, host <= 256 B): connect with russh (TCP + SSH handshake, timeout
+  15s), **strict host-key verification** against `known_hosts_file` using the existing
+  parser (unknown host or mismatch → refusal, never accept-on-first-use; @revoked
+  rejected), auth by key_file (0600 required; passphrase unsupported and reported
+  clearly), open one exec channel with the command, capture stdout+stderr bounded to
+  max_output_bytes (drain excess, do not buffer), close channel, exit_code from
+  `exit_status`, global timeout kill/disconnect → `timed_out: true`. Output JSON
+  `{"exit_code":Option<u32>,"stdout":"...","stderr":"...","timed_out":bool,"truncated":bool}`.
+  The sync ToolExecutor may run inside a Tokio runtime: run the async russh session on
+  a dedicated worker thread with its own current-thread runtime and a bounded channel
+  (like pico-tools::web does for HTTPS).
+- Tests (no external network): existing parser tests stay green; add tests for
+  disabled/unknown-host/mismatch refusal paths and bad key-file permissions that fail
+  before any network connect; a loopback SSH server test is optional (russh server
+  feature) — only if straightforward with an ephemeral key and in-process config.
+- Verify: export PATH=~/.cargo/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target;
+  cargo test -p pico-tools --locked; cargo fmt --all; cargo clippy --workspace --all-targets --locked -- -D warnings;
+  cargo test --workspace --locked; cargo build --release --locked --bin picohermes and report
+  binary size delta. Push feat/ssh-russh.
+
+## TLS policy + docs (owner: tls-ring)
+
+- `pico-wire/Cargo.toml`: make `ring` the default feature (`default = ["ring"]`),
+  `rustcrypto` optional kept for size/portability experiments (documented), never both.
+  Update compile_error texts/comments. Verify full workspace + TLS tests on ring.
+- Docs: update `docs/decisions/0001-tls-provider.md` (supersede: ring default because it
+  is the audited, maintained rustls provider; pure-Rust provider retained as opt-in),
+  README (drop "entirely pure Rust TLS" claims; say PicoHermes is Rust code, standalone
+  binary, crypto via rustls/ring), ROADMAP (policy note; TLS item done with ring; SSH
+  no longer blocked), STATUS/SDK/compatibility-matrix/any report claiming "100% pure
+  Rust / no C", docs/reports/test-report etc. — keep historical measurement sections
+  but mark the policy change with a short note. Also drop "strict pure Rust" phrasing.
+  No infra/private names (keep the public scrub intact).
+- Verify grep no "100% Rust TLS"/"pure-Rust default"/"no C" claims remain misleading;
+  cargo test --workspace --locked; clippy; fmt. Push feat/tls-ring.
