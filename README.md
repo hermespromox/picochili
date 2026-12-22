@@ -165,6 +165,14 @@ token, etc.) at the paths referenced by `key_file`/`token_file` under
 Set `ENTRYPOINT` overrides with `--entrypoint` for a shell. `PICOCHILI_CONFIG`
 may be set via `-e` instead of passing `--config`.
 
+## Verified in a 64 MiB RAM VM
+
+A real 64 MiB RAM Linux VM boots the static binary, runs a full agent turn over
+TLS to a remote LLM endpoint and idles at **4.5 MiB RSS** with a clean shutdown
+([raw output](docs/reports/vm-64mb-demo.md), reproduce with
+[`scripts/vm-64mb-demo.sh`](scripts/vm-64mb-demo.sh)). Physical board validation
+(Milk-V Duo, Luckfox Pico) is still pending.
+
 ## Where it runs
 
 PicoChili targets cheap Linux single-board computers as well as x86_64 hosts.

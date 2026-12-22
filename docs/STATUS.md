@@ -327,3 +327,19 @@ idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864
 - Bench (host, 0.2.0): binary 5,912,160 B; `--version` median 1.45 ms;
   `doctor` median 1.88 ms; idle daemon VmRSS 6,260 kB; one-shot vs local mock
   60 ms / 6,572 kB peak RSS. No regression vs 0.1.0 (1.35-1.45 ms, 6.2 MB RSS).
+
+### Post-release verification (2026-12-22)
+
+- Public install fixed: `curl ... install.sh | sh` without `--version` 404'd
+  because it requested `/releases/download/latest/...`; it now resolves
+  `latest` to `/releases/latest/download/...`. Covered by installer tests.
+  Verified in a fresh `debian:bookworm-slim` container: default install →
+  `picochili 0.2.0` → `picochili setup --non-interactive` → `doctor` OK →
+  `--uninstall` OK, SHA-256 matching the published `SHA256SUMS`.
+- **64 MiB RAM VM demo**: real QEMU `-m 64` guest (Linux 6.12 tiny kernel
+  2.0 MB, BusyBox initramfs, static v0.2.0 binary) boots, runs `doctor`, a
+  full one-shot agent turn over TLS to a remote LLM endpoint (reply `OK.`,
+  exit 0), and the daemon idle at **4,624 kB RSS** with a clean SIGTERM.
+  Raw output and reproduce script: `docs/reports/vm-64mb-demo.md`,
+  `scripts/vm-64mb-demo.sh`. Physical SBC validation (Milk-V Duo, Luckfox
+  Pico) remains pending — no board available.

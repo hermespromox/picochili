@@ -300,3 +300,12 @@ instead. OpenWrt images without busybox init can use a procd script under
    with no leftover process and state remains readable after restart.
 9. **Storage:** watch `data_dir` growth against `storage_mib`; use a filesystem
    that survives power loss.
+
+## 64 MiB RAM VM demonstration (2026-12-22)
+
+A real 64 MiB QEMU guest (custom 2.0 MB Linux 6.12 kernel, BusyBox initramfs)
+runs the static v0.2.0 x86_64 binary end to end: `picochili --version`, `doctor`,
+one-shot `run --prompt` against a TLS LLM mock (`OK.`, exit 0), and the daemon
+at 4,624 kB idle VmRSS with ~38 MiB still free, clean SIGTERM. See
+`docs/reports/vm-64mb-demo.md`; reproduce with `scripts/vm-64mb-demo.sh`.
+This is a VM, not a physical SBC: board validation is still pending.
