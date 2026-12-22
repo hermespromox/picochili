@@ -1112,10 +1112,9 @@ mod backend {
         let mut session = match timeout(remaining(deadline), connect_fut).await {
             Ok(Ok(session)) => session,
             Ok(Err(error)) => {
-                if let Some(reason) = refusal.lock().ok().and_then(|mut slot| slot.take()) {
-                    return Err(reason);
-                }
-                return Err(format!("SSH handshake failed: {error}"));
+                // Do not consume the refusal slot here: the executor checks it
+                // when the worker returns Err and maps it to `Denied`.
+                return Err(error.to_string());
             }
             Err(_) => {
                 return Ok(capture
@@ -1815,10 +1814,7 @@ mod tests {
         let outcome = tool.execute("ssh_exec", &args);
         let message = match outcome {
             ToolOutcome::Denied(reason) => reason,
-            // The handshake records the refusal inside the worker and it may
-            // surface as an error; either way no session is established.
-            ToolOutcome::Err(reason) => reason,
-            other => panic!("expected host-key mismatch refusal, got {other:?}"),
+            other => panic!("expected host-key mismatch Denied, got {other:?}"),
         };
         assert!(message.contains("does not match known_hosts"), "{message}");
     }
