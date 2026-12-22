@@ -54,6 +54,50 @@ Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavai
 5 resource limit, 6 storage/recovery fault. `--json-errors` emits machine-readable
 errors on stderr; secrets are redacted from errors and logs.
 
+## Installation
+
+### From source (Cargo)
+
+```sh
+cargo install --git https://github.com/hermespromox/picohermes --locked
+```
+
+This installs the `picohermes` binary from the workspace (requires Rust 1.100.1,
+the toolchain pinned in `rust-toolchain.toml`; locked dependencies require
+Rust > 1.85). Equivalent from a local checkout:
+`cargo install --path crates/picohermes --locked`.
+
+### Prebuilt binaries
+
+Prebuilt Linux binaries (x86_64, plus cross-compiled aarch64/armv7/riscv64
+smoke builds once CI artifacts are published) are attached to GitHub Releases:
+
+<https://github.com/hermespromox/picohermes/releases>
+
+> Placeholder: no release has been published yet. The release workflow uploads
+> artifacts from CI (`picohermes-<target>`); download, verify, and `chmod +x`
+> the binary manually until signed releases exist.
+
+### Docker
+
+```sh
+docker build -t picohermes .
+docker run --rm -it \
+  -v "$PWD/config.toml:/etc/picohermes/config.toml:ro" \
+  -v "$PWD/secrets:/etc/picohermes/secrets:ro" \
+  -v picohermes-data:/var/lib/picohermes \
+  picohermes daemon --config /etc/picohermes/config.toml
+```
+
+The image is a multi-stage build (`rust:1.85-slim` → `debian:bookworm-slim`)
+running as non-root user `picohermes` (uid 1000). It contains the binary and
+`/etc/picohermes/config.example.toml`; no secrets are baked in. Mount your
+config at `/etc/picohermes/config.toml`, secret files (provider key, Telegram
+token, etc.) at the paths referenced by `key_file`/`token_file` under
+`/etc/picohermes/secrets/`, and persistent state at `/var/lib/picohermes`.
+Set `ENTRYPOINT` overrides with `--entrypoint` for a shell. `PICOHERMES_CONFIG`
+may be set via `-e` instead of passing `--config`.
+
 ## Build and test
 
 ```sh
