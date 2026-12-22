@@ -16,6 +16,7 @@ pub mod config;
 pub mod daemon;
 pub mod exit;
 pub mod import_cli;
+pub mod import_openclaw;
 pub mod mcp;
 pub mod memory_cli;
 pub mod memory_tool;

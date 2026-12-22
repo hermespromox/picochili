@@ -104,6 +104,22 @@ pub enum Command {
         #[arg(long)]
         rollback: bool,
     },
+    /// Import an exported OpenClaw/Claw-style data directory (dry-run by default).
+    ImportOpenclaw {
+        #[arg(long = "from")]
+        from: PathBuf,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        rollback: bool,
+        /// Replace an existing unapplied rollback manifest and start a new import.
+        #[arg(long)]
+        force: bool,
+    },
     /// Skill pending-diff operations.
     Skills {
         #[arg(long, global = true)]
@@ -578,6 +594,28 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
             let (_cfg, paths) = config_and_paths(config.as_deref())?;
             crate::import_cli::run(&paths, from, *apply, *rollback).map_err(store_cli_error)
+        }
+        Command::ImportOpenclaw {
+            from,
+            config,
+            dry_run,
+            apply,
+            rollback,
+            force,
+        } => {
+            let modes = usize::from(*dry_run) + usize::from(*apply) + usize::from(*rollback);
+            if modes > 1 {
+                return Err(CliError::usage(
+                    "usage",
+                    "`--dry-run`, `--apply` and `--rollback` are mutually exclusive",
+                ));
+            }
+            if from.as_os_str().is_empty() {
+                return Err(CliError::usage("usage", "`--from` path must not be empty"));
+            }
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            crate::import_openclaw::run(&cfg, &paths, from, *apply, *rollback, *force)
+                .map_err(store_cli_error)
         }
         Command::Skills { config, command } => {
             let (_cfg, paths) = config_and_paths(config.as_deref())?;
