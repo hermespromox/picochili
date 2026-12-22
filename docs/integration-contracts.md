@@ -1264,3 +1264,46 @@ with a local mock HTTPS token server + loopback callback (or --manual path).
   `{format,text,truncated}`; disabled when not configured (ExecutionPolicy style as in
   existing tools). Tests: each format, binary refusal, truncation, workspace escape
   refusal, secret name refusal, bad args.
+
+---
+
+# Addendum v16b — wire v16 crates into the binary (2026-12-22)
+
+Owner: integration-v16, scope `crates/picohermes/**` only.
+Crates already on main: `pico_ext::automation` (`Step`, `Limits`, `parse_script`,
+`run_steps`, `StepResult`), `pico_store::tasks` (`TaskStore`, `Task`, `TaskStatus`,
+`recover_interrupted`), `pico_agent::orchestrator` (`OrchestrationPlan`,
+`OrchestratedAgent`, `AgentRunner`, `Orchestrator::run`, `OrchestratorMode`,
+`FailurePolicy`), `pico_tools::documents` (`DocumentTool`, `DocumentConfig`,
+`extract_bytes`).
+
+1. **`browser_run` tool** under existing `[tools.browser]`: when enabled, expose
+   `browser_run` args `{"steps":"<JSON array or {\"steps\":[...]}>"}` (string or
+   inline JSON value accepted; <= 8 KiB) → `parse_script` → connect CdpClient
+   (loopback, same discovery as browser_navigate) → `run_steps` → JSON
+   `{"ok":bool,"results":[{index,ok,value,error}]}` (values already capped). Blocking
+   tool: run on the same worker-thread pattern as browser_navigate. Disabled → tool
+   absent. Tests: disabled absence, script parse error → Denied/Err without network,
+   mock-CDP end-to-end only if cheap (otherwise parse/arg tests).
+2. **Tasks CLI + daemon recovery**: `picohermes tasks list | show <id> | add <title> |
+   resume <id> | abandon <id>` using `TaskStore` at `<data_dir>/tasks`. `list` prints
+   id/status/attempts/updated_at/title (bounded), `add` writes Pending task, `resume`
+   sets status Running when Pending/Paused/Interrupted (refuse otherwise, attempts
+   handled by store), `abandon` sets Failed with note in checkpoint. Daemon startup
+   calls `recover_interrupted()` before serving and logs `tasks: recovered=N` (no
+   secrets). Tests: CLI commands on temp data_dir, recovery on daemon start helper.
+3. **`delegate_agents` tool** under new `[tools.orchestra]` {enabled=false,
+   max_agents=4 (<=8), mode="parallel"|"sequential", failure_policy="continue"|"fail_fast"}
+   using `pico_agent::orchestrator` with an `AgentRunner` backed by the existing
+   SubAgentRunner/turn pipeline (read-only tools, bounded turns per spec). Args
+   `{"agents":[{"name":"..","prompt":".."}]}` (1..max_agents, names `[a-z0-9_-]{1,32}`,
+   prompts <= 2048 B) → JSON `{"outcomes":[{name,ok,summary,error}]}`. Approval: none
+   (read-only tools) but owner-only tool gating as other tools. Tests: config
+   validation, disabled absence, args validation, fake runner outcomes mapping.
+4. **`document_read` tool** under `[tools.documents]` {enabled=false, max_bytes=65536}:
+   expose `pico_tools::documents::DocumentTool` built on the configured workspace.
+   Doctor lines: `tools.documents: enabled|disabled`,
+   `tools.orchestra: enabled agents=N mode=..`,
+   `tasks: dir=<data_dir>/tasks` (no secrets).
+5. Unknown-field rejection (`deny_unknown_fields`) respected for the new configs.
+Tests for all config parse/defaults/validation cases and doctor lines.
