@@ -38,17 +38,22 @@ From the v11 end-to-end run on the reference test VM
 
 | Measurement | Value | Approx. |
 |---|---|---|
-| Release binary (`picohermes`, v15) | 5,530,296 bytes | ~5.27 MiB |
-| One-shot run, cgroup peak | 2,793,472 bytes | ~2.66 MiB |
-| Idle daemon, RSS max | 2,320 KiB | ~2.27 MiB |
-| Idle daemon, cgroup peak | 5,287,936 bytes | ~5.04 MiB |
-| Clean SIGTERM shutdown, cgroup peak | 6,709,248 bytes | ~6.40 MiB |
-| MemAvailable min during run (95 MiB reference VM) | 14,688 kB | ~14.34 MiB |
+| Release binary (`picohermes`, v16) | 5,649,544 bytes | ~5.39 MiB |
+| One-shot run, cgroup peak | 2,891,776 bytes | ~2.76 MiB |
+| Idle daemon, RSS max | 2,008 KiB | ~1.96 MiB |
+| Idle daemon, cgroup peak | 5,615,616 bytes | ~5.36 MiB |
+| Clean SIGTERM shutdown, cgroup peak | 6,844,416 bytes | ~6.53 MiB |
+| MemAvailable min during run (95 MiB reference VM) | 12,312 kB | ~12.02 MiB |
 
-Measured on the v15 binary (ring TLS + native SSH reachable from the binary),
+Measured on the v16 binary (ring TLS + native SSH reachable from the binary),
 Docker-built artifact. Binary history: 3,955,328 B (v11), 4,212,680 B (v12),
-5,442,008 B (v14, `ssh_exec` linked in), 5,530,296 B (v15). Idle cgroup peak
-stays around 4.9–5.3 MB across all versions.
+5,442,008 B (v14, `ssh_exec` linked in), 5,530,296 B (v15), 5,649,544 B (v16).
+Idle cgroup peak stays around 4.9–5.6 MB across all versions.
+
+**Cross-compiled artifact**: `riscv64gc-unknown-linux-gnu` release binary built
+with `cross` = 4,366,760 bytes (ELF 64-bit RISC-V; not yet run on hardware).
+An `armv7-unknown-linux-gnueabihf` attempt failed in the cross image build-script
+stage and is not yet reproduced; see the build notes.
 
 **What these numbers exclude:** OS and kernel memory, filesystem/page cache
 outside the measured cgroup, init and other userspace processes, and the remote

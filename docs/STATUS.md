@@ -203,3 +203,26 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   binary **5,532,208 bytes** host / 5,530,296 bytes Docker; live VM e2e **20/20**
   (`docs/reports/low-memory-vm-e2e.md`).
 - README "What works", CLI list and "Known gaps" refreshed for v6–v15.
+
+## Wave v16 (2026-12-22) — advanced features
+
+- **Browser automation**: `pico-ext::automation` multi-step scripts (Navigate, Click,
+  Type, WaitFor, Eval, ExtractText), <= 16 steps, per-step and total timeouts, text
+  caps; `browser_run` tool wired under `[tools.browser]` (args <= 8 KiB, JSON
+  `{ok, results}`).
+- **Persistent tasks**: `pico-store::tasks` (`TaskStore`, per-task JSON 0600, 500
+  tasks max, checkpoints <= 64 KiB, corrupt files skipped and reported);
+  `picohermes tasks list|show|add|resume|abandon`; daemon startup calls
+  `recover_interrupted()` and logs `tasks: recovered=N`.
+- **Multi-agent orchestration**: `pico-agent::orchestrator` (<= 8 agents, sequential
+  or parallel capped at 4 threads, shared budget, FailFast/ContinueOnError);
+  `[tools.orchestra]` -> `delegate_agents` tool with read-only bounded sub-agents.
+- **Documents**: `pico-tools::documents` (md/json/csv/tsv/log/text/html extraction,
+  binary refusal, HTML strip without new deps); `[tools.documents]` ->
+  `document_read` confined to the workspace.
+- Doctor lines for documents/orchestra/tasks, no secrets.
+- Gates: fmt/clippy clean, workspace **938 passed / 0 failed / 1 ignored**, release
+  binary **5,647,424 bytes** host / 5,649,544 bytes Docker; live VM e2e **20/20**
+  (`docs/reports/low-memory-vm-e2e.md`).
+- Cross-compilation: `cross build --target riscv64gc-unknown-linux-gnu --bin picohermes`
+  produced a 4,366,760-byte RISC-V ELF (not yet run on hardware).
