@@ -1307,3 +1307,116 @@ Crates already on main: `pico_ext::automation` (`Step`, `Limits`, `parse_script`
    `tasks: dir=<data_dir>/tasks` (no secrets).
 5. Unknown-field rejection (`deny_unknown_fields`) respected for the new configs.
 Tests for all config parse/defaults/validation cases and doctor lines.
+
+---
+
+# Addendum v17 — launch readiness (2026-12-22)
+
+## 1. Release pipeline & publication (owner: release-ci)
+
+Paths: `.github/workflows/release.yml`, `docs/RELEASE.md`, `scripts/*` (release only).
+- Asset naming (fixed, used by the installer): `picohermes-x86_64-unknown-linux-musl`,
+  `picohermes-aarch64-unknown-linux-musl`, `picohermes-armv7-unknown-linux-musleabihf`,
+  `picohermes-riscv64gc-unknown-linux-gnu`, plus `SHA256SUMS` (sha256sum format, one line
+  per asset) and `LICENSE`/`README.md` copied into the release notes.
+- Workflow `release.yml`: triggers on `push: tags: ['v*']` and `workflow_dispatch`;
+  job 1 fmt/clippy/tests on ubuntu-latest; job 2 matrix with `cross` for the four
+  targets above (`--locked --release --bin picohermes`), uploads artifacts; job 3
+  downloads artifacts, writes `SHA256SUMS`, creates a GitHub Release for the tag with
+  `softprops/action-gh-release` or `gh release create --generate-notes`, assets attached.
+  Build `x86_64-unknown-linux-musl` via cross too (static binary, avoids GLIBC issues).
+- Publish the first release now: build `x86_64-unknown-linux-musl` locally with cross,
+  copy/collect the four binaries (riscv64gnu/armv7 musl/aarch64 musl already exist in
+  `crates`-independent build dirs — rebuild as needed), tag `v0.1.0` on current main,
+  push tag + release with `gh release create v0.1.0 --title ... --notes ... <assets>`
+  (assets must end up downloadable at
+  `https://github.com/hermespromox/picohermes/releases/download/v0.1.0/<name>` and
+  `/releases/latest/download/<name>`).
+- `docs/RELEASE.md`: how a release is cut, asset list, checksum verification command.
+
+## 2. One-command installer (owner: installer)
+
+Paths: `install.sh`, `scripts/test-installer.sh`, `docs/INSTALL.md`.
+- POSIX `sh` (`set -eu`), curl or wget+sha256sum, no sudo guessing: install dir
+  `--dir DIR` else `${XDG_BIN_HOME:-$HOME/.local/bin}`; `--version TAG` (default
+  `latest`), `--dry-run`, `--base-url URL` (default
+  `https://github.com/hermespromox/picohermes/releases`), `--uninstall`.
+- Detect OS (Linux only; clear error otherwise) and arch: `x86_64`→x86_64-unknown-linux-musl,
+  `aarch64|arm64`→aarch64-unknown-linux-musl, `armv7l|armv7*|armhf`→armv7-unknown-linux-musleabihf,
+  `riscv64`→riscv64gc-unknown-linux-gnu; unknown → exit 1 with message.
+- Download `SHA256SUMS` then the asset to a `mktemp -d`, verify sha256 (mismatch →
+  remove temp, exit 1, no install), `install -m 755` into dir, print PATH hint when the
+  dir is not on PATH.
+- `scripts/test-installer.sh`: starts a local `python3 -m http.server` serving fixture
+  assets (copy of a small test binary or `/bin/true` renamed) with a matching and a
+  mismatching `SHA256SUMS`; runs `install.sh --base-url http://127.0.0.1:PORT --dir
+  "$tmp"` for every arch via env override `PICOHERMES_TEST_ARCH` (test hook read by
+  install.sh, documented) and asserts success, mismatch refusal, unknown-arch refusal.
+- `docs/INSTALL.md`: one-liner `curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh | sh`, flags, checksum verification, first-run (`picohermes setup`).
+
+## 3. Office documents: PDF, DOCX, XLSX (owner: office-docs)
+
+Paths: `crates/pico-tools/src/documents.rs`, new `crates/pico-tools/src/office.rs`,
+`crates/pico-tools/Cargo.toml` (+ `flate2 = { version = "1", default-features = false, features = ["rust_backend"] }` only if absent; no other new dep).
+- `DocFormat` gains `Pdf`, `Docx`, `Xlsx`; `extract_bytes` sniffs `%PDF-` and zip
+  (`PK\x03\x04`, using `hint` extension `.docx/.xlsx/.pdf` to pick), binary refusal
+  unchanged for others. Encrypted/password PDFs or unsupported zip → clear error string.
+- PDF (text layer only): scan `stream...endstream` pairs, inflate `FlateDecode` where
+  present (ignore filters that are not FlateDecode; skip objects that fail to inflate),
+  extract strings from `Tj`, `TJ`, `'`, `"` operators (handle `(...)` escapes and `<hex>`
+  strings), join with spaces/newlines; bounds: ≤ 200 streams, ≤ 4 MiB inflated per
+  stream, ≤ 16 MiB total, stop at `max_bytes` with truncated. No OCR, no images,
+  no fonts/cmaps remapping (document as limitation).
+- DOCX: read `word/document.xml` from the zip, strip tags keeping `w:t` text, `w:p`→newline,
+  tabs; XLSX: `xl/sharedStrings.xml` + `xl/worksheets/sheet*.xml` (sorted by name) →
+  rows as TSV lines, columns split by `<c>` cells, values from shared strings or raw
+  `v`. Zip reader: own minimal implementation over `flate2` (local headers, central
+  directory, stored + deflate methods, ≤ 500 entries, entry ≤ 4 MiB, total 16 MiB,
+  refuse absolute/`..` names — never write to disk, read into memory only).
+- Tests with fixtures synthesized in test code (build minimal zip via `flate2` or stored
+  entries; minimal PDFs with/without FlateDecode): text extraction, truncation, image-only
+  PDF → error or empty with clear message, corrupted zip, zip bomb caps, zip slip names
+  refused, encrypted marker refused, format detection by magic and hint, existing
+  tests still pass.
+
+## 4. Integration v17 (owner: integration-v17)
+
+Paths: `crates/picohermes/**`, `crates/pico-gateway/**`.
+- Tasks auto-resume: `picohermes tasks run <id>` executes a real agent turn (own session
+  `task-<id>`, prompt = title + remaining steps); marks Running with attempts++ at start,
+  Done with checkpoint = last assistant summary (cap 64 KiB) or Failed with error;
+  refuses terminal tasks (Done/Failed) unless `--force`. Config `[tasks]
+  auto_resume=false`, `max_attempts=2`; daemon startup after `recover_interrupted()`:
+  when `auto_resume`, run interrupted/paused tasks with `attempts < max_attempts`
+  sequentially (bounded 2 concurrent max, errors logged, never crash daemon). Doctor
+  line `tasks: dir=... auto_resume=on|off max_attempts=N`. Tests with mock provider.
+- Approvals from Telegram: audit `pico-gateway` `parse_approval_command` → broker wiring
+  for daemon; if unwired, wire `/approve <id>` / `/deny <id>` and reply text; tests with
+  mock Telegram API; document in doctor/status if already wired.
+- Telegram voice notes: inbound `voice` (and `audio` with audio/* mime) → getFile →
+  download capped 10 MiB → `pico-wire::voice::transcribe` when `[voice]` configured
+  (api_key/key_file + base_url + ca_file), transcript used as the user text (prefix
+  `[voice]`), on failure reply short error text (no secrets); if `[channels.telegram]
+  voice_replies=false` default no outbound TTS; if `true`, synthesize reply via
+  `voice::speak` and send as `sendVoice` (cap 1 MiB, fallback to text on failure).
+  Tests with mock Telegram API + mock STT/TTS.
+- Doctor lines for the above; no secrets echoed.
+
+## 5. Cloud auth: AWS Bedrock SigV4 (owner: cloud-auth)
+
+Paths: `crates/pico-wire/src/sigv4.rs`, `crates/pico-wire/src/bedrock.rs`, `lib.rs`
+exports (deps: `hmac` if absent; `sha2` already present).
+- `sigv4`: `AwsCredentials{access_key, secret_key, session_token: Option<String>}`,
+  `sign_request(creds, region, service, method, url, headers, body, now_epoch_secs)`
+  returning `Authorization`, `x-amz-date`, `x-amz-content-sha256`, optional
+  `x-amz-security-token` — canonical request, string-to-sign, signing key per AWS SigV4
+  spec (HMAC-SHA256), exact test vector from AWS docs (GET iam ListUsers example) plus
+  POST variant with payload hash; no network, no clock access inside (now passed in).
+- `bedrock`: `build_converse_body(model, system: Option<&str>, messages: &[(Role, String)],
+  max_tokens, temperature) -> Result<serde_json::Value, String>` producing the Converse
+  API request body (OpenAI-ish role mapping user/assistant, system as `system:[{text}]`),
+  `parse_converse_response(&Value) -> Result<BedrockReply{text, stop_reason, input_tokens,
+  output_tokens}, String>`, `converse_endpoint(region, model_id) -> String`
+  (`https://bedrock-runtime.{region}.amazonaws.com/model/{url-encoded model}/converse`),
+  `credentials_from_env()` reading AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_SESSION_TOKEN
+  (never logging values). Unit tests for body, response, endpoint encoding, missing creds.
