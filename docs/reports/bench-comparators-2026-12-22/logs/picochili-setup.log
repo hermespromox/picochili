@@ -1,0 +1,39 @@
+setup: wrote <compbench>/work/idle-picochili-config/config.toml
+setup: telegram_enabled=false
+setup: tools web=false terminal=false ssh=false
+setup: webui_enabled=false
+picochili 0.2.0
+config: ok (<compbench>/work/idle-picochili-config/config.toml)
+data_dir: <compbench>/work/idle-picochili-config/data
+workspace: <compbench>/work/idle-picochili-config/workspace
+provider: kind=openai-compatible preset=deepseek base_url=https://llm.internalhost.net/v1 model=qwen3-8b-instruct model_turns=enabled
+telegram: configured (owner identity present)
+channels: telegram
+hosts: 0 ()
+tools.web: disabled
+tools.terminal: disabled
+tools.ssh: disabled
+memory.semantic: disabled
+voice: disabled
+telegram.voice: voice_replies=off voice=disabled
+a2a: disabled
+tools.browser: disabled
+tools.documents: disabled
+tools.orchestra: disabled
+tasks: dir=<compbench>/work/idle-picochili-config/data/tasks auto_resume=off max_attempts=2
+approvals: wired (telegram /approve /deny, webui)
+webui: disabled
+tui: available
+mcp: 0 enabled servers
+hooks: 0
+oauth: xai-oauth stored=false
+oauth: openai-codex stored=no
+failover: openai-compatible:qwen3-8b-instruct
+subagent: disabled
+attachments_dir: <compbench>/work/idle-picochili-config/data/attachments
+crate: pico-core
+crate: pico-store
+crate: pico-wire
+crate: pico-agent
+crate: pico-tools
+crate: pico-gateway

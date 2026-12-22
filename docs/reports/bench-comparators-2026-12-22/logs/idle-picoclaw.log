@@ -1,0 +1,23 @@
+
+██████╗ ██╗ ██████╗ ██████╗  ██████╗██╗      █████╗ ██╗    ██╗
+██╔══██╗██║██╔════╝██╔═══██╗██╔════╝██║     ██╔══██╗██║    ██║
+██████╔╝██║██║     ██║   ██║██║     ██║     ███████║██║ █╗ ██║
+██╔═══╝ ██║██║     ██║   ██║██║     ██║     ██╔══██║██║███╗██║
+██║     ██║╚██████╗╚██████╔╝╚██████╗███████╗██║  ██║╚███╔███╔╝
+╚═╝     ╚═╝ ╚═════╝ ╚═════╝  ╚═════╝╚══════╝╚═╝  ╚═╝ ╚══╝╚══╝
+ 
+18:45:24 WRN config ../../../../home/runner/work/picoclaw/picoclaw/pkg/config/config.go:1274 > config file not found, using default config path=<compbench>/work/idle-picoclaw-home/.picoclaw/config.json
+⚠ Warning: no default model configured; gateway started in limited mode
+18:45:24 WRN gateway ../../../../home/runner/work/picoclaw/picoclaw/pkg/gateway/gateway.go:392 > Gateway started without default model limited_mode=true
+
+📦 Agent Status:
+  • Tools: 16 loaded
+  • Skills: 0/0 available
+✓ Cron service started
+✓ Heartbeat service started
+⚠ Warning: No channels enabled
+18:45:24 WRN channels ../../../../home/runner/work/picoclaw/picoclaw/pkg/channels/manager.go:1190 > No channels enabled
+✓ Health endpoints available at http://localhost:18790/health, /ready and /reload (POST)
+✓ Gateway started on [::1]:18790
+✓ Gateway started on 127.0.0.1:18790
+Press Ctrl+C to stop
