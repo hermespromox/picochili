@@ -8,6 +8,7 @@
 //! All bounds are enforced before any network I/O so oversized requests fail
 //! locally, and the API key is never included in error messages.
 
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +27,8 @@ pub const MAX_AUDIO_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_TRANSCRIPT_BYTES: usize = 1024 * 1024;
 /// Multipart framing overhead allowance on top of the audio payload.
 const MULTIPART_OVERHEAD_BYTES: usize = 64 * 1024;
+/// Maximum trusted CA bundle size read from `ca_file`.
+const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Configuration for the voice client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub struct VoiceConfig {
     pub tts_model: String,
     pub voice: String,
     pub timeout_secs: u64,
+    /// Optional PEM file with extra trust roots for the HTTPS client.
+    pub ca_file: Option<String>,
 }
 
 impl Default for VoiceConfig {
@@ -45,6 +50,7 @@ impl Default for VoiceConfig {
             tts_model: "tts-1".to_owned(),
             voice: "alloy".to_owned(),
             timeout_secs: 60,
+            ca_file: None,
         }
     }
 }
@@ -56,6 +62,12 @@ impl VoiceConfig {
             base_url: base_url.into(),
             ..Self::default()
         }
+    }
+
+    /// Use `ca_file` as an extra PEM trust root bundle.
+    pub fn with_ca_file(mut self, ca_file: impl Into<String>) -> Self {
+        self.ca_file = Some(ca_file.into());
+        self
     }
 }
 
@@ -83,13 +95,30 @@ impl VoiceClient {
     }
 
     fn http_client(&self) -> Result<HttpClient, HttpError> {
+        let ca_pem = match &self.config.ca_file {
+            Some(path) => {
+                let meta = fs::metadata(path)
+                    .map_err(|e| HttpError::Protocol(format!("cannot read voice ca_file: {e}")))?;
+                if meta.len() > MAX_CA_FILE_BYTES {
+                    return Err(HttpError::TooLarge(format!(
+                        "voice ca_file exceeds {MAX_CA_FILE_BYTES} bytes"
+                    )));
+                }
+                Some(
+                    fs::read(path).map_err(|e| {
+                        HttpError::Protocol(format!("cannot read voice ca_file: {e}"))
+                    })?,
+                )
+            }
+            None => None,
+        };
         let limits = HttpLimits {
             stream_idle: self.timeout(),
             request_max: MAX_AUDIO_INPUT_BYTES + MULTIPART_OVERHEAD_BYTES,
             response_max: MAX_AUDIO_OUTPUT_BYTES,
             ..HttpLimits::default()
         };
-        HttpClient::new(limits, None)
+        HttpClient::new(limits, ca_pem)
     }
 
     async fn send(
@@ -396,6 +425,68 @@ mod tests {
         assert_eq!(config.voice, "alloy");
         assert_eq!(config.timeout_secs, 60);
         assert!(!config.base_url.is_empty());
+        assert_eq!(config.ca_file, None);
+
+        let with_ca = VoiceConfig::with_base_url("https://example.test/v1")
+            .with_ca_file("/tmp/custom-ca.pem");
+        assert_eq!(with_ca.ca_file.as_deref(), Some("/tmp/custom-ca.pem"));
+    }
+
+    #[test]
+    fn missing_or_unreadable_ca_file_is_rejected_before_network() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Unroutable URL: any network attempt would surface as Connect/Dns,
+        // not the local ca_file error asserted here.
+        let missing = VoiceConfig::with_base_url("https://127.0.0.1:1/v1")
+            .with_ca_file("/nonexistent/picohermes/missing-ca.pem");
+        let client = VoiceClient::new(missing, "test-key");
+        let error = runtime
+            .block_on(client.speak("hello"))
+            .expect_err("missing ca_file must fail");
+        assert!(
+            matches!(error, HttpError::Protocol(_)),
+            "unexpected {error:?}"
+        );
+        assert!(
+            error.to_string().contains("ca_file"),
+            "error should name ca_file: {error}"
+        );
+        let error = runtime
+            .block_on(client.transcribe(b"audio", "a.wav", "audio/wav"))
+            .expect_err("missing ca_file must fail");
+        assert!(
+            matches!(error, HttpError::Protocol(_)),
+            "unexpected {error:?}"
+        );
+        assert!(error.to_string().contains("ca_file"));
+
+        // A directory exists but is not readable as a file.
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let unreadable = VoiceConfig::with_base_url("https://127.0.0.1:1/v1").with_ca_file(dir);
+        let client = VoiceClient::new(unreadable, "test-key");
+        let error = runtime
+            .block_on(client.speak("hello"))
+            .expect_err("directory ca_file must fail");
+        assert!(
+            matches!(error, HttpError::Protocol(_)),
+            "unexpected {error:?}"
+        );
+        assert!(error.to_string().contains("ca_file"));
+
+        // Empty ca_file path is rejected locally as well.
+        let empty = VoiceConfig::with_base_url("https://127.0.0.1:1/v1").with_ca_file("");
+        let client = VoiceClient::new(empty, "test-key");
+        let error = runtime
+            .block_on(client.transcribe(b"audio", "a.wav", "audio/wav"))
+            .expect_err("empty ca_file must fail");
+        assert!(
+            matches!(error, HttpError::Protocol(_)),
+            "unexpected {error:?}"
+        );
+        assert!(error.to_string().contains("ca_file"));
     }
 
     #[test]

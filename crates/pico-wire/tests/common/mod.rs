@@ -158,6 +158,11 @@ impl TestServer {
         format!("https://localhost:{}{}", self.port, path)
     }
 
+    /// PEM-encoded self-signed certificate presented by this server.
+    pub fn pem(&self) -> &str {
+        &self.pem
+    }
+
     pub fn client(&self) -> HttpClient {
         self.client_with_limits(HttpLimits::default())
     }
