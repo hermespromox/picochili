@@ -67,7 +67,7 @@ impl AlertPayload {
             self.failed_checks.join(",")
         };
         let mut out = format!(
-            "PICOHERMES {kind} incident={id} host={host} alias={alias} check={check} severity={sev}\n\
+            "PICOCHILI {kind} incident={id} host={host} alias={alias} check={check} severity={sev}\n\
              opened_at={opened} detected_at={detected} last_success_at={last_success} last_success_check={last_check}\n\
              failed_checks={failed}",
             kind = self.kind.as_str(),

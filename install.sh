@@ -1,22 +1,22 @@
 #!/bin/sh
-# picohermes installer — POSIX sh, no bashisms.
+# picochili installer — POSIX sh, no bashisms.
 #
-# Test hook: set PICOHERMES_TEST_ARCH to override `uname -m` (used by
+# Test hook: set PICOCHILI_TEST_ARCH to override `uname -m` (used by
 # scripts/test-installer.sh). Not intended for normal users.
 set -eu
 
-BASE_URL="https://github.com/hermespromox/picohermes/releases"
+BASE_URL="https://github.com/hermespromox/picochili/releases"
 VERSION="latest"
 INSTALL_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 DRY_RUN=0
 UNINSTALL=0
-BIN_NAME="picohermes"
+BIN_NAME="picochili"
 
 usage() {
     cat <<EOF
 Usage: install.sh [options]
 
-Install picohermes from GitHub releases.
+Install picochili from GitHub releases.
 
 Options:
   --dir DIR        Install directory (default: \${XDG_BIN_HOME:-\$HOME/.local/bin})
@@ -27,7 +27,7 @@ Options:
   -h, --help       Show this help
 
 Environment:
-  PICOHERMES_TEST_ARCH   Override architecture detection (test hook)
+  PICOCHILI_TEST_ARCH   Override architecture detection (test hook)
 
 Install root: ${BASE_URL%/}/download/${VERSION}/<asset>
 Checksums:    ${BASE_URL%/}/download/${VERSION}/SHA256SUMS
@@ -35,13 +35,13 @@ EOF
 }
 
 die() {
-    printf 'picohermes: error: %s\n' "$*" >&2
+    printf 'picochili: error: %s\n' "$*" >&2
     exit 1
 }
 
 need_value() {
     if [ "$#" -lt 2 ]; then
-        printf 'picohermes: error: %s requires a value\n' "$1" >&2
+        printf 'picochili: error: %s requires a value\n' "$1" >&2
         exit 2
     fi
 }
@@ -94,7 +94,7 @@ while [ "$#" -gt 0 ]; do
             fi
             ;;
         -*)
-            printf 'picohermes: error: unknown option: %s\n' "$1" >&2
+            printf 'picochili: error: unknown option: %s\n' "$1" >&2
             usage >&2
             exit 2
             ;;
@@ -133,20 +133,20 @@ case "$OS" in
         ;;
 esac
 
-# Architecture detection (PICOHERMES_TEST_ARCH is the documented test hook).
-ARCH="${PICOHERMES_TEST_ARCH:-$(uname -m)}"
+# Architecture detection (PICOCHILI_TEST_ARCH is the documented test hook).
+ARCH="${PICOCHILI_TEST_ARCH:-$(uname -m)}"
 case "$ARCH" in
     x86_64|amd64)
-        ASSET="picohermes-x86_64-unknown-linux-musl"
+        ASSET="picochili-x86_64-unknown-linux-musl"
         ;;
     aarch64|arm64)
-        ASSET="picohermes-aarch64-unknown-linux-musl"
+        ASSET="picochili-aarch64-unknown-linux-musl"
         ;;
     armv7l|armv7*|armhf)
-        ASSET="picohermes-armv7-unknown-linux-musleabihf"
+        ASSET="picochili-armv7-unknown-linux-musleabihf"
         ;;
     riscv64)
-        ASSET="picohermes-riscv64gc-unknown-linux-gnu"
+        ASSET="picochili-riscv64gc-unknown-linux-gnu"
         ;;
     *)
         die "unsupported architecture '$ARCH' (supported: x86_64, aarch64/arm64, armv7l/armv7*/armhf, riscv64)"
@@ -225,7 +225,7 @@ ACTUAL="$(sha256sum "$ASSET_FILE" | awk '{ print $1 }')"
 if [ "$ACTUAL" != "$EXPECTED" ]; then
     cleanup
     TMPDIR_WORK=""
-    printf 'picohermes: error: checksum mismatch for %s\n  expected: %s\n  actual:   %s\n' \
+    printf 'picochili: error: checksum mismatch for %s\n  expected: %s\n  actual:   %s\n' \
         "$ASSET" "$EXPECTED" "$ACTUAL" >&2
     exit 1
 fi
@@ -249,4 +249,4 @@ case ":${PATH:-}:" in
         ;;
 esac
 
-printf '\nNext: run "%s setup" to configure picohermes.\n' "$BIN_NAME"
+printf '\nNext: run "%s setup" to configure picochili.\n' "$BIN_NAME"

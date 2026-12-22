@@ -24,7 +24,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// MCP protocol version sent in the `initialize` handshake.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Client name reported in `initialize`.
-pub const CLIENT_NAME: &str = "picohermes";
+pub const CLIENT_NAME: &str = "picochili";
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

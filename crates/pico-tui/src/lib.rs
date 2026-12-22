@@ -1,4 +1,4 @@
-//! Interactive terminal UI for PicoHermes.
+//! Interactive terminal UI for PicoChili.
 #![forbid(unsafe_code)]
 
 mod app;
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn renders_title_text_and_status_into_test_backend() {
         let mut app = TuiApp::new();
-        app.set_title("PicoHermes TUI");
+        app.set_title("PicoChili TUI");
         app.set_model("test-model");
         app.set_status("idle");
         app.push_user("hello render");
@@ -238,7 +238,7 @@ mod tests {
         type_str(&mut app, "draft");
 
         let screen = render(&mut app, 80, 20);
-        assert!(screen.contains("PicoHermes TUI"), "screen:\n{screen}");
+        assert!(screen.contains("PicoChili TUI"), "screen:\n{screen}");
         assert!(screen.contains("hello render"), "screen:\n{screen}");
         assert!(screen.contains("world response"), "screen:\n{screen}");
         assert!(screen.contains("test-model"), "screen:\n{screen}");

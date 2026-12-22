@@ -1,6 +1,6 @@
 # Phase 0 golden fixtures (P0.2)
 
-Sanitized, deterministic fixtures for the PicoHermes reference behavior. They are
+Sanitized, deterministic fixtures for the PicoChili reference behavior. They are
 plain JSON data, not a Cargo workspace member (`Cargo.toml` excludes `fixtures`).
 No credentials, tokens, real chat IDs, hostnames, IP addresses or user content
 appear here: identifiers are synthetic (`lab`, `session-*`, `turn-*`,

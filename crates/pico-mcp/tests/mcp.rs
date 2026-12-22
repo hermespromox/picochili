@@ -202,7 +202,7 @@ fn in_process_stdio_initialize_list_call_and_errors() {
 
                 let init = client.initialize().await.unwrap();
                 assert_eq!(init["protocolVersion"], "2025-06-18");
-                assert_eq!(init["serverInfo"]["name"], "picohermes");
+                assert_eq!(init["serverInfo"]["name"], "picochili");
                 assert!(init["capabilities"]["tools"].is_object());
 
                 let tools = client.list_tools().await.unwrap();

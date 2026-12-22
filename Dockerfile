@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# ---- Builder: locked release build of the picohermes binary ----
+# ---- Builder: locked release build of the picochili binary ----
 FROM rust:1.85-slim AS builder
 
 # The workspace pins Rust 1.100.1 in rust-toolchain.toml, and locked
@@ -20,7 +20,7 @@ WORKDIR /app
 COPY . .
 
 RUN rm -f rust-toolchain.toml \
-    && cargo build --release --locked --bin picohermes
+    && cargo build --release --locked --bin picochili
 
 # ---- Runtime: minimal Debian with CA roots, non-root user, no secrets ----
 FROM debian:bookworm-slim
@@ -28,26 +28,26 @@ FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 1000 picohermes \
-    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin picohermes \
-    && mkdir -p /etc/picohermes /var/lib/picohermes /srv/picohermes/work \
-    && chown -R picohermes:picohermes /var/lib/picohermes /srv/picohermes/work \
-    && chmod 700 /var/lib/picohermes \
+    && groupadd --gid 1000 picochili \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin picochili \
+    && mkdir -p /etc/picochili /var/lib/picochili /srv/picochili/work \
+    && chown -R picochili:picochili /var/lib/picochili /srv/picochili/work \
+    && chmod 700 /var/lib/picochili \
     && printf '%s\n' \
         'schema_version = 1' \
-        'data_dir = "/var/lib/picohermes"' \
-        'workspace = "/srv/picohermes/work"' \
+        'data_dir = "/var/lib/picochili"' \
+        'workspace = "/srv/picochili/work"' \
         '' \
         '[provider]' \
         'kind = "openai-compatible"' \
         'base_url = "https://llm.example.invalid/v1"' \
         'model = "replace-with-tested-model"' \
-        'key_file = "/etc/picohermes/secrets/model"' \
+        'key_file = "/etc/picochili/secrets/model"' \
         'context_tokens = 8192' \
         'reserve_output_tokens = 1024' \
         '' \
         '[telegram]' \
-        'token_file = "/etc/picohermes/secrets/telegram"' \
+        'token_file = "/etc/picochili/secrets/telegram"' \
         'owner_id = 123456789' \
         'chat_id = 123456789' \
         '' \
@@ -57,13 +57,13 @@ RUN apt-get update \
         'turn_timeout_secs = 180' \
         'max_calls = 16' \
         'storage_mib = 64' \
-        > /etc/picohermes/config.example.toml
+        > /etc/picochili/config.example.toml
 
-COPY --from=builder /app/target/release/picohermes /usr/local/bin/picohermes
+COPY --from=builder /app/target/release/picochili /usr/local/bin/picochili
 
-USER picohermes
-WORKDIR /srv/picohermes/work
+USER picochili
+WORKDIR /srv/picochili/work
 
-# Mount config at /etc/picohermes/config.toml, secrets at /etc/picohermes/secrets,
-# and persistent state at /var/lib/picohermes. No secrets are baked into the image.
-ENTRYPOINT ["picohermes"]
+# Mount config at /etc/picochili/config.toml, secrets at /etc/picochili/secrets,
+# and persistent state at /var/lib/picochili. No secrets are baked into the image.
+ENTRYPOINT ["picochili"]

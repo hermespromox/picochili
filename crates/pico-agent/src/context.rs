@@ -829,7 +829,7 @@ mod tests {
     fn identity() -> StableIdentity {
         StableIdentity {
             id: "owner".into(),
-            instructions: "You are PicoHermes.".into(),
+            instructions: "You are PicoChili.".into(),
         }
     }
 

@@ -37,7 +37,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:8790";
 /// Default mount path.
 pub const DEFAULT_PATH: &str = "/";
 /// Default page title.
-pub const DEFAULT_TITLE: &str = "PicoHermes";
+pub const DEFAULT_TITLE: &str = "PicoChili";
 /// Default accepted prompt size in bytes.
 pub const DEFAULT_MAX_PROMPT_BYTES: usize = 4096;
 /// Default accepted reply size in bytes.
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(config.bind, "127.0.0.1:8790");
         assert_eq!(config.path, "/");
         assert_eq!(config.secret, "");
-        assert_eq!(config.title, "PicoHermes");
+        assert_eq!(config.title, "PicoChili");
         assert_eq!(config.max_prompt_bytes, 4096);
         assert_eq!(config.max_reply_bytes, 32768);
 

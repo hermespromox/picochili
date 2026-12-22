@@ -25,7 +25,7 @@
   effects, terminal status and wording-independent semantic flags; ignores
   model wording. Exits 0 pass, 1 fail, 2 usage.
 - **`xtask cgroup -- <command...>`** — creates a fresh cgroup v2 group
-  `picohermes-<pid>-<nanos>`, sets `memory.max=33554432` and
+  `picochili-<pid>-<nanos>`, sets `memory.max=33554432` and
   `memory.swap.max=0`, verifies both read back, places the child in
   `cgroup.procs` **before exec** (safe self-exec shim handshake over Unix
   socket; no `unsafe`, no `pre_exec`), then samples every second and once
@@ -46,7 +46,7 @@
 - **`xtask inventory`** — direct workspace dependencies from
   `cargo metadata --format-version 1 --locked --offline`, ELF arch parsed from
   the binary header, `ldd` lines and `nm -D` symbol summaries for each built
-  `picohermes`/`xtask` binary found in the target directory; labels `xtask` as
+  `picochili`/`xtask` binary found in the target directory; labels `xtask` as
   host-only tool and states clearly that host inspection is not target-device
   validation.
 - **`scripts/q02-smoke.sh`** — reproducible Phase 0 smoke gate (all fixture
@@ -70,12 +70,12 @@
 ## Reproduction command and artifact location
 
 ```sh
-cd <picohermes checkout>
+cd <picochili checkout>
 export CARGO_TARGET_DIR=<shared-target-dir>
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # xtask: 9 tests passed
-cargo build --locked -p picohermes -p xtask
+cargo build --locked -p picochili -p xtask
 QA_OUT_DIR=<qa-out> scripts/q02-smoke.sh
 # negative control directly, full JSON:
 "$CARGO_TARGET_DIR/debug/xtask" negative-control
@@ -96,7 +96,7 @@ Observed artifacts from this run were written under
 | Cgroup smoke duration | 1,525–1,527 ms per run (workload hold 1,500 ms) |
 | Missing-metric failure test | Synthetic base dir with `cgroup.controllers=memory` but no metric files: exit 1, `verdict.ok=false`, 6 missing metrics listed (`memory.current`, `memory.events`, `memory.peak`, `memory.pressure`, `memory.stat`, `memory.swap.current`), cleanup error reported |
 | Cgroup-unavailable fallback | `--base-dir /sys/fs/cgroup/does-not-exist`: exit 1, exact `mkdir ...: No such file or directory (os error 2)`; negative-control fallback ran unconstrained (exit 0, 141 ms) and still `passed=false` |
-| Inventory | 3 built binaries found (`debug/picohermes` 14,461,840 B, `debug/xtask` 10,961,528 B, `release/picohermes` 485,192 B); all ELF64 x86_64 little-endian; `ldd` only `linux-vdso`, `libgcc_s`, `libc`, loader; `nm -D` defined 0, undefined 71/121/62 |
+| Inventory | 3 built binaries found (`debug/picochili` 14,461,840 B, `debug/xtask` 10,961,528 B, `release/picochili` 485,192 B); all ELF64 x86_64 little-endian; `ldd` only `linux-vdso`, `libgcc_s`, `libc`, loader; `nm -D` defined 0, undefined 71/121/62 |
 | Whole-device guest headroom | **Not measured** (no 95 MiB reference VM in this work order) |
 | Probe lateness / max gap / bytes written per day | **Not measured** (harness/simulator only; no daemon or scheduler) |
 
@@ -116,7 +116,7 @@ From the three host runs on the x86_64 build host (one representative verdict):
   },
   "measurement": {
     "cgroup_available": true,
-    "cgroup_path": "/sys/fs/cgroup/picohermes-<pid>-<nanos>",
+    "cgroup_path": "/sys/fs/cgroup/picochili-<pid>-<nanos>",
     "samples": [
       {"elapsed_ms": 0, "memory_current_bytes": 0, "memory_peak_bytes": 262144, "process_alive": true, "rss_kb": 240},
       {"elapsed_ms": 41, "memory_current_bytes": 139264, "memory_peak_bytes": 33554432, "process_alive": false, "rss_kb": null, "mem_available_kb": 32606726}
@@ -157,7 +157,7 @@ with `xtask negative-control` for the exact full schema.)
 - Passed on host: intentional 64 MiB allocation under 33,554,432-byte limit
   OOM-killed and detected; swap disabled (`swap.current=0`); missing metric
   directory rejected loudly; unavailable cgroup reported with exact error and
-  unconstrained fallback; group cleanup verified (no `/sys/fs/cgroup/picohermes-*`
+  unconstrained fallback; group cleanup verified (no `/sys/fs/cgroup/picochili-*`
   left behind).
 - Missing evidence / not yet run: 95 MiB guest cold boot x3, persistent disk and
   serial-log checks, 5-minute idle RSS, streamed-turn/tool-chain Q02 workload,

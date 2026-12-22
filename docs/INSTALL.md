@@ -1,4 +1,4 @@
-# Installing picohermes
+# Installing picochili
 
 Prebuilt Linux binaries are published on GitHub Releases for `x86_64`,
 `aarch64` (arm64), `armv7` (armhf/musl) and `riscv64` (gc, glibc). Each release
@@ -8,11 +8,11 @@ it before installing anything.
 ## One-liner
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh | sh
 ```
 
 This downloads the latest release asset for your architecture, verifies its
-SHA-256 checksum, installs `picohermes` (mode 755) to
+SHA-256 checksum, installs `picochili` (mode 755) to
 `${XDG_BIN_HOME:-$HOME/.local/bin}`, and prints a `PATH` hint if that directory
 is not on your `PATH`. No `sudo` is used or assumed.
 
@@ -21,7 +21,7 @@ Requirements: Linux, POSIX `sh`, `curl` or `wget`, and `sha256sum`.
 ## Options
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh \
   | sh -s -- [options]
 ```
 
@@ -29,15 +29,15 @@ curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/instal
 | --- | --- |
 | `--dir DIR` | Install directory (default `${XDG_BIN_HOME:-$HOME/.local/bin}`) |
 | `--version TAG` | Release tag to install, e.g. `v0.1.0` (default `latest`) |
-| `--base-url URL` | Base releases URL (default `https://github.com/hermespromox/picohermes/releases`) |
+| `--base-url URL` | Base releases URL (default `https://github.com/hermespromox/picochili/releases`) |
 | `--dry-run` | Print the resolved asset/URLs/install path; do not download or install |
-| `--uninstall` | Remove `picohermes` from the install directory |
+| `--uninstall` | Remove `picochili` from the install directory |
 | `-h`, `--help` | Show usage |
 
 You can also download the script and run it locally:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh
 sh install.sh --version v0.1.0 --dir "$HOME/.local/bin"
 ```
 
@@ -47,10 +47,10 @@ The installer maps the machine architecture to these fixed assets:
 
 | Architecture | Asset |
 | --- | --- |
-| `x86_64` | `picohermes-x86_64-unknown-linux-musl` |
-| `aarch64` / `arm64` | `picohermes-aarch64-unknown-linux-musl` |
-| `armv7l` / `armv7*` / `armhf` | `picohermes-armv7-unknown-linux-musleabihf` |
-| `riscv64` | `picohermes-riscv64gc-unknown-linux-gnu` |
+| `x86_64` | `picochili-x86_64-unknown-linux-musl` |
+| `aarch64` / `arm64` | `picochili-aarch64-unknown-linux-musl` |
+| `armv7l` / `armv7*` / `armhf` | `picochili-armv7-unknown-linux-musleabihf` |
+| `riscv64` | `picochili-riscv64gc-unknown-linux-gnu` |
 
 Other operating systems or architectures are refused with a clear error and
 exit status 1. Assets are fetched from
@@ -67,8 +67,8 @@ anything.
 To verify a release manually:
 
 ```sh
-curl -fsSLO https://github.com/hermespromox/picohermes/releases/download/v0.1.0/SHA256SUMS
-curl -fsSLO https://github.com/hermespromox/picohermes/releases/download/v0.1.0/picohermes-x86_64-unknown-linux-musl
+curl -fsSLO https://github.com/hermespromox/picochili/releases/download/v0.1.0/SHA256SUMS
+curl -fsSLO https://github.com/hermespromox/picochili/releases/download/v0.1.0/picochili-x86_64-unknown-linux-musl
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
@@ -77,10 +77,10 @@ sha256sum -c --ignore-missing SHA256SUMS
 After installing (and adding the install directory to `PATH` if prompted):
 
 ```sh
-picohermes setup
+picochili setup
 ```
 
-`setup` walks through configuration, then `picohermes doctor` can verify the
+`setup` walks through configuration, then `picochili doctor` can verify the
 installation.
 
 ## Testing the installer
@@ -94,6 +94,6 @@ verification, mismatch refusal, unknown-arch refusal, `--dry-run` and
 sh scripts/test-installer.sh
 ```
 
-The tests (and nothing else) use the `PICOHERMES_TEST_ARCH` environment
+The tests (and nothing else) use the `PICOCHILI_TEST_ARCH` environment
 variable, a documented test hook that overrides `uname -m` architecture
 detection in `install.sh`.

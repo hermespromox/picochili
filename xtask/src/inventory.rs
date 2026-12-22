@@ -2,7 +2,7 @@
 //!
 //! Reports what can actually be observed on this machine:
 //! * workspace direct dependencies from `cargo metadata` (offline, locked);
-//! * built `picohermes` and `xtask` binaries found in the target directory;
+//! * built `picochili` and `xtask` binaries found in the target directory;
 //! * ELF architecture parsed from the binary header (not assumed from host);
 //! * dynamic libraries from `ldd` and dynamic symbols from `nm`.
 //!
@@ -265,7 +265,7 @@ pub fn run_inventory(target_dir_arg: Option<PathBuf>) -> (i32, Value) {
         .unwrap_or_else(|| root.join("target"));
 
     let profiles = ["debug", "release", "release-fast"];
-    let binaries_spec = [("picohermes", "device-binary"), ("xtask", "host-tool")];
+    let binaries_spec = [("picochili", "device-binary"), ("xtask", "host-tool")];
     let mut candidates: Vec<Value> = Vec::new();
     let mut found: Vec<Value> = Vec::new();
     for profile in profiles {
@@ -285,7 +285,7 @@ pub fn run_inventory(target_dir_arg: Option<PathBuf>) -> (i32, Value) {
 
     let note = if found.is_empty() {
         format!(
-            "no built picohermes/xtask binaries found under {}; build with `cargo build --locked -p picohermes -p xtask` and rerun inventory",
+            "no built picochili/xtask binaries found under {}; build with `cargo build --locked -p picochili -p xtask` and rerun inventory",
             target_dir.display()
         )
     } else {

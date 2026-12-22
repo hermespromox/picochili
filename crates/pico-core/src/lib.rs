@@ -1,7 +1,7 @@
 //! Typed events, budgets, cancellation, clock and pure turn state transitions.
 #![forbid(unsafe_code)]
 
-/// Crate marker used by `picohermes doctor`.
+/// Crate marker used by `picochili doctor`.
 pub const CRATE: &str = "pico-core";
 
 pub mod cancel;

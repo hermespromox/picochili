@@ -16,7 +16,7 @@ pub mod scheduler_service;
 pub mod telegram;
 pub mod webhook_channel;
 
-/// Crate marker used by `picohermes doctor`.
+/// Crate marker used by `picochili doctor`.
 pub const CRATE: &str = "pico-gateway";
 
 pub use clock::{Clock, ManualClock};

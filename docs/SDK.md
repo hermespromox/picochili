@@ -1,13 +1,13 @@
-# PicoHermes Rust SDK
+# PicoChili Rust SDK
 
-PicoHermes is a Cargo workspace of library crates plus the `picohermes` binary.
+PicoChili is a Cargo workspace of library crates plus the `picochili` binary.
 You can depend on the workspace directly from Git and use the crates as a
 library. The crates are `#![forbid(unsafe_code)]`, use bounded I/O and budgets,
 and expose no global state. TLS uses `rustls` with the audited, maintained `ring`
 provider by default (third-party C/assembly allowed for security-critical
 dependencies); the pure-Rust `rustcrypto` provider is an opt-in experiment.
 
-> Status: the workspace has not been published to crates.io. `picohermes`,
+> Status: the workspace has not been published to crates.io. `picochili`,
 > `pico-agent` and `pico-wire` are available via Git dependency as shown below.
 > The snippets in this document match the public APIs in `crates/`; they were
 > compiled with `cargo check` in a scratch crate against this workspace on
@@ -25,41 +25,41 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-picohermes = { git = "https://github.com/hermespromox/picohermes" }
-pico-agent = { git = "https://github.com/hermespromox/picohermes" }
-pico-wire = { git = "https://github.com/hermespromox/picohermes" }
+picochili = { git = "https://github.com/hermespromox/picochili" }
+pico-agent = { git = "https://github.com/hermespromox/picochili" }
+pico-wire = { git = "https://github.com/hermespromox/picochili" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 ```
 
-For a local checkout, replace the URLs with `path = "../picohermes/crates/<crate>"`.
+For a local checkout, replace the URLs with `path = "../picochili/crates/<crate>"`.
 When depending on a Git branch, pin it with `branch = "..."` or `rev = "..."`.
 
 Crate roles:
 
 | Crate | Use it for |
 |---|---|
-| `picohermes` | Full CLI/config/run pipeline as a library: load config, execute a persisted turn (`config`, `paths`, `run` modules). |
+| `picochili` | Full CLI/config/run pipeline as a library: load config, execute a persisted turn (`config`, `paths`, `run` modules). |
 | `pico-agent` | Provider-neutral turn loop, context planning, tool-call assembly, retries/cancellation/repeat limits. |
 | `pico-wire` | Bounded TLS/HTTP/1.1 client, SSE codec, OpenAI-compatible/Anthropic/Gemini/Telegram clients and optional host-monitoring API client. |
 
-## `picohermes`: persisted turn with a config file
+## `picochili`: persisted turn with a config file
 
-`picohermes::config::Config` parses a `config.toml` (see
+`picochili::config::Config` parses a `config.toml` (see
 `config.example.toml` in the container image and
-`docs/spec/PicoHermes-Spec.md`). `picohermes::run::execute_turn` runs one turn
-using the same pipeline as `picohermes run` and persists it in `data_dir`.
+`docs/spec/PicoChili-Spec.md`). `picochili::run::execute_turn` runs one turn
+using the same pipeline as `picochili run` and persists it in `data_dir`.
 `RunError` does not implement `std::error::Error`; inspect its fields `kind`,
 `message`, and `exit`.
 
 ```rust
-use picohermes::config::Config;
-use picohermes::paths::RuntimePaths;
-use picohermes::run::execute_turn;
+use picochili::config::Config;
+use picochili::paths::RuntimePaths;
+use picochili::run::execute_turn;
 
 #[tokio::main]
 async fn main() {
-    let config = match Config::load(std::path::Path::new("/etc/picohermes/config.toml")) {
+    let config = match Config::load(std::path::Path::new("/etc/picochili/config.toml")) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("config error: {error}");

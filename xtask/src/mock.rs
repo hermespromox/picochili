@@ -1,6 +1,6 @@
 //! In-process mock HTTPS servers for `xtask mem` (host-only).
 //!
-//! Mirrors the approach used by `crates/picohermes/tests/common/mod.rs`
+//! Mirrors the approach used by `crates/picochili/tests/common/mod.rs`
 //! (rcgen self-signed certificate for `localhost`, tokio-rustls acceptor on
 //! 127.0.0.1:0) but lives inside xtask so the measurer owns its own servers.
 

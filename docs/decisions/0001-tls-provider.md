@@ -6,7 +6,7 @@
 
 ## Superseding decision (2026-12-22, Addendum v13)
 
-The dependency policy changed: PicoHermes code stays 100% Rust (`#![forbid(unsafe_code)]`)
+The dependency policy changed: PicoChili code stays 100% Rust (`#![forbid(unsafe_code)]`)
 and ships as a single standalone binary, but third-party crates may use C/assembly when
 they are well-maintained, security-critical and standard (rustls + ring, russh + ring).
 Audited/maintained dependencies are preferred over language purity; unaudited or exotic
@@ -83,9 +83,9 @@ Selection gate: maintained provider, compatible license and attribution, require
 
 Verification on branch `feat/tls-rust` with a shared `CARGO_TARGET_DIR` (`--locked`):
 
-- `cargo test --workspace`: **573 passed, 0 failed, 1 ignored** across 51 test binaries. `pico-wire` unit tests: **142 passed** including `tls::tests::provider_is_compiled_in`, certificate/hostname rejection cases and `hundred_sequential_local_tls_round_trips`; `picohermes` `tests/e2e.rs`: **11 passed**.
+- `cargo test --workspace`: **573 passed, 0 failed, 1 ignored** across 51 test binaries. `pico-wire` unit tests: **142 passed** including `tls::tests::provider_is_compiled_in`, certificate/hostname rejection cases and `hundred_sequential_local_tls_round_trips`; `picochili` `tests/e2e.rs`: **11 passed**.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean. `cargo fmt --all --check`: clean.
-- `cargo build --release --locked --bin picohermes`: succeeded (52.0 s); release binary **3,228,072 bytes (~3.08 MiB)**, dynamically linked only to `libgcc_s` and `libc`.
+- `cargo build --release --locked --bin picochili`: succeeded (52.0 s); release binary **3,228,072 bytes (~3.08 MiB)**, dynamically linked only to `libgcc_s` and `libc`.
 - Dependency inventory (`cargo tree -p pico-wire -e features,normal,build --locked`): **no `ring`, `aws-lc`, `openssl`, `cc` or other C/assembly crate in the pure default tree.** A plain `cargo tree -p pico-wire -e features` also visits `ring v0.17.14`/`cc v1.15.0` solely through the **dev-dependency** `rcgen 0.14` (`features = ["crypto", "pem", "ring"]`) used to generate test certificates; it is not a normal or build dependency and is absent from the release binary (`grep -c ring` in release build log = 0).
 - Latency note: debug `tls::tests` (including 100 sequential local TLS round trips and rejection fixtures) finished in **5.37 s**; no new latency regression observed in workspace/e2e runs. No live public-endpoint latency benchmark was run in this task.
 

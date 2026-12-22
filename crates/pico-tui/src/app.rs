@@ -86,7 +86,7 @@ impl TuiApp {
     /// Create an empty application.
     pub fn new() -> Self {
         Self {
-            title: "PicoHermes".to_string(),
+            title: "PicoChili".to_string(),
             model: "default".to_string(),
             status: "ready".to_string(),
             messages: Vec::new(),

@@ -1,6 +1,6 @@
-# Hardware guide — where PicoHermes can run
+# Hardware guide — where PicoChili can run
 
-PicoHermes is a single stripped Rust binary aimed at very small Linux systems.
+PicoChili is a single stripped Rust binary aimed at very small Linux systems.
 The reference test environment is a 95 MiB RAM guest with a 32 MiB cgroup cap;
 the cheapest single-board computers (SBCs) sit lower still, at 64 MB of RAM.
 This page lists realistic low-cost targets, states the measured memory budget
@@ -8,7 +8,7 @@ honestly, and gives cross-compile and minimal-rootfs recipes.
 
 > **Status:** the memory numbers below were measured on the x86_64 reference
 > test VM. Cross-compilation for ARM and RISC-V is covered by CI smoke builds
-> (compile only, not executed). PicoHermes has **not yet been validated on
+> (compile only, not executed). PicoChili has **not yet been validated on
 > physical 64 MB boards** — see [First boot checklist](#first-boot-checklist)
 > when you try one.
 
@@ -38,7 +38,7 @@ From the v11 end-to-end run on the reference test VM
 
 | Measurement | Value | Approx. |
 |---|---|---|
-| Release binary (`picohermes`, v16) | 5,649,544 bytes | ~5.39 MiB |
+| Release binary (`picochili`, v16) | 5,649,544 bytes | ~5.39 MiB |
 | One-shot run, cgroup peak | 2,891,776 bytes | ~2.76 MiB |
 | Idle daemon, RSS max | 2,008 KiB | ~1.96 MiB |
 | Idle daemon, cgroup peak | 5,615,616 bytes | ~5.36 MiB |
@@ -89,12 +89,12 @@ These are the same targets built by the `cross-smoke` job in
 ```sh
 cargo install cross --locked   # needs Docker or Podman
 
-cross build --release --locked --target riscv64gc-unknown-linux-gnu --bin picohermes
-cross build --release --locked --target armv7-unknown-linux-gnueabihf --bin picohermes
-cross build --release --locked --target aarch64-unknown-linux-gnu --bin picohermes
+cross build --release --locked --target riscv64gc-unknown-linux-gnu --bin picochili
+cross build --release --locked --target armv7-unknown-linux-gnueabihf --bin picochili
+cross build --release --locked --target aarch64-unknown-linux-gnu --bin picochili
 ```
 
-Artifacts land in `target/<target>/release/picohermes`.
+Artifacts land in `target/<target>/release/picochili`.
 
 > **glibc compatibility:** a binary built against a newer glibc will not start
 > on an older rootfs (e.g. Buildroot or Debian stable). The v11 reference binary
@@ -108,12 +108,12 @@ Musl builds avoid the target's glibc version entirely and are the recommended
 option for minimal rootfs images:
 
 ```sh
-cross build --release --locked --target riscv64gc-unknown-linux-musl --bin picohermes
-cross build --release --locked --target armv7-unknown-linux-musleabihf --bin picohermes
-cross build --release --locked --target aarch64-unknown-linux-musl --bin picohermes
+cross build --release --locked --target riscv64gc-unknown-linux-musl --bin picochili
+cross build --release --locked --target armv7-unknown-linux-musleabihf --bin picochili
+cross build --release --locked --target aarch64-unknown-linux-musl --bin picochili
 ```
 
-Confirm the result with `file target/<target>/release/picohermes` (expect
+Confirm the result with `file target/<target>/release/picochili` (expect
 "statically linked" for musl) before copying it to the board.
 
 ### Size-trimming feature flags (advanced)
@@ -128,7 +128,7 @@ The default build already pulls in the features most users need:
 
 Disabling these can shave some binary size, but `--no-default-features` is
 **per crate** and does not propagate through a plain
-`cargo build -p picohermes`: the umbrella binary still pulls each crate with its
+`cargo build -p picochili`: the umbrella binary still pulls each crate with its
 defaults unless the workspace dependency is edited. Treat this as an advanced
 size experiment only:
 
@@ -154,43 +154,43 @@ avoid extra daemons.
 Run the daemon as an unprivileged user. On busybox/Alpine systems:
 
 ```sh
-addgroup -S picohermes
-adduser -S -G picohermes -h /var/lib/picohermes -s /sbin/nologin picohermes
+addgroup -S picochili
+adduser -S -G picochili -h /var/lib/picochili -s /sbin/nologin picochili
 
-install -d -m 0750 -o root -g picohermes /etc/picohermes
-install -d -m 0700 -o picohermes -g picohermes /etc/picohermes/secrets
-install -d -m 0700 -o picohermes -g picohermes /var/lib/picohermes
-install -d -m 0750 -o picohermes -g picohermes /srv/picohermes/work
+install -d -m 0750 -o root -g picochili /etc/picochili
+install -d -m 0700 -o picochili -g picochili /etc/picochili/secrets
+install -d -m 0700 -o picochili -g picochili /var/lib/picochili
+install -d -m 0750 -o picochili -g picochili /srv/picochili/work
 
-install -m 0755 picohermes /usr/local/bin/picohermes
+install -m 0755 picochili /usr/local/bin/picochili
 ```
 
 Secrets (`key_file`, `token_file`) must be regular files readable only by the
-service user (mode `0600`). Keep `data_dir` (`/var/lib/picohermes`) writable by
+service user (mode `0600`). Keep `data_dir` (`/var/lib/picochili`) writable by
 the service user; persistent sessions, workspace state, `status.json`, outbox,
 and telegram/scheduler state live there.
 
 ### Configuration
 
-Place a minimal configuration at `/etc/picohermes/config.toml` (start from
-`/etc/picohermes/config.example.toml` in the Docker image, or the example
+Place a minimal configuration at `/etc/picochili/config.toml` (start from
+`/etc/picochili/config.example.toml` in the Docker image, or the example
 below). Replace every placeholder and keep secrets in separate files:
 
 ```toml
 schema_version = 1
-data_dir = "/var/lib/picohermes"
-workspace = "/srv/picohermes/work"
+data_dir = "/var/lib/picochili"
+workspace = "/srv/picochili/work"
 
 [provider]
 kind = "openai-compatible"
 base_url = "https://llm.example.invalid/v1"
 model = "replace-with-tested-model"
-key_file = "/etc/picohermes/secrets/model"
+key_file = "/etc/picochili/secrets/model"
 context_tokens = 8192
 reserve_output_tokens = 1024
 
 [telegram]
-token_file = "/etc/picohermes/secrets/telegram"
+token_file = "/etc/picochili/secrets/telegram"
 owner_id = 123456789
 chat_id = 123456789
 
@@ -210,53 +210,53 @@ package for public provider and channel endpoints such as
 `api.telegram.org`. Install `ca-certificates` (or copy a bundle to
 `/etc/ssl/certs/ca-certificates.crt`) only if other userland tools need it.
 
-For private/self-signed endpoints, PicoHermes adds extra roots from the
+For private/self-signed endpoints, PicoChili adds extra roots from the
 `ca_file` path in the relevant config section (for example `[provider]`,
 Telegram/channel sections, or `[[hosts]]`). Ship that PEM bundle as a `0644`
 file readable by the service user (for example
-`/etc/picohermes/ca/picohermes-ca.pem`) and point `ca_file` at it. Certificate
+`/etc/picochili/ca/picochili-ca.pem`) and point `ca_file` at it. Certificate
 and hostname verification is always enforced.
 
 ### Init: systemd unit
 
 ```ini
-# /etc/systemd/system/picohermes.service
+# /etc/systemd/system/picochili.service
 [Unit]
-Description=PicoHermes agent daemon
+Description=PicoChili agent daemon
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=picohermes
-Group=picohermes
-ExecStart=/usr/local/bin/picohermes daemon --config /etc/picohermes/config.toml
+User=picochili
+Group=picochili
+ExecStart=/usr/local/bin/picochili daemon --config /etc/picochili/config.toml
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/picohermes /srv/picohermes/work
+ReadWritePaths=/var/lib/picochili /srv/picochili/work
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Enable with `systemctl enable --now picohermes`.
+Enable with `systemctl enable --now picochili`.
 
 ### Init: busybox / Buildroot
 
 ```sh
 #!/bin/sh
-# /etc/init.d/S99picohermes
-DAEMON=/usr/local/bin/picohermes
-CONF=/etc/picohermes/config.toml
-PIDFILE=/var/run/picohermes.pid
+# /etc/init.d/S99picochili
+DAEMON=/usr/local/bin/picochili
+CONF=/etc/picochili/config.toml
+PIDFILE=/var/run/picochili.pid
 
 case "$1" in
   start)
     start-stop-daemon -S -b -m -p "$PIDFILE" \
-      -c picohermes:picohermes -x "$DAEMON" -- daemon --config "$CONF"
+      -c picochili:picochili -x "$DAEMON" -- daemon --config "$CONF"
     ;;
   stop)
     start-stop-daemon -K -p "$PIDFILE" -R 10
@@ -271,29 +271,29 @@ esac
 ```
 
 If your busybox lacks `start-stop-daemon -c`, launch through
-`su -s /bin/sh picohermes -c "/usr/local/bin/picohermes daemon --config $CONF"`
+`su -s /bin/sh picochili -c "/usr/local/bin/picochili daemon --config $CONF"`
 instead. OpenWrt images without busybox init can use a procd script under
-`/etc/init.d/`; run the same command as user `picohermes`.
+`/etc/init.d/`; run the same command as user `picochili`.
 
 ## First boot checklist
 
 1. **Architecture and binary:** `uname -m` matches the build target
-   (`riscv64`, `armv7l`, `aarch64`); `picohermes --help` runs from the target
+   (`riscv64`, `armv7l`, `aarch64`); `picochili --help` runs from the target
    rootfs.
 2. **Clock:** time is synchronized (NTP or manual `date`). TLS validation fails
    with a large clock skew.
 3. **Network and DNS:** outbound TCP 443 to your provider and channel endpoints
    works (for Telegram, `api.telegram.org`); DNS resolves from the board.
-4. **Permissions:** `/etc/picohermes`, `/etc/picohermes/secrets/*`,
-   `/var/lib/picohermes`, and `/srv/picohermes/work` exist with the modes
-   above; run the service as `picohermes`, not root.
-5. **Config check:** `picohermes doctor --config /etc/picohermes/config.toml`
+4. **Permissions:** `/etc/picochili`, `/etc/picochili/secrets/*`,
+   `/var/lib/picochili`, and `/srv/picochili/work` exist with the modes
+   above; run the service as `picochili`, not root.
+5. **Config check:** `picochili doctor --config /etc/picochili/config.toml`
    reports no configuration/permission errors.
 6. **One-shot smoke test:** run a single prompt with
-   `picohermes run --prompt "Reply with OK" --config /etc/picohermes/config.toml`
+   `picochili run --prompt "Reply with OK" --config /etc/picochili/config.toml`
    against a reachable remote provider, then inspect `exit code`, `status.json`,
    and the session under `data_dir`.
-7. **Daemon and memory:** start the service, check `picohermes status --json`,
+7. **Daemon and memory:** start the service, check `picochili status --json`,
    and compare actual RSS/cgroup usage with the budget above. Confirm no OOM in
    the kernel log (`dmesg | grep -i oom`).
 8. **Clean shutdown:** send SIGTERM, verify the daemon exits in a few seconds

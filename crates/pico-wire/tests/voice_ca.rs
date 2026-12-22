@@ -12,7 +12,7 @@ fn temp_ca_path() -> std::path::PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "picohermes-voice-ca-{}-{nanos}.pem",
+        "picochili-voice-ca-{}-{nanos}.pem",
         std::process::id()
     ))
 }

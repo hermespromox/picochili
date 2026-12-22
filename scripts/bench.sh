@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Reproducible local benchmark for PicoHermes (launch extras, v17b).
+# Reproducible local benchmark for PicoChili (launch extras, v17b).
 # Measures real values on the build host and prints a markdown table.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-if [[ -z "${PICOHERMES_BENCH_BIN:-}" ]]; then
-  if [[ -x "${REPO_DIR}/target/release/picohermes" ]]; then
-    BIN="${REPO_DIR}/target/release/picohermes"
+if [[ -z "${PICOCHILI_BENCH_BIN:-}" ]]; then
+  if [[ -x "${REPO_DIR}/target/release/picochili" ]]; then
+    BIN="${REPO_DIR}/target/release/picochili"
   else
-    echo "error: no release binary found; build with: cargo build --release --locked --bin picohermes" >&2
+    echo "error: no release binary found; build with: cargo build --release --locked --bin picochili" >&2
     exit 1
   fi
 else
-  BIN="$PICOHERMES_BENCH_BIN"
+  BIN="$PICOCHILI_BENCH_BIN"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/picohermes-bench.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/picochili-bench.XXXXXX")"
 MOCK_PID=""
 DAEMON_PID=""
 CG_DIR=""
@@ -102,7 +102,7 @@ read -r DOCTOR_MEDIAN_MS DOCTOR_P95_MS < <(median_ms "doctor" 20 "$BIN" doctor -
 # Start the daemon *inside* a fresh child cgroup (move-before-exec) so all
 # post-exec allocations are charged there; moving an already-running process
 # in cgroup v2 leaves earlier page charges in its old cgroup.
-CG_DIR="/sys/fs/cgroup/picohermes-bench-$$"
+CG_DIR="/sys/fs/cgroup/picochili-bench-$$"
 CG_OK=0
 if mkdir "$CG_DIR" 2>/dev/null; then
   echo "+memory" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
@@ -145,7 +145,7 @@ CG_DIR=""
 # (rustls rejects a CA certificate used directly as the server end entity.)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout "${WORK}/ca.key" -out "${WORK}/ca.crt" \
-  -subj "/CN=PicoHermes Bench CA" \
+  -subj "/CN=PicoChili Bench CA" \
   -addext "basicConstraints=critical,CA:TRUE" >/dev/null 2>&1
 openssl req -newkey rsa:2048 -nodes \
   -keyout "${WORK}/mock.key" -out "${WORK}/mock.csr" \
@@ -243,7 +243,7 @@ RUN_RSS_MIB="$(python3 -c "print(f'{$RUN_RSS_KB/1024:.2f}')")"
 
 echo "| Measurement | Value |"
 echo "|---|---|"
-echo "| Binary size (\`picohermes\` release) | ${BIN_SIZE} bytes (~${BIN_MIB} MiB) |"
+echo "| Binary size (\`picochili\` release) | ${BIN_SIZE} bytes (~${BIN_MIB} MiB) |"
 echo "| Binary SHA-256 | \`${BIN_SHA}\` |"
 echo "| \`--version\` startup, median of 20 runs | ${VERSION_MEDIAN_MS} ms (p95 ${VERSION_P95_MS} ms) |"
 echo "| \`doctor --config <minimal>\` startup, median of 20 runs | ${DOCTOR_MEDIAN_MS} ms (p95 ${DOCTOR_P95_MS} ms) |"

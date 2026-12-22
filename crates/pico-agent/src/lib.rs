@@ -38,7 +38,7 @@ pub use turn::{
     MAX_TOOL_ARGUMENT_BYTES, MAX_TOOL_OUTPUT_EXPOSED_BYTES, MAX_USER_INPUT_BYTES, RETRY_BASE_DELAY,
 };
 
-/// Crate marker used by `picohermes doctor` until real functionality lands.
+/// Crate marker used by `picochili doctor` until real functionality lands.
 pub const CRATE: &str = "pico-agent";
 
 #[cfg(test)]

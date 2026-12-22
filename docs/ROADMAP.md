@@ -1,9 +1,9 @@
-# PicoHermes — roadmap and architecture (repositioned)
+# PicoChili — roadmap and architecture (repositioned)
 
 > A full-featured, ultra-lightweight AI agent framework written entirely in Rust,
 > designed to run on devices with as little as 100 MB of RAM.
 
-PicoHermes is no longer positioned as a Telegram + host monitoring companion. It is a
+PicoChili is no longer positioned as a Telegram + host monitoring companion. It is a
 general-purpose open-source AI agent framework: the **core stays ≤ 100 MB RAM**
 (non-negotiable), everything heavy is an opt-in Cargo feature and may run remotely.
 Hermes Agent is the behavioural reference; Host monitoring is one optional extension.
@@ -21,7 +21,7 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 | `pico-mcp` | MCP client + server (JSON-RPC 2.0, stdio + Streamable HTTP) | P0, new |
 | `pico-tui` | Interactive terminal UI | P0, new |
 | `pico-ext` | Extensions: plugins/hooks, browser (CDP), A2A, STT/TTS, web UI | P2 |
-| `picohermes` | Binary, CLI, config, lifecycle, doctor | default umbrella |
+| `picochili` | Binary, CLI, config, lifecycle, doctor | default umbrella |
 | `xtask` | Host-only QA, replay, memory reports, packaging | dev |
 
 ## Remaining functional roadmap
@@ -33,8 +33,8 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 | Interactive TUI | P0 | `pico-tui`, `feature = "tui"` | pure Rust, bounded redraws, streaming text, tool timeline, `/commands` |
 | Web search + HTTP navigation | P0 | `pico-tools`, `feature = "web"` | `web_fetch` (bounded, HTML→text) + `web_search` (Brave / SearXNG-compatible), SSRF guard |
 | TLS (rustls + ring) | P0 | `pico-wire` default provider | `rustls` + `ring` default; pure-Rust `rustcrypto` opt-in experimental; verification never disabled |
-| OAuth + LLM subscriptions | P0 | `pico-wire::oauth`, `picohermes` | device-code / browser callback; token store 0600 + refresh; no secrets in logs |
-| Automatic provider failover | P1 | `picohermes` provider chain | ordered list, transient-only failover, bounded cooldown |
+| OAuth + LLM subscriptions | P0 | `pico-wire::oauth`, `picochili` | device-code / browser callback; token store 0600 + refresh; no secrets in logs |
+| Automatic provider failover | P1 | `picochili` provider chain | ordered list, transient-only failover, bounded cooldown |
 | Sub-agents / delegation | P1 | `pico-agent` | separate contexts, shared parent budget, recursion denied by default |
 | Native SSH client | P1 | `pico-tools`, `feature = "ssh"` | `russh` + `ring` (no longer blocked under the v13 policy); pinned host keys |
 | Plugin + hook system | P1 | `pico-ext`, `feature = "plugins"` | manifest, isolated hooks (before/after turn/tool), no dynamic native loading |
@@ -48,14 +48,14 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 
 ## Distribution
 
-- `cargo install picohermes` (default features = core + CLI + Telegram).
+- `cargo install picochili` (default features = core + CLI + Telegram).
 - Release binaries: Linux, Windows, macOS; x86-64, ARM64, ARMv7, RISC-V — full
   matrix requires CI cross-builds (not yet available here).
 - Minimal Docker image (distroless/static base).
 - Hardware targets: cheap Linux SBCs down to 64 MB RAM; see
   [`HARDWARE.md`](HARDWARE.md). Demonstration on a 64 MB RISC-V board is
   unscheduled.
-- Docs + Rust SDK (library crates callable directly: `picohermes::run_turn`).
+- Docs + Rust SDK (library crates callable directly: `picochili::run_turn`).
 - Import/migration: `import-hermes` (done) and OpenClaw importer (planned).
 
 ## Milestones
@@ -98,7 +98,7 @@ default; 820 tests green at the v12/v13 merge; live reference-VM e2e 20/20):
 - TUI completion (approval prompts `/approve` / `/deny`, tool events).
 - OpenAI Codex native authentication.
 - Semantic memory refreshed automatically (index updated after turns/sessions).
-- `picohermes setup` configuration wizard.
+- `picochili setup` configuration wizard.
 
 ### v16 — Advanced features
 - Full browser automation (multi-step, not just navigate/eval).

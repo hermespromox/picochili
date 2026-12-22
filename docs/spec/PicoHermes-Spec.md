@@ -1,4 +1,4 @@
-# PicoHermes | Engineering specification
+# PicoChili | Engineering specification
 
 > Reference spec, kept for history.
 
@@ -6,7 +6,7 @@
 
 Build a single-user Rust agent that runs continuously on a Linux device with **100,000,000 bytes of physical RAM**. The first deployment monitors a separate host over an optional host-monitoring extension (HTTP API probe, disabled by default), answers questions over Telegram, remembers decisions and reuses procedures. It must keep monitoring when the model, WAN or monitored host becomes unavailable.
 
-The principal engineering risk is memory at peak load. Prove a complete HTTPS round trip under a hard limit before investing in broad compatibility. All numbers below are design requirements or experiments. No PicoHermes benchmark has been run.
+The principal engineering risk is memory at peak load. Prove a complete HTTPS round trip under a hard limit before investing in broad compatibility. All numbers below are design requirements or experiments. No PicoChili benchmark has been run.
 
 ## 1. Product contract
 
@@ -79,7 +79,7 @@ Start a fresh Cargo workspace. Use upstream Hermes as the behavioral reference a
 | pico-agent | Runtime | Context planning, model loop, tool/result pairing |
 | pico-tools | Integrations | Schemas, permissions, file access, host-monitoring probes |
 | pico-gateway | Integrations | Telegram, scheduler, incident and delivery queues |
-| picohermes | Platform | CLI, configuration, lifecycle, diagnostics |
+| picochili | Platform | CLI, configuration, lifecycle, diagnostics |
 | xtask and fixtures | QA | Host-only replay, fault injection, VM and memory reports |
 
 Use one process, one current-thread async runtime and a bounded storage worker for blocking I/O. Limit blocking thread creation explicitly. Measure stack usage on the smallest CPU. Use a single state writer. Never hold a storage lock across a network await. Timers, cancellation and probes must progress while a model request is suspended. Give critical events priority with fairness for queued turns. Use monotonic time for deadlines and UTC for persisted schedules.
@@ -207,15 +207,15 @@ Add one feature at a time behind an opt-in Cargo feature. Repeat qualification f
 These are interfaces to implement. All commands should support machine-readable errors and avoid printing credentials.
 
 ```sh
-picohermes doctor
-picohermes run --prompt "Summarize the last incident"
-picohermes daemon --config /etc/picohermes/config.toml
-picohermes status --json
-picohermes sessions list
-picohermes import-hermes --from /media/hermes-copy --dry-run
-picohermes skills diff pending-01
-picohermes skills approve pending-01
-picohermes probe --host lab --once
+picochili doctor
+picochili run --prompt "Summarize the last incident"
+picochili daemon --config /etc/picochili/config.toml
+picochili status --json
+picochili sessions list
+picochili import-hermes --from /media/hermes-copy --dry-run
+picochili skills diff pending-01
+picochili skills approve pending-01
+picochili probe --host lab --once
 ```
 
 Use a permission-restricted local Unix socket when the daemon owns the store. Offline commands acquire the same exclusive lock. Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavailable, 5 resource limit, 6 storage/recovery fault. Reject unknown config keys. Redact secrets even on debug logging.
@@ -224,19 +224,19 @@ Use a permission-restricted local Unix socket when the daemon owns the store. Of
 
 ```toml
 schema_version = 1
-data_dir = "/var/lib/picohermes"
-workspace = "/srv/picohermes/work"
+data_dir = "/var/lib/picochili"
+workspace = "/srv/picochili/work"
 
 [provider]
 kind = "openai-compatible"
 base_url = "https://llm.example.invalid/v1"
 model = "replace-with-tested-model"
-key_file = "/etc/picohermes/secrets/model"
+key_file = "/etc/picochili/secrets/model"
 context_tokens = 8192
 reserve_output_tokens = 1024
 
 [telegram]
-token_file = "/etc/picohermes/secrets/telegram"
+token_file = "/etc/picochili/secrets/telegram"
 owner_id = 123456789
 chat_id = 123456789
 
@@ -251,8 +251,8 @@ storage_mib = 64
 alias = "lab"
 url = "https://monitor.example.invalid"
 node = "node-a"
-ca_file = "/etc/picohermes/monitoring-ca.pem"
-token_file = "/etc/picohermes/secrets/monitoring-token"
+ca_file = "/etc/picochili/monitoring-ca.pem"
+token_file = "/etc/picochili/secrets/monitoring-token"
 interval_secs = 30
 failures_to_open = 3
 successes_to_close = 2

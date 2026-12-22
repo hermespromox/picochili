@@ -1,7 +1,7 @@
 //! Versioned segmented JSONL store with checksums, chunking, indexes,
 //! recovery, quotas and durable snapshots.
 //!
-//! This crate owns the on-disk session log for PicoHermes. It is strictly
+//! This crate owns the on-disk session log for PicoChili. It is strictly
 //! safe Rust (`#![forbid(unsafe_code)]`) and has no SQLite or C dependencies.
 
 #![forbid(unsafe_code)]
@@ -46,7 +46,7 @@ pub use store::{
 };
 pub use summary::{SummaryInput, SummaryRecord, MAX_SUMMARY_BYTES};
 
-/// Crate marker retained for `picohermes doctor`.
+/// Crate marker retained for `picochili doctor`.
 pub const CRATE: &str = "pico-store";
 
 #[cfg(test)]

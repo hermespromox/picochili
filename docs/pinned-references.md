@@ -20,7 +20,7 @@ The Lumio repository's `README.md` states that its reference baseline is `NousRe
 | `NousResearch/hermes-agent` | `LICENSE` begins `MIT License`, `Copyright (c) 2025 Nous Research`. The same file appends a `Third-Party Credentials and Fork Notice`: forks/redistributions need their own Google Cloud OAuth client and may not reuse Nous Research's registered client credentials; the MIT grant covers source code and does not grant those credentials. GitHub's license API reports `NOASSERTION` because of the appended notice. | MIT terms for the source code, plus a non-MIT notice on OAuth credentials. Preserve both the MIT notice and the credential notice if any code is adapted. |
 | `Lumio-Research/hermes-agent-rs` | `LICENSE` is `MIT License`, `Copyright (c) 2026 Lumio Research`; GitHub license API reports `MIT`. README says `MIT — see LICENSE` and credits Hermes Agent by Nous Research. | MIT. |
 
-Attribution note: PicoHermes must not import upstream code until license, attribution, dependency cost and fixture compatibility are checked (Spec §3). Lumio's `rusqlite`/bundled SQLite dependency remains outside project scope; its `ring` dependency is acceptable for security-critical use under the 2026-12-22 dependency policy (Addendum v13). Lumio is a behavioral comparison only unless individual portions are re-checked.
+Attribution note: PicoChili must not import upstream code until license, attribution, dependency cost and fixture compatibility are checked (Spec §3). Lumio's `rusqlite`/bundled SQLite dependency remains outside project scope; its `ring` dependency is acceptable for security-critical use under the 2026-12-22 dependency policy (Addendum v13). Lumio is a behavioral comparison only unless individual portions are re-checked.
 
 ## Spec §7 reference-path check
 
@@ -51,8 +51,8 @@ No Spec §7 path is missing as of the pinned SHAs.
 | Session search | `tools/session_search_tool.py` (reads the persisted session store described above). |
 | Tool schemas | `tools/schemas.py` (tool-definition assembly from the registry, with cache and deferral), `tools/schema_sanitizer.py`, `tools/registry.py`; individual tool modules such as `tools/memory_tool.py` expose their own schemas/handlers. |
 | Provider adapters | OpenAI-compatible transport and chat helpers: `agent/transports/chat_completions.py`, `agent/chat_completion_helpers.py`, `agent/chat_completion_helpers_tool_calls.py`, `agent/chat_completion_local.py`. Non-OpenAI adapters: `agent/anthropic_adapter.py`, `agent/bedrock_adapter.py`, `agent/vertex_adapter.py`, `agent/codex_responses_adapter.py`. Registry/model metadata: `agent/provider_registry.py`, `agent/provider_base.py`, `providers/base.py`, `providers/model.py`. Adding a provider is documented in `apps/docs/content/en/developer-guide/adding-providers.md`. Example config: `cli-config.yaml.example` (`provider: "auto"`, `base_url: "https://openrouter.ai/api/v1"` default example). |
-| Telegram | Platform adapter under `plugins/platforms/telegram/` (`adapter.py`, `plugin.yaml`, `standalone.py`, chunking/addressing helpers); docs `apps/docs/content/en/user-guide/messaging/telegram.md`. The adapter is a plugin in upstream, not the same shape as PicoHermes' built-in single-owner gateway. |
-| Host monitoring | No core host-monitoring implementation path. A community plugin catalog entry points at a separate repository with six host-management tools including write actions. It was not fetched or reviewed for PicoHermes; it is not a v1 behavioral dependency. |
+| Telegram | Platform adapter under `plugins/platforms/telegram/` (`adapter.py`, `plugin.yaml`, `standalone.py`, chunking/addressing helpers); docs `apps/docs/content/en/user-guide/messaging/telegram.md`. The adapter is a plugin in upstream, not the same shape as PicoChili' built-in single-owner gateway. |
+| Host monitoring | No core host-monitoring implementation path. A community plugin catalog entry points at a separate repository with six host-management tools including write actions. It was not fetched or reviewed for PicoChili; it is not a v1 behavioral dependency. |
 
 ### Lumio-Research/hermes-agent-rs (`9a145877cacfde43efa07115536b71c51344de75`)
 
@@ -70,5 +70,5 @@ No Spec §7 path is missing as of the pinned SHAs.
 ## Verified vs assumed / limits of this pin
 
 - **Verified:** the two HEAD SHAs (two independent methods), default branches, LICENSE file contents and GitHub license metadata, existence of every Spec §7 path, and the file/path facts in the tables above by reading files at the pinned SHAs.
-- **Not verified:** runtime behavior, upstream wire protocol details, fixture compatibility (no fixtures exist yet), optional host-monitoring plugin behavior, and whether upstream commands/config are stable across releases. PicoHermes makes no upstream CLI or plugin compatibility promise.
-- **Never write to a live Hermes home.** The paths above are reference facts only; PicoHermes reads copies for `import-hermes` and stores its own state under its configured `data_dir`.
+- **Not verified:** runtime behavior, upstream wire protocol details, fixture compatibility (no fixtures exist yet), optional host-monitoring plugin behavior, and whether upstream commands/config are stable across releases. PicoChili makes no upstream CLI or plugin compatibility promise.
+- **Never write to a live Hermes home.** The paths above are reference facts only; PicoChili reads copies for `import-hermes` and stores its own state under its configured `data_dir`.

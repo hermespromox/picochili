@@ -440,7 +440,7 @@ pub(crate) fn unique_suffix() -> String {
 }
 
 pub(crate) fn socket_path() -> PathBuf {
-    let name = format!("picohermes-xtask-{}.sock", unique_suffix());
+    let name = format!("picochili-xtask-{}.sock", unique_suffix());
     let mut dir = std::env::temp_dir();
     if dir.as_os_str().len() > 60 {
         dir = PathBuf::from("/tmp");
@@ -669,7 +669,7 @@ fn measure(
     interval_ms: u64,
 ) -> RunMeasurement {
     let base = base.unwrap_or_else(|| PathBuf::from(DEFAULT_CGROUP_BASE));
-    let name = format!("picohermes-{}", unique_suffix());
+    let name = format!("picochili-{}", unique_suffix());
     let group = match create_group(&base, max_bytes, swap_max, &name) {
         Ok(path) => path,
         Err(e) => {

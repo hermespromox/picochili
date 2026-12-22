@@ -1,6 +1,6 @@
-# PicoHermes v1 compatibility matrix
+# PicoChili v1 compatibility matrix
 
-**Rule for this project:** upstream Hermes is a **behavioral reference only**; the Lumio Rust port is a **comparison only**. PicoHermes **never writes to a live Hermes home**. PicoHermes makes **no upstream plugin or CLI compatibility promise**. V1 is a compatible subset defined by the PicoHermes spec, not a drop-in Hermes replacement.
+**Rule for this project:** upstream Hermes is a **behavioral reference only**; the Lumio Rust port is a **comparison only**. PicoChili **never writes to a live Hermes home**. PicoChili makes **no upstream plugin or CLI compatibility promise**. V1 is a compatible subset defined by the PicoChili spec, not a drop-in Hermes replacement.
 
 Pinned references (retrieved 2026-12-20, see `docs/pinned-references.md`):
 
@@ -11,13 +11,13 @@ Pinned references (retrieved 2026-12-20, see `docs/pinned-references.md`):
 
 | V1 supported subset | Follow-up | Unsupported / not promised |
 |---|---|---|
-| `picohermes doctor`; `run --prompt "..."`; `daemon --config /etc/picohermes/config.toml`; `status --json`; `sessions list`; `import-hermes --from <copy> --dry-run` (and explicit `--apply`); `skills diff <pending>`; `skills approve <pending>`; `probe --host <alias> --once`. Machine-readable errors; credentials never printed. Exit codes: 0 success, 2 usage/config, 3 policy denial, 4 upstream unavailable, 5 resource limit, 6 storage/recovery fault. Local Unix socket owned by daemon; offline commands take the same exclusive lock. | Commands added by a later spec revision; controlled SSH diagnostics (Phase 8, opt-in). | Upstream `hermes` CLI command set or aliases; upstream flags/output formats; plugin-provided CLI commands; arbitrary shell execution; operating on a live Hermes installation in place. |
+| `picochili doctor`; `run --prompt "..."`; `daemon --config /etc/picochili/config.toml`; `status --json`; `sessions list`; `import-hermes --from <copy> --dry-run` (and explicit `--apply`); `skills diff <pending>`; `skills approve <pending>`; `probe --host <alias> --once`. Machine-readable errors; credentials never printed. Exit codes: 0 success, 2 usage/config, 3 policy denial, 4 upstream unavailable, 5 resource limit, 6 storage/recovery fault. Local Unix socket owned by daemon; offline commands take the same exclusive lock. | Commands added by a later spec revision; controlled SSH diagnostics (Phase 8, opt-in). | Upstream `hermes` CLI command set or aliases; upstream flags/output formats; plugin-provided CLI commands; arbitrary shell execution; operating on a live Hermes installation in place. |
 
 ## Configuration
 
 | V1 supported subset | Follow-up | Unsupported / not promised |
 |---|---|---|
-| TOML with `schema_version = 1`; sections/keys from Spec §5: `data_dir`, `workspace`, `[provider]` (`kind = "openai-compatible"`, `base_url`, `model`, `key_file`, `context_tokens`, `reserve_output_tokens`), `[telegram]` (`token_file`, `owner_id`, `chat_id`), `[limits]`, and `[[hosts]]` (`alias`, `url`, `node`, `ca_file`, `token_file`, `interval_secs`, `failures_to_open`, `successes_to_close`). Unknown keys rejected. Secrets loaded from restrictive files; tokens kept out of argv, URLs, logs, traces, diagnostics. Placeholder endpoints rejected in production. Missing provider key disables model turns while monitoring stays active. Fail closed on missing identity configuration. Runs as unprivileged user. | New optional keys/schema migration only via a spec revision and tested migration. | Upstream `~/.hermes/config.yaml`, `cli-config.yaml`, YAML config, `.env` plugin configuration, or plugin YAML; reading/writing a live Hermes home as PicoHermes state; environment-driven plugin config as a compatibility surface. |
+| TOML with `schema_version = 1`; sections/keys from Spec §5: `data_dir`, `workspace`, `[provider]` (`kind = "openai-compatible"`, `base_url`, `model`, `key_file`, `context_tokens`, `reserve_output_tokens`), `[telegram]` (`token_file`, `owner_id`, `chat_id`), `[limits]`, and `[[hosts]]` (`alias`, `url`, `node`, `ca_file`, `token_file`, `interval_secs`, `failures_to_open`, `successes_to_close`). Unknown keys rejected. Secrets loaded from restrictive files; tokens kept out of argv, URLs, logs, traces, diagnostics. Placeholder endpoints rejected in production. Missing provider key disables model turns while monitoring stays active. Fail closed on missing identity configuration. Runs as unprivileged user. | New optional keys/schema migration only via a spec revision and tested migration. | Upstream `~/.hermes/config.yaml`, `cli-config.yaml`, YAML config, `.env` plugin configuration, or plugin YAML; reading/writing a live Hermes home as PicoChili state; environment-driven plugin config as a compatibility surface. |
 
 ## Memory and skills format
 
@@ -49,7 +49,7 @@ Pinned references (retrieved 2026-12-20, see `docs/pinned-references.md`):
 - Discord, multi-tenant routing, dashboard; vector search; full Hermes database migration.
 - Remote MCP, delegated agents, controlled SSH actions, any power operation.
 - Platform support claims beyond the named x86_64 reference VM and one named physical target; ARM64/RISC-V require separate validation.
-- Shipped code from third-party crates: PicoHermes code stays 100% Rust and ships as a single standalone binary; `#![forbid(unsafe_code)]` applies to PicoHermes crates. Under the 2026-12-22 dependency policy (Addendum v13), well-maintained security-critical third-party crates may use C/assembly (notably `rustls` + `ring` for TLS and `russh` + `ring` for SSH). Unaudited/exotic native deps remain refused, as do embedded Python/Node, the SQLite C engine (e.g. Lumio's bundled `rusqlite`), OpenSSL, and native helper executables (see `docs/decisions/0001-tls-provider.md`).
+- Shipped code from third-party crates: PicoChili code stays 100% Rust and ships as a single standalone binary; `#![forbid(unsafe_code)]` applies to PicoChili crates. Under the 2026-12-22 dependency policy (Addendum v13), well-maintained security-critical third-party crates may use C/assembly (notably `rustls` + `ring` for TLS and `russh` + `ring` for SSH). Unaudited/exotic native deps remain refused, as do embedded Python/Node, the SQLite C engine (e.g. Lumio's bundled `rusqlite`), OpenSSL, and native helper executables (see `docs/decisions/0001-tls-provider.md`).
 
 ## Upstream reference material — comparison, not compatibility contract
 

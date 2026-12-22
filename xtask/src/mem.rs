@@ -1,4 +1,4 @@
-//! `xtask mem`: measure the release `picohermes` binary inside a fresh 32 MiB
+//! `xtask mem`: measure the release `picochili` binary inside a fresh 32 MiB
 //! cgroup v2 group against in-process mock OpenAI-compatible and Telegram TLS
 //! servers. Host-only; every reported number comes from a real run.
 
@@ -151,7 +151,7 @@ struct RunOutcome {
 
 fn measure_run(binary: &str, args: &[String]) -> RunOutcome {
     let mut missing = BTreeSet::new();
-    let name = format!("picohermes-mem-run-{}", cgroup::unique_suffix());
+    let name = format!("picochili-mem-run-{}", cgroup::unique_suffix());
     let group = match cgroup::create_group(Path::new(CGROUP_BASE), CGROUP_MAX_BYTES, 0, &name) {
         Ok(g) => g,
         Err(e) => {
@@ -301,7 +301,7 @@ struct DaemonOutcome {
 
 fn measure_daemon(binary: &str, args: &[String], status_path: &Path) -> DaemonOutcome {
     let mut missing = BTreeSet::new();
-    let name = format!("picohermes-mem-daemon-{}", cgroup::unique_suffix());
+    let name = format!("picochili-mem-daemon-{}", cgroup::unique_suffix());
     let group = match cgroup::create_group(Path::new(CGROUP_BASE), CGROUP_MAX_BYTES, 0, &name) {
         Ok(g) => g,
         Err(e) => {
@@ -704,16 +704,16 @@ fn target_dir() -> PathBuf {
 }
 
 fn ensure_binary(missing: &mut BTreeSet<String>) -> Option<PathBuf> {
-    let binary = target_dir().join("release").join("picohermes");
+    let binary = target_dir().join("release").join("picochili");
     if binary.is_file() {
         return Some(binary);
     }
     println!(
-        "xtask mem: {} missing; running cargo build --release --locked --bin picohermes",
+        "xtask mem: {} missing; running cargo build --release --locked --bin picochili",
         binary.display()
     );
     let build = Command::new("cargo")
-        .args(["build", "--release", "--locked", "--bin", "picohermes"])
+        .args(["build", "--release", "--locked", "--bin", "picochili"])
         .status();
     match build {
         Ok(st) if st.success() && binary.is_file() => Some(binary),
@@ -745,7 +745,7 @@ fn create_fixture(
     telegram_pem: &str,
     missing: &mut BTreeSet<String>,
 ) -> Option<Fixture> {
-    let root = std::env::temp_dir().join(format!("picohermes-mem-{}", cgroup::unique_suffix()));
+    let root = std::env::temp_dir().join(format!("picochili-mem-{}", cgroup::unique_suffix()));
     let data_dir = root.join("data");
     let workspace = root.join("workspace");
     let ca_provider = root.join("ca-openai.pem");
@@ -845,7 +845,7 @@ fn write_report(
         "# Memory measurement report — reference-host\n\n\
 - Date: {date}\n\
 - Worktree: `worktrees/mem` (branch `feat/mem`)\n\
-- Tool: `xtask mem` (host-only harness; release `picohermes` binary)\n\n\
+- Tool: `xtask mem` (host-only harness; release `picochili` binary)\n\n\
 ## Exact command\n\n\
 ```sh\n\
 {invocation}\n\
@@ -855,7 +855,7 @@ reference-host container, 4 vCPU, 32 GiB host. Observed by the harness: kernel `
 machine `{machine}`, logical CPUs {cpus}, host `MemTotal` {mem_kb} kB (~{gib} GiB). \
 This is the host/container environment, not the 95 MiB reference VM and not physical target hardware.\n\n\
 ## Measurement scope\n\n\
-Measured for the release `picohermes` binary, each workload in a fresh cgroup v2 group \
+Measured for the release `picochili` binary, each workload in a fresh cgroup v2 group \
 (`memory.max = 33554432` bytes, `memory.swap.max = 0`), against local in-process mock \
 OpenAI-compatible and Telegram Bot API TLS servers:\n\n\
 1. `run --prompt \"hello\"` one-shot — peak is the cgroup `memory.peak` read before group removal.\n\

@@ -3,7 +3,7 @@
 Target: reference test VM (95 MiB RAM), 1 vCPU, configured 95 MiB, **MemTotal 60,988 kB (~59.6 MiB)**,
 MemAvailable ~12–18 MiB, no swap/zram, Debian 12 / kernel 6.1.0-50-cloud-amd64,
 cgroup v2 unified (`memory` controller active), /dev/vda1 469 MiB (42 MiB free),
-no Python. Agent runs as uid 1000 `picohermes`; all workloads in a fresh cgroup v2
+no Python. Agent runs as uid 1000 `picochili`; all workloads in a fresh cgroup v2
 with `memory.max=33554432`, `memory.swap.max=0`.
 
 Mocks (OpenAI-compatible SSE, Telegram Bot API, host-monitoring API) run on the
@@ -30,7 +30,7 @@ model reply; unauthorized sender (`from_id=999`) → no model call, no reply;
 write approval (prompt with nonce, file absent before `/approve`, file written
 after, content verified); `/deny` → no file; `/status`, `/help`, `/new`;
 provider HTTP 500 → 3 attempts (2 retries) + bounded error reply, `/status`
-still served; host-monitoring API 503 via `api_fail` flag → `PICOHERMES OPENED
+still served; host-monitoring API 503 via `api_fail` flag → `PICOCHILI OPENED
 incident=inc:test:api:… host=test alias=lab check=api severity=warning` with
 `opened_at/detected_at/last_success_at/failed_checks` and **0 model calls**
 during the outage; flag cleared → `RESOLVED` alert with `resolved_at`,
@@ -39,7 +39,7 @@ monitor back to `Healthy`; durable artifacts present.
 The single FAIL was a **harness defect**, not the agent: the stop script sent
 SIGTERM to every pid in the cgroup including the `runuser` wrapper, which
 SIGKILLs its child before the daemon can write terminal status. Verified
-separately by signalling the `picohermes` pid directly (row above).
+separately by signalling the `picochili` pid directly (row above).
 
 ## Crash / reboot findings
 
@@ -49,7 +49,7 @@ separately by signalling the `picohermes` pid directly (row above).
   **panicked** (`Out of memory and no killable processes... Kernel panic - not
   syncing: System is deadlocked on memory`) after repeated OOM kills of `sshd`
   (uid 1000) during earlier binary copies staged in `/tmp` (tmpfs). VM reset recovered it. Serial log kept at
-  `/var/log/picohermes-serial-panic-1797859076.log`.
+  `/var/log/picochili-serial-panic-1797859076.log`.
 - After the crash, durable state survived on disk: session records,
   `monitor-lab.json`, `outbox.jsonl`, `scheduler-state.json`,
   `telegram-state.json`, workspace `note.txt` (19 bytes).
@@ -58,7 +58,7 @@ separately by signalling the `picohermes` pid directly (row above).
   restart), which is why the first automated run failed until the harness also
   reset that file.
 - `status.json` keeps `"running": true` after a crash (no process to update it);
-  `picohermes status` derives effective liveness from the pid (`stale_pid`).
+  `picochili status` derives effective liveness from the pid (`stale_pid`).
 
 ## Not covered here
 

@@ -100,7 +100,7 @@ fn next_txn_id() -> String {
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let sequence = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("picohermes-{nanos}-{sequence}")
+    format!("picochili-{nanos}-{sequence}")
 }
 
 fn parse_sync(body: &[u8]) -> Result<(Vec<ChannelMessage>, Option<String>), HttpError> {

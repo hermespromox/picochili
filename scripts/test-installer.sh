@@ -38,7 +38,7 @@ ok() {
 }
 
 # Fixture binary: /bin/true if available, else a tiny executable script.
-SRC="$WORK/picohermes-fixture"
+SRC="$WORK/picochili-fixture"
 if [ -x /bin/true ]; then
     cp /bin/true "$SRC"
 else
@@ -46,7 +46,7 @@ else
 fi
 chmod 755 "$SRC"
 
-ASSETS="picohermes-x86_64-unknown-linux-musl picohermes-aarch64-unknown-linux-musl picohermes-armv7-unknown-linux-musleabihf picohermes-riscv64gc-unknown-linux-gnu"
+ASSETS="picochili-x86_64-unknown-linux-musl picochili-aarch64-unknown-linux-musl picochili-armv7-unknown-linux-musleabihf picochili-riscv64gc-unknown-linux-gnu"
 
 FIX="$WORK/www"
 mkdir -p "$FIX/download/latest" "$FIX/download/bad"
@@ -117,12 +117,12 @@ run_installer() {
 
 # 1. Architecture mapping: every supported arch installs the matching asset.
 for mapping in \
-    "x86_64:picohermes-x86_64-unknown-linux-musl" \
-    "aarch64:picohermes-aarch64-unknown-linux-musl" \
-    "arm64:picohermes-aarch64-unknown-linux-musl" \
-    "armv7l:picohermes-armv7-unknown-linux-musleabihf" \
-    "armhf:picohermes-armv7-unknown-linux-musleabihf" \
-    "riscv64:picohermes-riscv64gc-unknown-linux-gnu"
+    "x86_64:picochili-x86_64-unknown-linux-musl" \
+    "aarch64:picochili-aarch64-unknown-linux-musl" \
+    "arm64:picochili-aarch64-unknown-linux-musl" \
+    "armv7l:picochili-armv7-unknown-linux-musleabihf" \
+    "armhf:picochili-armv7-unknown-linux-musleabihf" \
+    "riscv64:picochili-riscv64gc-unknown-linux-gnu"
 do
     arch=${mapping%%:*}
     expected_asset=${mapping#*:}
@@ -130,25 +130,25 @@ do
     dir="$WORK/install-$arch"
     tmp="$WORK/tmp-$arch"
     mkdir -p "$tmp"
-    run_installer env PICOHERMES_TEST_ARCH="$arch" TMPDIR="$tmp" \
+    run_installer env PICOCHILI_TEST_ARCH="$arch" TMPDIR="$tmp" \
         "$INSTALLER" --base-url "$BASE" --dir "$dir"
     if [ "$RC" -ne 0 ]; then
         fail "installer exited $RC: $OUT"
         continue
     fi
-    if [ ! -x "$dir/picohermes" ]; then
-        fail "picohermes not installed/executable at $dir/picohermes"
+    if [ ! -x "$dir/picochili" ]; then
+        fail "picochili not installed/executable at $dir/picochili"
         continue
     fi
-    if ! cmp -s "$SRC" "$dir/picohermes"; then
+    if ! cmp -s "$SRC" "$dir/picochili"; then
         fail "installed binary does not match fixture for $expected_asset"
         continue
     fi
-    if ! "$dir/picohermes"; then
+    if ! "$dir/picochili"; then
         fail "installed fixture binary did not execute"
         continue
     fi
-    mode=$(stat -c '%a' "$dir/picohermes" 2>/dev/null || true)
+    mode=$(stat -c '%a' "$dir/picochili" 2>/dev/null || true)
     if [ "$mode" != "755" ]; then
         fail "expected mode 755, got '$mode'"
         continue
@@ -169,11 +169,11 @@ CASE="version:bad"
 dir="$WORK/install-bad"
 tmp="$WORK/tmp-bad"
 mkdir -p "$tmp"
-run_installer env PICOHERMES_TEST_ARCH=x86_64 TMPDIR="$tmp" \
+run_installer env PICOCHILI_TEST_ARCH=x86_64 TMPDIR="$tmp" \
     "$INSTALLER" --base-url "$BASE" --version bad --dir "$dir"
 if [ "$RC" -eq 0 ]; then
     fail "expected non-zero exit on checksum mismatch"
-elif [ -e "$dir/picohermes" ]; then
+elif [ -e "$dir/picochili" ]; then
     fail "binary was installed despite checksum mismatch"
 elif ! printf '%s' "$OUT" | grep -qi 'checksum'; then
     fail "expected checksum mismatch message, got: $OUT"
@@ -188,11 +188,11 @@ CASE="arch:unknown"
 dir="$WORK/install-unknown"
 tmp="$WORK/tmp-unknown"
 mkdir -p "$tmp"
-run_installer env PICOHERMES_TEST_ARCH=sparc64 TMPDIR="$tmp" \
+run_installer env PICOCHILI_TEST_ARCH=sparc64 TMPDIR="$tmp" \
     "$INSTALLER" --base-url "$BASE" --dir "$dir"
 if [ "$RC" -eq 0 ]; then
     fail "expected non-zero exit for unknown arch"
-elif [ -e "$dir/picohermes" ]; then
+elif [ -e "$dir/picochili" ]; then
     fail "binary was installed for unknown arch"
 elif ! printf '%s' "$OUT" | grep -qi 'sparc64'; then
     fail "expected unknown arch message mentioning sparc64, got: $OUT"
@@ -203,14 +203,14 @@ fi
 # 4. --dry-run: no network access needed, nothing installed, prints plan.
 CASE="dry-run"
 dir="$WORK/install-dry"
-run_installer env PICOHERMES_TEST_ARCH=riscv64 \
+run_installer env PICOCHILI_TEST_ARCH=riscv64 \
     "$INSTALLER" --dry-run --base-url "http://127.0.0.1:1" \
     --version v9.9.9 --dir "$dir"
 if [ "$RC" -ne 0 ]; then
     fail "dry-run exited $RC: $OUT"
 elif [ -e "$dir" ]; then
     fail "dry-run created install directory"
-elif ! printf '%s' "$OUT" | grep -q 'download/v9.9.9/picohermes-riscv64gc-unknown-linux-gnu'; then
+elif ! printf '%s' "$OUT" | grep -q 'download/v9.9.9/picochili-riscv64gc-unknown-linux-gnu'; then
     fail "dry-run did not print expected asset URL: $OUT"
 elif ! printf '%s' "$OUT" | grep -qi 'dry-run'; then
     fail "dry-run output missing dry-run marker: $OUT"
@@ -223,16 +223,16 @@ CASE="uninstall"
 dir="$WORK/install-uninstall"
 tmp="$WORK/tmp-uninstall"
 mkdir -p "$tmp"
-run_installer env PICOHERMES_TEST_ARCH=x86_64 TMPDIR="$tmp" \
+run_installer env PICOCHILI_TEST_ARCH=x86_64 TMPDIR="$tmp" \
     "$INSTALLER" --base-url "$BASE" --dir "$dir"
-if [ "$RC" -ne 0 ] || [ ! -x "$dir/picohermes" ]; then
+if [ "$RC" -ne 0 ] || [ ! -x "$dir/picochili" ]; then
     fail "setup install for uninstall test failed: $OUT"
 else
     run_installer "$INSTALLER" --uninstall --dir "$dir"
     if [ "$RC" -ne 0 ]; then
         fail "uninstall exited $RC: $OUT"
-    elif [ -e "$dir/picohermes" ]; then
-        fail "uninstall did not remove $dir/picohermes"
+    elif [ -e "$dir/picochili" ]; then
+        fail "uninstall did not remove $dir/picochili"
     else
         # Uninstalling again is harmless.
         run_installer "$INSTALLER" --uninstall --dir "$dir"
@@ -249,15 +249,15 @@ CASE="uninstall-dry-run"
 dir="$WORK/install-uninstall-dry"
 tmp="$WORK/tmp-uninstall-dry"
 mkdir -p "$tmp"
-run_installer env PICOHERMES_TEST_ARCH=x86_64 TMPDIR="$tmp" \
+run_installer env PICOCHILI_TEST_ARCH=x86_64 TMPDIR="$tmp" \
     "$INSTALLER" --base-url "$BASE" --dir "$dir"
-if [ "$RC" -ne 0 ] || [ ! -x "$dir/picohermes" ]; then
+if [ "$RC" -ne 0 ] || [ ! -x "$dir/picochili" ]; then
     fail "setup install for uninstall dry-run test failed: $OUT"
 else
     run_installer "$INSTALLER" --uninstall --dry-run --dir "$dir"
     if [ "$RC" -ne 0 ]; then
         fail "uninstall --dry-run exited $RC: $OUT"
-    elif [ ! -e "$dir/picohermes" ]; then
+    elif [ ! -e "$dir/picochili" ]; then
         fail "uninstall --dry-run removed the binary"
     else
         ok

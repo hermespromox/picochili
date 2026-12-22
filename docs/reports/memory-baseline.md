@@ -2,7 +2,7 @@
 
 - Date: 2026-12-21T08:39:11Z
 - Worktree: local checkout (branch `feat/mem`)
-- Tool: `xtask mem` (host-only harness; release `picohermes` binary)
+- Tool: `xtask mem` (host-only harness; release `picochili` binary)
 
 ## Exact command
 
@@ -16,7 +16,7 @@ x86_64 build host container, 4 vCPU, 32 GiB host. Observed by the harness: kerne
 
 ## Measurement scope
 
-Measured for the release `picohermes` binary, each workload in a fresh cgroup v2 group (`memory.max = 33554432` bytes, `memory.swap.max = 0`), against local in-process mock OpenAI-compatible and Telegram Bot API TLS servers:
+Measured for the release `picochili` binary, each workload in a fresh cgroup v2 group (`memory.max = 33554432` bytes, `memory.swap.max = 0`), against local in-process mock OpenAI-compatible and Telegram Bot API TLS servers:
 
 1. `run --prompt "hello"` one-shot — peak is the cgroup `memory.peak` read before group removal.
 2. Long-lived `daemon --config ...` — `VmRSS` sampled from `/proc/<pid>/status` and cgroup `memory.current` every second for ~20 s (20 samples), then graceful `SIGTERM` and final cgroup `memory.peak` / `memory.events`.
@@ -28,7 +28,7 @@ Measured for `run` one-shot and daemon idle only: **no 95 MiB reference VM, no 5
 ```json
 {
   "all_ok": true,
-  "binary": "target/release/picohermes",
+  "binary": "target/release/picochili",
   "binary_size_bytes": 2724040,
   "cgroup": {
     "available": true,

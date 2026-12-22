@@ -3,7 +3,7 @@
 //! The default `ssh` cargo feature compiles the real client on `russh` 0.66
 //! with the `ring` crypto backend (selected per Addendum v13 dependency
 //! policy: C/assembly is allowed for audited security-critical crates while
-//! PicoHermes code stays 100% Rust). Without the feature a stub returns
+//! PicoChili code stays 100% Rust). Without the feature a stub returns
 //! `Denied("ssh feature not built (no pure-Rust SSH backend)")`.
 //!
 //! The module keeps its pure, network-free parsers:

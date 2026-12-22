@@ -312,7 +312,7 @@ impl Workspace {
             owner: Arc::new("owner".to_string()),
             clock: Arc::new(SystemClock),
             search: Arc::new(EmptySearch),
-            status: Arc::new(|| "picohermes status: ok".to_string()),
+            status: Arc::new(|| "picochili status: ok".to_string()),
         })
     }
 

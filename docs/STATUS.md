@@ -71,8 +71,8 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
 
 ## P0/P1 feature wave wired in the binary (v10)
 
-- `picohermes tui` (ratatui/crossterm), `[mcp]` stdio/HTTP servers (specs `mcp__server__tool`),
-  hooks (`[hooks] hooks=[...]`, block/modify on `tool_before`), `picohermes auth login|status|logout`
+- `picochili tui` (ratatui/crossterm), `[mcp]` stdio/HTTP servers (specs `mcp__server__tool`),
+  hooks (`[hooks] hooks=[...]`, block/modify on `tool_before`), `picochili auth login|status|logout`
   (OAuth device code, `xai-oauth` preset), provider failover (transient-only, `[[provider.fallback]]`),
   `[tools.subagent]` `delegate` tool (read-only default, 8 KiB cap), `run --attach` images
   (AttachmentStore, OpenAI/Anthropic/Gemini parts), doctor/status lines.
@@ -105,7 +105,7 @@ Spec v1 required only Telegram + one OpenAI-compatible endpoint (others were
 ## TLS provider and dependency policy
 
 **Policy change (2026-12-22, Addendum v13): `ring` is the default TLS provider;
-the pure-Rust `rustcrypto` provider is an opt-in experiment.** PicoHermes code stays
+the pure-Rust `rustcrypto` provider is an opt-in experiment.** PicoChili code stays
 100% Rust and ships as a single standalone binary, but third-party crates may use
 C/assembly when they are well-maintained, security-critical and standard (rustls +
 ring, russh + ring). The default `pico-wire` build uses the audited, maintained
@@ -136,7 +136,7 @@ clean when signalling the daemon pid directly). Notes: after a guest kernel pani
 state survived and `telegram-state.json` dedupe correctly ignored replayed updates.
 ## Wave v12–v13 (2026-12-22) — P2 integration, native SSH, dependency policy
 
-- **Dependency policy (v13)**: PicoHermes code remains 100% Rust, standalone binary;
+- **Dependency policy (v13)**: PicoChili code remains 100% Rust, standalone binary;
   C/assembly is allowed for well-maintained security-critical dependencies:
   TLS default is `rustls` + `ring`, SSH uses `russh` + `ring`. The pure-Rust
   `rustcrypto` TLS provider is opt-in experimental.
@@ -190,14 +190,14 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
 - **OpenAI Codex auth**: authorization-code + PKCE S256 flow in `pico-wire::oauth`
   (`AuthCodeFlow`, `pkce_pair`, `build_authorize_url`, `parse_callback_query`,
   `exchange_code`, `refresh_with`, `wait_for_callback` loopback listener);
-  `picohermes auth login openai-codex` stores tokens (0600) and the provider preset
+  `picochili auth login openai-codex` stores tokens (0600) and the provider preset
   uses them; `auth status` never prints tokens.
 - **Auto semantic memory**: `[memory.semantic] auto_refresh` (default true when
   enabled) — debounced (60 s) background re-index of memories + session summary,
   single worker, never blocks replies.
-- **Setup wizard**: `picohermes setup [--output PATH] [--non-interactive] [--force]`;
+- **Setup wizard**: `picochili setup [--output PATH] [--non-interactive] [--force]`;
   validates first, writes 0600 config + secret files atomically (relative `--output`
-  resolved to a real parent dir), then runs doctor; `PICOHERMES_*` env for
+  resolved to a real parent dir), then runs doctor; `PICOCHILI_*` env for
   non-interactive mode.
 - Gates: fmt/clippy clean, workspace **874 passed / 0 failed / 1 ignored**, release
   binary **5,532,208 bytes** host / 5,530,296 bytes Docker; live VM e2e **20/20**
@@ -212,7 +212,7 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
   `{ok, results}`).
 - **Persistent tasks**: `pico-store::tasks` (`TaskStore`, per-task JSON 0600, 500
   tasks max, checkpoints <= 64 KiB, corrupt files skipped and reported);
-  `picohermes tasks list|show|add|resume|abandon`; daemon startup calls
+  `picochili tasks list|show|add|resume|abandon`; daemon startup calls
   `recover_interrupted()` and logs `tasks: recovered=N`.
 - **Multi-agent orchestration**: `pico-agent::orchestrator` (<= 8 agents, sequential
   or parallel capped at 4 threads, shared budget, FailFast/ContinueOnError);
@@ -224,13 +224,13 @@ state survived and `telegram-state.json` dedupe correctly ignored replayed updat
 - Gates: fmt/clippy clean, workspace **938 passed / 0 failed / 1 ignored**, release
   binary **5,647,424 bytes** host / 5,649,544 bytes Docker; live VM e2e **20/20**
   (`docs/reports/low-memory-vm-e2e.md`).
-- Cross-compilation: `cross build --target riscv64gc-unknown-linux-gnu --bin picohermes`
+- Cross-compilation: `cross build --target riscv64gc-unknown-linux-gnu --bin picochili`
   produced a 4,366,760-byte RISC-V ELF (not yet run on hardware).
 
 ## Wave v17 (2026-12-22) — launch readiness
 
 - **First public release**: GitHub Release `v0.1.0` (tag on `206a54c`) with
-  `picohermes-x86_64-unknown-linux-musl` (5,765,376 B) and the cross builds
+  `picochili-x86_64-unknown-linux-musl` (5,765,376 B) and the cross builds
   `aarch64-unknown-linux-musl` (4,605,600 B), `armv7-unknown-linux-musleabihf`
   (4,557,092 B), `riscv64gc-unknown-linux-gnu` (4,366,760 B) + `SHA256SUMS`;
   all assets verified downloadable (HTTP 200, sha256sum -c OK).
@@ -279,7 +279,7 @@ idle cgroup peak 5,955,584 B; MemAvailable min 11,568 kB; SIGTERM peak 6,692,864
   (`region` default us-east-1, `model_id` default `amazon.nova-micro-v1:0`);
   non-streaming single-message replies, tools not forwarded; doctor line
   `provider: bedrock region=… model=… creds=env|file|missing`; mock HTTPS tests.
-- **`picohermes import-openclaw`**: tolerant OpenClaw-style import (JSONL
+- **`picochili import-openclaw`**: tolerant OpenClaw-style import (JSONL
   conversations → sessions, markdown/JSON memory files → memory store), dry-run
   default, `--apply`, `--rollback`, `--force` re-apply keeps the original backup;
   bounded (5000 files / 64 MiB), symlinks refused, path traversal sanitized;

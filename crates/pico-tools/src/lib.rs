@@ -39,7 +39,7 @@ pub use workspace::{
     SearchSource, Workspace, WorkspaceLimits, WriteOutput,
 };
 
-/// Crate marker used by `picohermes doctor`.
+/// Crate marker used by `picochili doctor`.
 pub const CRATE: &str = "pico-tools";
 
 #[cfg(test)]

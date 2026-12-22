@@ -11,8 +11,8 @@ published unless a `v*` tag is pushed).
    `cargo clippy --workspace --all-targets --locked -- -D warnings`,
    `cargo test --workspace --locked`.
 2. **build** — matrix of cross builds via `cross 0.2.5`
-   (`cross build --release --locked --target <target> --bin picohermes`).
-   Each binary is uploaded as the artifact `picohermes-<target>`.
+   (`cross build --release --locked --target <target> --bin picochili`).
+   Each binary is uploaded as the artifact `picochili-<target>`.
 3. **release** — downloads the artifacts, writes `SHA256SUMS`, builds release
    notes (checksums + `README.md`, plus `LICENSE` when present) and creates the
    GitHub Release for the tag with `gh release create`, attaching the four
@@ -27,16 +27,16 @@ The installer (`install.sh`) relies on these exact names:
 
 | Asset | Target | Notes |
 | --- | --- | --- |
-| `picohermes-x86_64-unknown-linux-musl` | `x86_64-unknown-linux-musl` | static (musl), built via cross |
-| `picohermes-aarch64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | static (musl) |
-| `picohermes-armv7-unknown-linux-musleabihf` | `armv7-unknown-linux-musleabihf` | static (musl, hard-float), 32-bit ARM |
-| `picohermes-riscv64gc-unknown-linux-gnu` | `riscv64gc-unknown-linux-gnu` | dynamically linked (glibc) |
+| `picochili-x86_64-unknown-linux-musl` | `x86_64-unknown-linux-musl` | static (musl), built via cross |
+| `picochili-aarch64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | static (musl) |
+| `picochili-armv7-unknown-linux-musleabihf` | `armv7-unknown-linux-musleabihf` | static (musl, hard-float), 32-bit ARM |
+| `picochili-riscv64gc-unknown-linux-gnu` | `riscv64gc-unknown-linux-gnu` | dynamically linked (glibc) |
 | `SHA256SUMS` | — | `sha256sum` format, filenames only, one line per asset |
 
 Assets are downloadable from both:
 
-- `https://github.com/hermespromox/picohermes/releases/download/<tag>/<asset>`
-- `https://github.com/hermespromox/picohermes/releases/latest/download/<asset>`
+- `https://github.com/hermespromox/picochili/releases/download/<tag>/<asset>`
+- `https://github.com/hermespromox/picochili/releases/latest/download/<asset>`
 
 ## Known cross-build failures (cross 0.2.5)
 
@@ -59,7 +59,7 @@ targets back.
    ```sh
    git fetch origin
    git checkout main && git reset --hard origin/main
-   git tag -a vX.Y.Z -m "picohermes vX.Y.Z"
+   git tag -a vX.Y.Z -m "picochili vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
@@ -73,17 +73,17 @@ Build each target locally with cross:
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_INCREMENTAL=0
-export CARGO_TARGET_DIR=target
+export CARGO_TARGET_DIR=~/projects/picochili/target
 export CROSS_CONTAINER_ENGINE=docker
 
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
          armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-gnu; do
-  cross build --release --locked --target "$t" --bin picohermes
+  cross build --release --locked --target "$t" --bin picochili
 done
 ```
 
 Collect the assets and checksums (also works with pre-built binaries named
-`picohermes-<target>` or `<target>/release/picohermes`):
+`picochili-<target>` or `<target>/release/picochili`):
 
 ```sh
 scripts/release-assemble.sh dist \
@@ -94,33 +94,33 @@ scripts/release-assemble.sh dist \
 Create the release manually if the workflow cannot run:
 
 ```sh
-gh release create vX.Y.Z --title "picohermes vX.Y.Z" \
+gh release create vX.Y.Z --title "picochili vX.Y.Z" \
   --notes-file release-notes.md \
-  dist/picohermes-x86_64-unknown-linux-musl \
-  dist/picohermes-aarch64-unknown-linux-musl \
-  dist/picohermes-armv7-unknown-linux-musleabihf \
-  dist/picohermes-riscv64gc-unknown-linux-gnu \
+  dist/picochili-x86_64-unknown-linux-musl \
+  dist/picochili-aarch64-unknown-linux-musl \
+  dist/picochili-armv7-unknown-linux-musleabihf \
+  dist/picochili-riscv64gc-unknown-linux-gnu \
   dist/SHA256SUMS
 ```
 
 Verify before announcing:
 
 ```sh
-file dist/picohermes-*
-dist/picohermes-x86_64-unknown-linux-musl --version
+file dist/picochili-*
+dist/picochili-x86_64-unknown-linux-musl --version
 gh release view vX.Y.Z
-curl -fsSIL https://github.com/hermespromox/picohermes/releases/latest/download/SHA256SUMS
+curl -fsSIL https://github.com/hermespromox/picochili/releases/latest/download/SHA256SUMS
 ```
 
 ## Verifying downloads (checksums)
 
 ```sh
 tag=v0.1.0
-base="https://github.com/hermespromox/picohermes/releases/download/$tag"
+base="https://github.com/hermespromox/picochili/releases/download/$tag"
 tmp=$(mktemp -d)
 curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
-curl -fsSL "$base/picohermes-x86_64-unknown-linux-musl" \
-  -o "$tmp/picohermes-x86_64-unknown-linux-musl"
+curl -fsSL "$base/picochili-x86_64-unknown-linux-musl" \
+  -o "$tmp/picochili-x86_64-unknown-linux-musl"
 (cd "$tmp" && sha256sum -c SHA256SUMS --ignore-missing)
 ```
 

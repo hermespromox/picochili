@@ -7,14 +7,14 @@ every number below is copied from its actual output.
 - **Date (UTC):** 2026-12-22T14:16:40Z
 - **Host:** `Linux 6.17 x86_64` (Ubuntu 24.04 container, 4 vCPUs)
 - **CPU:** Intel(R) Core(TM) i5-8400T CPU @ 1.70GHz (4 vCPUs visible)
-- **Binary:** `target/release/picohermes` (release build from this tree)
+- **Binary:** `target/release/picochili` (release build from this tree)
 - **Binary SHA-256:** `ff06b810bf8fd9adcabfd9a4fb8ef0c3b7cf5a01951062d91e119aaf1258009a`
 
 ## Measured results
 
 | Measurement | Value |
 |---|---|
-| Binary size (`picohermes` release) | 5759616 bytes (~5.49 MiB) |
+| Binary size (`picochili` release) | 5759616 bytes (~5.49 MiB) |
 | Binary SHA-256 | `ff06b810bf8fd9adcabfd9a4fb8ef0c3b7cf5a01951062d91e119aaf1258009a` |
 | `--version` startup, median of 20 runs | 1.35 ms (p95 1.50 ms) |
 | `doctor --config <minimal>` startup, median of 20 runs | 1.74 ms (p95 1.82 ms) |
@@ -28,7 +28,7 @@ Raw script output for this run:
 ```text
 | Measurement | Value |
 |---|---|
-| Binary size (`picohermes` release) | 5759616 bytes (~5.49 MiB) |
+| Binary size (`picochili` release) | 5759616 bytes (~5.49 MiB) |
 | Binary SHA-256 | `ff06b810bf8fd9adcabfd9a4fb8ef0c3b7cf5a01951062d91e119aaf1258009a` |
 | `--version` startup, median of 20 runs | 1.35 ms (p95 1.50 ms) |
 | `doctor --config <minimal>` startup, median of 20 runs | 1.74 ms (p95 1.82 ms) |
@@ -39,7 +39,7 @@ Raw script output for this run:
 
 Host: Linux 6.17 x86_64
 Date (UTC): 2026-12-22T14:16:40Z
-Binary: target/release/picohermes
+Binary: target/release/picochili
 Daemon shutdown: clean SIGTERM
 Run output: OK.
 ```
@@ -51,10 +51,10 @@ Run output: OK.
 for `doctor`/`daemon`), a `0600` key file, and isolated `data_dir`/`workspace`.
 
 - **Binary size / SHA-256:** `stat -c %s` and `sha256sum` on the release binary.
-- **Startup:** 20 fresh `picohermes --version` and 20 fresh
-  `picohermes doctor --config <minimal>` invocations, each timed with
+- **Startup:** 20 fresh `picochili --version` and 20 fresh
+  `picochili doctor --config <minimal>` invocations, each timed with
   `time.perf_counter()` around `subprocess.run`; median and p95 reported.
-- **Idle daemon:** `picohermes daemon --config <minimal>` is started inside a
+- **Idle daemon:** `picochili daemon --config <minimal>` is started inside a
   fresh child cgroup (write own PID to `cgroup.procs`, then `exec`, so all
   post-exec allocations are charged to it). After 3 s idle we sample
   `/proc/<pid>/status` `VmRSS` and the cgroup's `memory.peak`, then send
@@ -99,5 +99,5 @@ For a fair comparison, measure each application on the same host with:
    artifact SHA-256 or package versions.
 
 Report those numbers with the raw harness and scripts so others can reproduce
-them. Until then, do not quote PicoHermes numbers as a speed/memory win over
+them. Until then, do not quote PicoChili numbers as a speed/memory win over
 Hermes, OpenClaw or PicoClaw.

@@ -40,5 +40,5 @@ pub use client::{HttpClient, HttpResponse};
 pub use error::{HttpError, HttpLimits};
 pub use stream::HttpStream;
 
-/// Crate marker used by `picohermes doctor` until real functionality lands.
+/// Crate marker used by `picochili doctor` until real functionality lands.
 pub const CRATE: &str = "pico-wire";

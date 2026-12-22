@@ -299,7 +299,7 @@ impl IrcClient {
             .send_raw_line(&format!("NICK {}", config.nick))
             .await?;
         client
-            .send_raw_line(&format!("USER {} 0 * :picohermes", config.nick))
+            .send_raw_line(&format!("USER {} 0 * :picochili", config.nick))
             .await?;
         for channel in &config.channels {
             client.send_raw_line(&format!("JOIN {channel}")).await?;

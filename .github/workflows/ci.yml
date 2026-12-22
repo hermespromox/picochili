@@ -33,12 +33,12 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - name: build
-        run: cargo build --release --locked --bin picohermes
+        run: cargo build --release --locked --bin picochili
       - name: upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: picohermes-x86_64-unknown-linux-gnu
-          path: target/release/picohermes
+          name: picochili-x86_64-unknown-linux-gnu
+          path: target/release/picochili
           if-no-files-found: error
 
   cross-smoke:
@@ -62,10 +62,10 @@ jobs:
       - name: install cross
         run: cargo install cross --locked
       - name: build (smoke)
-        run: cross build --release --locked --target ${{ matrix.target }} --bin picohermes
+        run: cross build --release --locked --target ${{ matrix.target }} --bin picochili
       - name: upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: picohermes-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/picohermes
+          name: picochili-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/picochili
           if-no-files-found: error

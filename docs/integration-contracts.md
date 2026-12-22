@@ -199,7 +199,7 @@ impl Store {
 
 ## `xtask` (owner: mem)
 
-- `xtask mem [--json]`: runs the release `picohermes` binary inside a fresh cgroup
+- `xtask mem [--json]`: runs the release `picochili` binary inside a fresh cgroup
   (memory.max = 32 MiB, swap 0) against in-process mock OpenAI-compatible TLS and mock
   Telegram servers; reports idle RSS after start, peak cgroup memory, run --prompt peak
   and whether any OOM occurred. Writes `docs/reports/memory-baseline.md` with real numbers
@@ -236,7 +236,7 @@ pub trait SkillBackend {
 }
 ```
 
-## `picohermes` (owner: tools2)
+## `picochili` (owner: tools2)
 
 Implement `MemoryBackend` / `SkillBackend` over `pico_store::MemoryFile`,
 `pico_store::SkillStore` and pending-proposal files under data_dir; expose both tools
@@ -304,7 +304,7 @@ Each module exposes the same shape:
 `pub struct XClient`; `pub fn new(http: HttpClient, base_url: String, token: String) -> Self`;
 `pub async fn fetch(&self, cursor: Option<&str>, limit: usize) -> Result<(Vec<ChannelMessage>, Option<String>), HttpError>`;
 `pub async fn send(&self, chat_id: &str, text: &str) -> Result<(), HttpError>`;
-`pub fn owner_chat(/* configured ids */) -> ...` not needed (config lives in picohermes).
+`pub fn owner_chat(/* configured ids */) -> ...` not needed (config lives in picochili).
 
 - `slack.rs` — base default `https://slack.com/api`; header `Authorization: Bearer <token>`.
   `fetch`: GET `{base}/conversations.history?channel={chat}&oldest={cursor}&limit={limit}`
@@ -368,7 +368,7 @@ replays harmlessly thanks to seen ids). Errors must not abort the loop; bounded 
 Tests with in-memory fakes: duplicate replay ignored, wrong owner ignored, edited
 skipped, cursor persistence, command dispatch, send failure doesn't wedge cursor.
 
-## `picohermes` — integration (owner: lead, after merge)
+## `picochili` — integration (owner: lead, after merge)
 
 - `ProviderConfig`: add optional `preset: Option<String>`, allow `base_url`/`kind`
   values `openai-compatible`, `anthropic`, `gemini`; preset fills base_url when
@@ -377,7 +377,7 @@ skipped, cursor persistence, command dispatch, send failure doesn't wedge cursor
   `mattermost`, `matrix` (each: token_file, owner_id, chat_id, base_url?, ca_file?);
   daemon starts a ChatService per configured channel alongside Telegram. `doctor`
   lists enabled channels and provider kind/preset.
-- Adapters: `picohermes::adapters` builds the right ModelClient (OpenAI/Anthropic/Gemini)
+- Adapters: `picochili::adapters` builds the right ModelClient (OpenAI/Anthropic/Gemini)
   and ChatApi per channel.
 
 ---
@@ -504,7 +504,7 @@ through ChatSender to the message chat_id, send failures counted not fatal). Reu
 sender/chat rejected without handler call, duplicate replay ignored, command dispatch,
 chunking, sender error counted. (Inbound HTTP/wiring is done by the lead.)
 
-## `picohermes` — integration (owner: lead, after merge)
+## `picochili` — integration (owner: lead, after merge)
 
 `[channels.whatsapp_cloud|sms|google_chat|line|teams|ntfy|irc|email]` config sections,
 webhook server wiring per incoming channel (bind/path/secret_file), daemon tasks, doctor
@@ -591,7 +591,7 @@ impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ 
   `yes`/`seq` bounded; argv tokenizer quotes; no shell metachar interpretation
   (`echo a; rm -rf /` runs `echo` with literal arg).
 
-`picohermes` integration (config sections `[tools.web]`, `[tools.terminal]`, doctor,
+`picochili` integration (config sections `[tools.web]`, `[tools.terminal]`, doctor,
 AgentTools wiring, approval requirement for terminal when configured) is done by the
 lead after merge.
 
@@ -614,7 +614,7 @@ pico-agent, pico-wire, tokio[rt,net,time,sync,io-util,process]; NO new external 
 - Client over **stdio**: `StdioClient::start(command: &str, args: &[String], env: &[(String,String)])`
   spawns child with tokio::process::Command (stdio piped, stderr inherited or null);
   newline-delimited JSON messages on stdin/stdout; handshake `initialize`
-  (protocolVersion "2025-06-18", clientInfo `{name:"picohermes",version}`, capabilities
+  (protocolVersion "2025-06-18", clientInfo `{name:"picochili",version}`, capabilities
   `{tools:{}}`) → expect result → send `notifications/initialized`.
   `list_tools() -> Result<Vec<McpTool>, McpError>` where
   `McpTool{name, description, input_schema: serde_json::Value}` maps to
@@ -799,12 +799,12 @@ New `crates/pico-agent/src/subagent.rs` (exported `pub mod subagent;`), no new d
 
 ---
 
-# Addendum v10 — wire P1 crates into the `picohermes` binary (2026-12-21)
+# Addendum v10 — wire P1 crates into the `picochili` binary (2026-12-21)
 
-All edits in `crates/picohermes/**`. Existing configs must keep working (serde defaults,
+All edits in `crates/picochili/**`. Existing configs must keep working (serde defaults,
 `deny_unknown_fields` preserved). Never log secrets/tokens. All subprocesses bounded.
 
-1. **TUI** — `picohermes tui [--config PATH] [--session ID]`: new module `tui_cmd.rs`
+1. **TUI** — `picochili tui [--config PATH] [--session ID]`: new module `tui_cmd.rs`
    implementing `pico_tui::ChatBackend` on top of the existing one-shot turn pipeline
    (context + SSE stream + AgentTools + approvals). Streaming deltas → `BackendEvent::Delta`,
    tool calls → `ToolCall`, final text → `Done`, errors → `Error`. Commands from the TUI
@@ -815,14 +815,14 @@ All edits in `crates/picohermes/**`. Existing configs must keep working (serde d
    enabled default true`. On `run`/`tui`/daemon startup: connect enabled servers via
    `pico_mcp` (bounded: max 4 servers, expose specs `mcp__{server}__{tool}` via
    `prefixed_specs`), route `mcp__*` tool calls to `call_tool`, report per-server errors
-   without failing the turn. `doctor` lists servers. Feature/compile safe: picohermes
+   without failing the turn. `doctor` lists servers. Feature/compile safe: picochili
    may depend on pico-mcp crate.
 3. **Hooks** — config: `[hooks]` inline `hooks = [{name, command, events, timeout_secs}]`
    (or `dir` with `hooks.toml` — pick one, document) → `pico_ext::HooksConfig::parse` +
    `HookRegistry`; call `turn_start`/`turn_end`/`tool_before`/`tool_after` in run/tui;
    `tool_before` decision Block → tool denied; Modify.arguments_json replaces args;
    fail-open already built in. `doctor` shows hook count.
-4. **OAuth** — `picohermes auth login <provider>` / `auth status` / `auth logout <provider>`
+4. **OAuth** — `picochili auth login <provider>` / `auth status` / `auth logout <provider>`
    using `pico_wire::oauth` (device code: print verification URI + user code, poll until
    token or timeout, save via `TokenStore` under `data_dir/oauth/`). Provider config
    `kind = "xai-oauth"` (or preset `xai-oauth`) uses stored access token as Bearer
@@ -918,14 +918,14 @@ no secrets in logs; existing tests stay green (733 on main).
 ## Distribution (owner: distro)
 
 Files only (no code changes): `Dockerfile` (multi-stage: `rust:1.85-slim` builder →
-`debian:bookworm-slim` runtime, non-root user `picohermes` uid 1000, copy release binary
-+ config example, `ENTRYPOINT ["picohermes"]`, no secret baked, HEALTHCHECK none or
-`picohermes --version`), `.dockerignore`, `.github/workflows/ci.yml` (jobs: fmt+clippy+
+`debian:bookworm-slim` runtime, non-root user `picochili` uid 1000, copy release binary
++ config example, `ENTRYPOINT ["picochili"]`, no secret baked, HEALTHCHECK none or
+`picochili --version`), `.dockerignore`, `.github/workflows/ci.yml` (jobs: fmt+clippy+
 test on ubuntu-latest with `--locked`; release build matrix: linux x86_64 native;
 aarch64/armv7/riscv64 via `cross` action or `cargo build --target` with documented
 limitation; upload artifacts), `docs/SDK.md` (how to depend on crates as a library, e.g.
-`picohermes` library API, `pico-agent`, `pico-wire`, example snippet), README install
-section (`cargo install --git https://github.com/hermespromox/picohermes --locked`,
+`picochili` library API, `pico-agent`, `pico-wire`, example snippet), README install
+section (`cargo install --git https://github.com/hermespromox/picochili --locked`,
 Docker, binaries). Do not invent CI secrets. Keep docs truthful about what is tested.
 
 ---
@@ -943,7 +943,7 @@ Docker, binaries). Do not invent CI secrets. Keep docs truthful about what is te
   existing webhook tests green.
 - `pico-ext/src/webui.rs` (new, exported): `WebChatBackend: Send + Sync { fn reply(&self, prompt: &str) -> Result<String, String>; }`;
   `WebUiConfig { enabled: bool /*false*/, bind: String /*"127.0.0.1:8790"*/, path: String /*"/"*/,
-  secret: String, title: String /*"PicoHermes"*/, max_prompt_bytes: usize /*4096*/,
+  secret: String, title: String /*"PicoChili"*/, max_prompt_bytes: usize /*4096*/,
   max_reply_bytes: usize /*32768*/ }`; `WebUi { pub fn new(config: WebUiConfig, backend: Arc<dyn WebChatBackend>) -> Self }`
   implementing `pico_wire::webhook::WebhookHandler::respond` (pico-ext would need pico-wire dep —
   allowed path dep, no new external crates):
@@ -960,17 +960,17 @@ Docker, binaries). Do not invent CI secrets. Keep docs truthful about what is te
   Tests: HTML contains title + no external URLs + escaping helper; respond() GET/POST/400/404/405/413/502
   with fake backend; body caps.
 
-## `picohermes` — integration v12 (owner: integration-v12)
+## `picochili` — integration v12 (owner: integration-v12)
 
-Wire remaining P2 pieces into `crates/picohermes/**` (existing tests stay green):
+Wire remaining P2 pieces into `crates/picochili/**` (existing tests stay green):
 1. **Semantic memory** — config `[memory.semantic]` {enabled=false, base_url,
-   model="text-embedding-3-small", key_file, ca_file?, top_k=5}; `picohermes memory index`
+   model="text-embedding-3-small", key_file, ca_file?, top_k=5}; `picochili memory index`
    (embed markdown memories + session summaries into `SemanticIndex` under data_dir/semantic/)
-   and `picohermes memory search "query"` (human output id/score/snippet); optional tool
+   and `picochili memory search "query"` (human output id/score/snippet); optional tool
    `memory_search` (args {query}, enabled only when semantic enabled) added to AgentTools.
    Embedding client runs on a worker thread like other blocking tools.
 2. **Voice CLI** — config `[voice]` {base_url, key_file, stt_model, tts_model, voice, ca_file?};
-   `picohermes voice transcribe FILE` (prints text), `picohermes voice speak TEXT --out FILE`
+   `picochili voice transcribe FILE` (prints text), `picochili voice speak TEXT --out FILE`
    (writes audio bytes 0600; refuses existing file unless --force). Doctor: `voice: configured|disabled`.
 3. **A2A** — config `[a2a]` {enabled=false, bind="127.0.0.1:8791", path="/a2a", secret_file,
    name, description, url, version, skills=[{id,name,description}], run_turn: false}; when
@@ -986,7 +986,7 @@ Wire remaining P2 pieces into `crates/picohermes/**` (existing tests stay green)
    document.body.innerText, bounded) and `browser_eval` {expression} (runtime_evaluate,
    stringified result ≤ max_text_bytes). Loopback only (CdpClient enforces). Doctor line.
 5. **Web UI** — config `[webui]` {enabled=false, bind="127.0.0.1:8790", path="/", secret_file,
-   title="PicoHermes"}; daemon serves `pico_ext::webui::WebUi` via webhook server; backend
+   title="PicoChili"}; daemon serves `pico_ext::webui::WebUi` via webhook server; backend
    implements WebChatBackend by running a one-shot turn (same pipeline as `run`, approval-gated
    tools disabled: workspace READ-ONLY tools only) with bounded timeout. Doctor line.
 6. Doctor/status lines for each, no secrets. Tests: config parse/defaults/validation; memory
@@ -998,7 +998,7 @@ Wire remaining P2 pieces into `crates/picohermes/**` (existing tests stay green)
 
 # Addendum v13 — dependency policy change: C/asm allowed for security-critical deps; native SSH (2026-12-22)
 
-Policy (supersedes "pure-Rust-only" constraints in earlier addenda): PicoHermes code
+Policy (supersedes "pure-Rust-only" constraints in earlier addenda): PicoChili code
 stays 100% Rust (`#![forbid(unsafe_code)]`), lightweight, single standalone binary.
 Third-party crates may use C/assembly when they are well-maintained, security-critical
 and standard (rustls + ring, russh + ring). Prefer audited/maintained over language
@@ -1029,9 +1029,9 @@ still refused.
   disabled/unknown-host/mismatch refusal paths and bad key-file permissions that fail
   before any network connect; a loopback SSH server test is optional (russh server
   feature) — only if straightforward with an ephemeral key and in-process config.
-- Verify: export PATH=~/.cargo/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target;
+- Verify: export PATH=~/.cargo/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=~/projects/picochili/target;
   cargo test -p pico-tools --locked; cargo fmt --all; cargo clippy --workspace --all-targets --locked -- -D warnings;
-  cargo test --workspace --locked; cargo build --release --locked --bin picohermes and report
+  cargo test --workspace --locked; cargo build --release --locked --bin picochili and report
   binary size delta. Push feat/ssh-russh.
 
 ## TLS policy + docs (owner: tls-ring)
@@ -1041,7 +1041,7 @@ still refused.
   Update compile_error texts/comments. Verify full workspace + TLS tests on ring.
 - Docs: update `docs/decisions/0001-tls-provider.md` (supersede: ring default because it
   is the audited, maintained rustls provider; pure-Rust provider retained as opt-in),
-  README (drop "entirely pure Rust TLS" claims; say PicoHermes is Rust code, standalone
+  README (drop "entirely pure Rust TLS" claims; say PicoChili is Rust code, standalone
   binary, crypto via rustls/ring), ROADMAP (policy note; TLS item done with ring; SSH
   no longer blocked), STATUS/SDK/compatibility-matrix/any report claiming "100% pure
   Rust / no C", docs/reports/test-report etc. — keep historical measurement sections
@@ -1078,7 +1078,7 @@ still refused.
   - truncates output when > max_output_bytes with `truncated: true`.
   Keep test runtime < 10 s (short timeouts). Existing tests stay green.
 
-## `picohermes` — wire SSH tool (owner: integration-v14)
+## `picochili` — wire SSH tool (owner: integration-v14)
 
 - Config `[tools.ssh]` {enabled=false, known_hosts_file, key_file, max_output_bytes=16384,
   timeout_secs=15} with validation (paths set when enabled; key_file 0600 enforced at
@@ -1086,7 +1086,7 @@ still refused.
   `pico_tools::ssh::SshTool` (worker-thread executor as in unchanged sync traits),
   and **require owner approval** exactly like `terminal` (request approval with the
   full command + host before executing; `/deny` refuses with no connection). Update
-  `picohermes/src/approvals.rs`, `agent_tools.rs`, doctor line (`tools.ssh:
+  `picochili/src/approvals.rs`, `agent_tools.rs`, doctor line (`tools.ssh:
   enabled hosts=<known_hosts count or path>` no secrets). Also wire voice `ca_file`
   now that `pico_wire::voice::VoiceConfig` has it (pass through from `[voice]`).
 - Tests: config parse/defaults/validation; disabled → tool not exposed; enabled →
@@ -1157,17 +1157,17 @@ All existing tests stay green. No new external crates unless strictly necessary
   Appendix B), URL building, callback parse, loopback listener with a threaded client,
   exchange/refresh against pico-wire's existing mock HTTPS test server.
 
-## `picohermes` — integration v15 (owner: integration-v15)
+## `picochili` — integration v15 (owner: integration-v15)
 
 Code against the contract APIs above even if those branches are not merged yet
 (the lead merges them; if a symbol is missing at compile time, keep code contract-exact
-and say so). Own ONLY crates/picohermes/**.
-1. **`picohermes setup`**: interactive wizard (stdin/stdout injectable for tests) that
+and say so). Own ONLY crates/picochili/**.
+1. **`picochili setup`**: interactive wizard (stdin/stdout injectable for tests) that
    asks provider preset (from pico-wire presets), base_url/model, API key (never echoed;
    stored in a 0600 secret file referenced via key_file, or env var name option),
    optional Telegram, optional tools (web/terminal/ssh), optional webui, then writes
    config.toml 0600 atomically and runs doctor. Flags: `--output PATH` (default
-   config path), `--non-interactive` (accept defaults + env vars `PICOHERMES_*`),
+   config path), `--non-interactive` (accept defaults + env vars `PICOCHILI_*`),
    `--force` to overwrite. Validate everything before writing; abort leaves no file.
 2. **Semantic memory auto-refresh**: `[memory.semantic]` gains `auto_refresh: bool`
    (default true; only active when semantic enabled). After a completed turn (run and
@@ -1182,7 +1182,7 @@ and say so). Own ONLY crates/picohermes/**.
    id; unknown id error) for the daemon `[webui]` backend.
 4. **TUI backend**: implement `submit_command` for `/approve <id>` / `/deny <id>`
    against the daemon's approval broker (same store as Telegram).
-5. **Codex auth**: `picohermes auth login openai-codex` → PKCE flow: print URL,
+5. **Codex auth**: `picochili auth login openai-codex` → PKCE flow: print URL,
    `wait_for_callback` on the redirect port (or `--manual` paste code), `exchange_code`,
    store in `TokenStore` (0600), print expiry without tokens; `auth status` lists it.
    `[provider]` preset `openai-codex` uses the stored token: base_url/model defaults
@@ -1269,7 +1269,7 @@ with a local mock HTTPS token server + loopback callback (or --manual path).
 
 # Addendum v16b — wire v16 crates into the binary (2026-12-22)
 
-Owner: integration-v16, scope `crates/picohermes/**` only.
+Owner: integration-v16, scope `crates/picochili/**` only.
 Crates already on main: `pico_ext::automation` (`Step`, `Limits`, `parse_script`,
 `run_steps`, `StepResult`), `pico_store::tasks` (`TaskStore`, `Task`, `TaskStatus`,
 `recover_interrupted`), `pico_agent::orchestrator` (`OrchestrationPlan`,
@@ -1285,7 +1285,7 @@ Crates already on main: `pico_ext::automation` (`Step`, `Limits`, `parse_script`
    tool: run on the same worker-thread pattern as browser_navigate. Disabled → tool
    absent. Tests: disabled absence, script parse error → Denied/Err without network,
    mock-CDP end-to-end only if cheap (otherwise parse/arg tests).
-2. **Tasks CLI + daemon recovery**: `picohermes tasks list | show <id> | add <title> |
+2. **Tasks CLI + daemon recovery**: `picochili tasks list | show <id> | add <title> |
    resume <id> | abandon <id>` using `TaskStore` at `<data_dir>/tasks`. `list` prints
    id/status/attempts/updated_at/title (bounded), `add` writes Pending task, `resume`
    sets status Running when Pending/Paused/Interrupted (refuse otherwise, attempts
@@ -1315,13 +1315,13 @@ Tests for all config parse/defaults/validation cases and doctor lines.
 ## 1. Release pipeline & publication (owner: release-ci)
 
 Paths: `.github/workflows/release.yml`, `docs/RELEASE.md`, `scripts/*` (release only).
-- Asset naming (fixed, used by the installer): `picohermes-x86_64-unknown-linux-musl`,
-  `picohermes-aarch64-unknown-linux-musl`, `picohermes-armv7-unknown-linux-musleabihf`,
-  `picohermes-riscv64gc-unknown-linux-gnu`, plus `SHA256SUMS` (sha256sum format, one line
+- Asset naming (fixed, used by the installer): `picochili-x86_64-unknown-linux-musl`,
+  `picochili-aarch64-unknown-linux-musl`, `picochili-armv7-unknown-linux-musleabihf`,
+  `picochili-riscv64gc-unknown-linux-gnu`, plus `SHA256SUMS` (sha256sum format, one line
   per asset) and `LICENSE`/`README.md` copied into the release notes.
 - Workflow `release.yml`: triggers on `push: tags: ['v*']` and `workflow_dispatch`;
   job 1 fmt/clippy/tests on ubuntu-latest; job 2 matrix with `cross` for the four
-  targets above (`--locked --release --bin picohermes`), uploads artifacts; job 3
+  targets above (`--locked --release --bin picochili`), uploads artifacts; job 3
   downloads artifacts, writes `SHA256SUMS`, creates a GitHub Release for the tag with
   `softprops/action-gh-release` or `gh release create --generate-notes`, assets attached.
   Build `x86_64-unknown-linux-musl` via cross too (static binary, avoids GLIBC issues).
@@ -1330,7 +1330,7 @@ Paths: `.github/workflows/release.yml`, `docs/RELEASE.md`, `scripts/*` (release 
   `crates`-independent build dirs — rebuild as needed), tag `v0.1.0` on current main,
   push tag + release with `gh release create v0.1.0 --title ... --notes ... <assets>`
   (assets must end up downloadable at
-  `https://github.com/hermespromox/picohermes/releases/download/v0.1.0/<name>` and
+  `https://github.com/hermespromox/picochili/releases/download/v0.1.0/<name>` and
   `/releases/latest/download/<name>`).
 - `docs/RELEASE.md`: how a release is cut, asset list, checksum verification command.
 
@@ -1340,7 +1340,7 @@ Paths: `install.sh`, `scripts/test-installer.sh`, `docs/INSTALL.md`.
 - POSIX `sh` (`set -eu`), curl or wget+sha256sum, no sudo guessing: install dir
   `--dir DIR` else `${XDG_BIN_HOME:-$HOME/.local/bin}`; `--version TAG` (default
   `latest`), `--dry-run`, `--base-url URL` (default
-  `https://github.com/hermespromox/picohermes/releases`), `--uninstall`.
+  `https://github.com/hermespromox/picochili/releases`), `--uninstall`.
 - Detect OS (Linux only; clear error otherwise) and arch: `x86_64`→x86_64-unknown-linux-musl,
   `aarch64|arm64`→aarch64-unknown-linux-musl, `armv7l|armv7*|armhf`→armv7-unknown-linux-musleabihf,
   `riscv64`→riscv64gc-unknown-linux-gnu; unknown → exit 1 with message.
@@ -1350,9 +1350,9 @@ Paths: `install.sh`, `scripts/test-installer.sh`, `docs/INSTALL.md`.
 - `scripts/test-installer.sh`: starts a local `python3 -m http.server` serving fixture
   assets (copy of a small test binary or `/bin/true` renamed) with a matching and a
   mismatching `SHA256SUMS`; runs `install.sh --base-url http://127.0.0.1:PORT --dir
-  "$tmp"` for every arch via env override `PICOHERMES_TEST_ARCH` (test hook read by
+  "$tmp"` for every arch via env override `PICOCHILI_TEST_ARCH` (test hook read by
   install.sh, documented) and asserts success, mismatch refusal, unknown-arch refusal.
-- `docs/INSTALL.md`: one-liner `curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh | sh`, flags, checksum verification, first-run (`picohermes setup`).
+- `docs/INSTALL.md`: one-liner `curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh | sh`, flags, checksum verification, first-run (`picochili setup`).
 
 ## 3. Office documents: PDF, DOCX, XLSX (owner: office-docs)
 
@@ -1381,8 +1381,8 @@ Paths: `crates/pico-tools/src/documents.rs`, new `crates/pico-tools/src/office.r
 
 ## 4. Integration v17 (owner: integration-v17)
 
-Paths: `crates/picohermes/**`, `crates/pico-gateway/**`.
-- Tasks auto-resume: `picohermes tasks run <id>` executes a real agent turn (own session
+Paths: `crates/picochili/**`, `crates/pico-gateway/**`.
+- Tasks auto-resume: `picochili tasks run <id>` executes a real agent turn (own session
   `task-<id>`, prompt = title + remaining steps); marks Running with attempts++ at start,
   Done with checkpoint = last assistant summary (cap 64 KiB) or Failed with error;
   refuses terminal tasks (Done/Failed) unless `--force`. Config `[tasks]
@@ -1427,13 +1427,13 @@ exports (deps: `hmac` if absent; `sha2` already present).
 
 ## 1. Bedrock provider wired end-to-end (owner: cloud-bedrock)
 
-Paths: `crates/pico-wire/src/{bedrock.rs,presets.rs,lib.rs}`, `crates/picohermes/src/**`.
+Paths: `crates/pico-wire/src/{bedrock.rs,presets.rs,lib.rs}`, `crates/picochili/src/**`.
 - `pico-wire::bedrock`: add `BedrockClient` (same HTTP/TLS pattern as the existing
   `EmbeddingClient`/webhook clients in pico-wire: rustls, bounded bodies, timeout,
   CA file option, no secret logging) calling `converse_endpoint(region, model)` with
   SigV4-signed POST (use `sigv4::sign_request`, `credentials_from_env`), non-streaming
   Converse; `converse(&[messages], system, max_tokens, temperature) -> Result<BedrockReply, String>`.
-- `picohermes`: provider name `bedrock` (not OpenAI-compatible) accepted in config:
+- `picochili`: provider name `bedrock` (not OpenAI-compatible) accepted in config:
   `[providers.bedrock] region = "us-east-1", model_id = "..."` (or default model
   `amazon.nova-micro-v1:0`), credentials from `AWS_ACCESS_KEY_ID` /
   `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (or `key_file` with two lines
@@ -1448,15 +1448,15 @@ Paths: `crates/pico-wire/src/{bedrock.rs,presets.rs,lib.rs}`, `crates/picohermes
 
 ## 2. Benchmarks + import from OpenClaw + 64 MB demo runbook (owner: launch-extras)
 
-Paths: `crates/picohermes/src/{import_openclaw.rs,import_cli.rs,cli.rs}`, `scripts/bench.sh`,
+Paths: `crates/picochili/src/{import_openclaw.rs,import_cli.rs,cli.rs}`, `scripts/bench.sh`,
 `docs/BENCHMARK.md`, `docs/IMPORT-OPENCLAW.md`, `docs/DEMO-64MB.md`. Do NOT touch
 `config.rs`/`adapters.rs`/`pico-wire` (another agent owns them); add `pub mod
 import_openclaw;` in lib.rs (a merge conflict on that single line is acceptable).
-- `picohermes import-openclaw --from DIR [--apply | --rollback] [--config PATH]`:
+- `picochili import-openclaw --from DIR [--apply | --rollback] [--config PATH]`:
   dry-run by default. Tolerant importer for an exported OpenClaw/Claw-style data
   directory: walks `DIR` bounded (<= 5000 files, <= 64 MiB total, symlinks refused),
   imports JSONL conversation files (`*.jsonl` with objects carrying `role`/`content`
-  or `message` ala Hermes/OpenClaw) into PicoHermes sessions (session id derived from
+  or `message` ala Hermes/OpenClaw) into PicoChili sessions (session id derived from
   file stem, sanitized) and markdown/JSON memory files (`memory.md`,
   `memories/*.{md,json}`, `MEMORY.md`) into the memory store (line/entry based,
   bounded 64 KiB per file), skipping unknown shapes and reporting counts; `--apply`
@@ -1477,7 +1477,7 @@ import_openclaw;` in lib.rs (a merge conflict on that single line is acceptable)
   harness) and give the methodology for a fair comparison. No invented numbers.
 - `docs/DEMO-64MB.md`: runbook for a 64 MB board ($5-class Linux SBC): pick the
   right asset (armv7/aarch64/riscv64), install via install.sh or manual sha256
-  check, minimal config, `picohermes setup --non-interactive` or manual 0600 config,
+  check, minimal config, `picochili setup --non-interactive` or manual 0600 config,
   cgroup measurement, expected budget from `docs/HARDWARE.md`, physical checklist
   (boot time, SSH, --version, one-shot with mock/local provider, daemon idle RSS),
   clearly marked as a procedure NOT YET executed on hardware.

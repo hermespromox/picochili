@@ -1,13 +1,13 @@
 # Importing an OpenClaw / Claw export
 
-`picohermes import-openclaw` imports an exported OpenClaw/Claw-style data
-directory into PicoHermes sessions and the memory store. It is **dry-run by
+`picochili import-openclaw` imports an exported OpenClaw/Claw-style data
+directory into PicoChili sessions and the memory store. It is **dry-run by
 default**, bounded, and reversible through a rollback manifest.
 
 ## CLI usage
 
 ```sh
-picohermes import-openclaw --from DIR [--dry-run | --apply | --rollback] [--force] [--config PATH]
+picochili import-openclaw --from DIR [--dry-run | --apply | --rollback] [--force] [--config PATH]
 ```
 
 | Flag | Meaning |
@@ -26,13 +26,13 @@ Typical flow:
 
 ```sh
 # 1. Inspect what would be imported (no changes)
-picohermes import-openclaw --from ~/openclaw-export --config /etc/picohermes/config.toml
+picochili import-openclaw --from ~/openclaw-export --config /etc/picochili/config.toml
 
 # 2. Apply, which snapshots existing sessions/memories under data_dir
-picohermes import-openclaw --from ~/openclaw-export --apply --config /etc/picohermes/config.toml
+picochili import-openclaw --from ~/openclaw-export --apply --config /etc/picochili/config.toml
 
 # 3. Undo everything if needed
-picohermes import-openclaw --from ~/openclaw-export --rollback --config /etc/picohermes/config.toml
+picochili import-openclaw --from ~/openclaw-export --rollback --config /etc/picochili/config.toml
 ```
 
 ## Supported export shapes
@@ -55,7 +55,7 @@ object with `role`/`content` (Hermes/OpenClaw-style envelopes).
   `-`, `_`, `.`; other characters become `_`; leading/trailing `.`/`_`
   trimmed; capped at 128 chars; falls back to `session`). Duplicate ids get a
   `-2`, `-3`, ... suffix. This prevents path traversal from crafted file names.
-- Imported messages are appended into PicoHermes' session store in the order
+- Imported messages are appended into PicoChili' session store in the order
   encountered; a new turn starts on each user message after the first message
   of a turn, and turns are committed as completed.
 

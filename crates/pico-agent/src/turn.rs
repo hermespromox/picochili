@@ -1,4 +1,4 @@
-//! Full async turn runner for the PicoHermes turn protocol (spec section 3).
+//! Full async turn runner for the PicoChili turn protocol (spec section 3).
 //!
 //! The runner is provider-neutral and testable without any network: it talks
 //! to an injected [`ModelClient`] and an injected [`ToolExecutor`]. It owns the

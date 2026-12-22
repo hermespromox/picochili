@@ -16,7 +16,7 @@ fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "picohermes-bedrock-{name}-{}-{nanos}",
+        "picochili-bedrock-{name}-{}-{nanos}",
         std::process::id()
     ));
     fs::write(&path, bytes).expect("write temp file");

@@ -16,7 +16,7 @@ rustcrypto opt-in experiment (`--no-default-features --features rustcrypto`).
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --release --locked --bin picohermes
+cargo build --release --locked --bin picochili
 ```
 
 ## Results
@@ -26,7 +26,7 @@ cargo build --release --locked --bin picohermes
 - The single ignored test is a pre-existing `pico-store` test (not new).
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean.
-- Release binary: `target/release/picohermes` = **3,946,128 bytes** (~3.8 MiB).
+- Release binary: `target/release/picochili` = **3,946,128 bytes** (~3.8 MiB).
 
 ### `doctor` smoke test (release binary)
 

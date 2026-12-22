@@ -14,9 +14,9 @@ the board (see [`INSTALL.md`](INSTALL.md)):
 
 | Board example | RAM | `uname -m` | Release asset |
 |---|---|---|---|
-| Milk-V Duo 64M | 64 MB | `riscv64` | `picohermes-riscv64gc-unknown-linux-gnu` |
-| Luckfox Pico / Pico Mini A | 64 MB | `armv7l` | `picohermes-armv7-unknown-linux-musleabihf` |
-| Milk-V Duo S | 512 MB (not 64 MB) | `aarch64` / `riscv64` | `picohermes-aarch64-unknown-linux-musl` / riscv64 asset |
+| Milk-V Duo 64M | 64 MB | `riscv64` | `picochili-riscv64gc-unknown-linux-gnu` |
+| Luckfox Pico / Pico Mini A | 64 MB | `armv7l` | `picochili-armv7-unknown-linux-musleabihf` |
+| Milk-V Duo S | 512 MB (not 64 MB) | `aarch64` / `riscv64` | `picochili-aarch64-unknown-linux-musl` / riscv64 asset |
 
 Prefer the static musl asset where available (armv7/aarch64) so the board's
 glibc version does not matter. RISC-V currently ships a glibc asset; check that
@@ -42,12 +42,12 @@ uname -m
 ### Option A: `install.sh`
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hermespromox/picohermes/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh \
   | sh -s -- --version v0.1.0 --dir /usr/local/bin
 ```
 
 `install.sh` maps `uname -m` to the asset, downloads `SHA256SUMS`, verifies the
-checksum, and installs `picohermes` mode 755. It needs `curl` or `wget`, POSIX
+checksum, and installs `picochili` mode 755. It needs `curl` or `wget`, POSIX
 `sh`, and `sha256sum`; if the minimal rootfs lacks them, use Option B from a
 host.
 
@@ -56,72 +56,72 @@ host.
 On a host with the release artifacts (or built with `cross`):
 
 ```sh
-scp picohermes-<arch> SHA256SUMS root@<board>:/tmp/
+scp picochili-<arch> SHA256SUMS root@<board>:/tmp/
 ssh root@<board>
 cd /tmp
 sha256sum -c --ignore-missing SHA256SUMS
-install -m 0755 picohermes-<arch> /usr/local/bin/picohermes
+install -m 0755 picochili-<arch> /usr/local/bin/picochili
 ```
 
-On the board also confirm `picohermes --version` runs.
+On the board also confirm `picochili --version` runs.
 
 ## 4. Minimal config, user and directories
 
 Create an unprivileged service user and layout (busybox/Alpine):
 
 ```sh
-addgroup -S picohermes
-adduser -S -G picohermes -h /var/lib/picohermes -s /sbin/nologin picohermes
+addgroup -S picochili
+adduser -S -G picochili -h /var/lib/picochili -s /sbin/nologin picochili
 
-install -d -m 0750 -o root -g picohermes /etc/picohermes
-install -d -m 0700 -o picohermes -g picohermes /etc/picohermes/secrets
-install -d -m 0700 -o picohermes -g picohermes /var/lib/picohermes
-install -d -m 0750 -o picohermes -g picohermes /srv/picohermes/work
+install -d -m 0750 -o root -g picochili /etc/picochili
+install -d -m 0700 -o picochili -g picochili /etc/picochili/secrets
+install -d -m 0700 -o picochili -g picochili /var/lib/picochili
+install -d -m 0750 -o picochili -g picochili /srv/picochili/work
 ```
 
-### Option A: `picohermes setup --non-interactive`
+### Option A: `picochili setup --non-interactive`
 
 ```sh
-PICOHERMES_DATA_DIR=/var/lib/picohermes \
-PICOHERMES_WORKSPACE=/srv/picohermes/work \
-PICOHERMES_PRESET=openrouter \
-PICOHERMES_MODEL=<model-id> \
-PICOHERMES_KEY_FILE=/etc/picohermes/secrets/model \
-picohermes setup --non-interactive --output /etc/picohermes/config.toml
+PICOCHILI_DATA_DIR=/var/lib/picochili \
+PICOCHILI_WORKSPACE=/srv/picochili/work \
+PICOCHILI_PRESET=openrouter \
+PICOCHILI_MODEL=<model-id> \
+PICOCHILI_KEY_FILE=/etc/picochili/secrets/model \
+picochili setup --non-interactive --output /etc/picochili/config.toml
 ```
 
-(Adjust `PICOHERMES_*` variables; `setup` accepts `PICOHERMES_API_KEY` to
-write the key file and other `PICOHERMES_*` variables for Telegram/tools. Run
-`picohermes setup --help` or inspect `setup.rs` for the full list.) For a
-`--from`-style local test with a mock provider, setting `PICOHERMES_BASE_URL`
-and `PICOHERMES_PRESET` lets you point at a local HTTPS endpoint.
+(Adjust `PICOCHILI_*` variables; `setup` accepts `PICOCHILI_API_KEY` to
+write the key file and other `PICOCHILI_*` variables for Telegram/tools. Run
+`picochili setup --help` or inspect `setup.rs` for the full list.) For a
+`--from`-style local test with a mock provider, setting `PICOCHILI_BASE_URL`
+and `PICOCHILI_PRESET` lets you point at a local HTTPS endpoint.
 
 ### Option B: manual `0600` config
 
-Write `/etc/picohermes/config.toml` (mode `0640` or `0600`), with the API key
+Write `/etc/picochili/config.toml` (mode `0640` or `0600`), with the API key
 in a separate `0600` file:
 
 ```sh
-install -m 0600 /dev/null /etc/picohermes/secrets/model
-printf '%s\n' '<api-key>' > /etc/picohermes/secrets/model
-chown picohermes:picohermes /etc/picohermes/secrets/model
+install -m 0600 /dev/null /etc/picochili/secrets/model
+printf '%s\n' '<api-key>' > /etc/picochili/secrets/model
+chown picochili:picochili /etc/picochili/secrets/model
 ```
 
 ```toml
 schema_version = 1
-data_dir = "/var/lib/picohermes"
-workspace = "/srv/picohermes/work"
+data_dir = "/var/lib/picochili"
+workspace = "/srv/picochili/work"
 
 [provider]
 kind = "openai-compatible"
 base_url = "https://llm.example.invalid/v1"   # replace with a real endpoint
 model = "<tested-model>"
-key_file = "/etc/picohermes/secrets/model"
+key_file = "/etc/picochili/secrets/model"
 context_tokens = 8192
 reserve_output_tokens = 1024
 
 [telegram]
-token_file = "/etc/picohermes/secrets/telegram"
+token_file = "/etc/picochili/secrets/telegram"
 owner_id = 123456789
 chat_id = 123456789
 
@@ -139,7 +139,7 @@ Do not use placeholder hosts/models (`.invalid`, `example.com`) with `doctor`
 ## 5. Verify config
 
 ```sh
-picohermes doctor --config /etc/picohermes/config.toml
+picochili doctor --config /etc/picochili/config.toml
 ```
 
 Expect no config/permission errors; the report must not print secret values.
@@ -169,13 +169,13 @@ dedicated cgroup:
 
 ```sh
 # as root (or with delegated cgroup access)
-CG=/sys/fs/cgroup/picohermes-demo
+CG=/sys/fs/cgroup/picochili-demo
 mkdir -p "$CG"
 # Ensure the memory controller is available to the parent cgroup, if needed:
 # echo "+memory" > /sys/fs/cgroup/cgroup.subtree_control
 cat "$CG/memory.peak"   # before / reset by recreating the cgroup
 echo $$ > "$CG/cgroup.procs"
-exec picohermes daemon --config /etc/picohermes/config.toml
+exec picochili daemon --config /etc/picochili/config.toml
 ```
 
 Then from another shell read `$CG/memory.current` and `$CG/memory.peak`. Start
@@ -190,18 +190,18 @@ Run each step on the board and record the value/result next to it:
 1. **Boot time:** time from power-on to SSH/serial prompt (note image/kernel).
 2. **SSH works:** login as root or the service user; confirm clock is synced.
 3. **Architecture and binary:** `uname -m` matches the asset; `sha256sum`
-   matches the release `SHA256SUMS`; `picohermes --version` prints the expected
+   matches the release `SHA256SUMS`; `picochili --version` prints the expected
    version.
-4. **Doctor:** `picohermes doctor --config /etc/picohermes/config.toml` exits
+4. **Doctor:** `picochili doctor --config /etc/picochili/config.toml` exits
    `0` with no config/permission errors and no secrets in output.
 5. **One-shot with mock/local provider:** with a local HTTPS OpenAI-compatible
    mock reachable from the board (or a real provider), run
-   `picohermes run --prompt "Reply with OK" --config /etc/picohermes/config.toml`
+   `picochili run --prompt "Reply with OK" --config /etc/picochili/config.toml`
    and confirm exit `0`, returned text, `data_dir/status.json`, and the session
    under `data_dir/sessions/`. Record wall time and peak RSS/cgroup peak.
 6. **Daemon idle RSS:** start the daemon (manually or via init script from
    `HARDWARE.md`), wait 3 s, sample `VmRSS` and cgroup `memory.peak`/`current`;
-   check `picohermes status --json`.
+   check `picochili status --json`.
 7. **OOM check:** `dmesg | grep -i oom` shows no kills during the run.
 8. **Clean shutdown:** `SIGTERM` the daemon, verify it exits promptly with no
    leftover process and state is readable after restart.

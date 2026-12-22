@@ -126,7 +126,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
                     "serverInfo": {
-                        "name": "picohermes",
+                        "name": "picochili",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                 }),

@@ -378,7 +378,7 @@ fn next_boundary(audio: &[u8]) -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let seq = BOUNDARY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let boundary = format!("picohermes-{nanos:x}-{seq:x}");
+        let boundary = format!("picochili-{nanos:x}-{seq:x}");
         if !audio
             .windows(boundary.len())
             .any(|window| window == boundary.as_bytes())
@@ -441,7 +441,7 @@ mod tests {
         // Unroutable URL: any network attempt would surface as Connect/Dns,
         // not the local ca_file error asserted here.
         let missing = VoiceConfig::with_base_url("https://127.0.0.1:1/v1")
-            .with_ca_file("/nonexistent/picohermes/missing-ca.pem");
+            .with_ca_file("/nonexistent/picochili/missing-ca.pem");
         let client = VoiceClient::new(missing, "test-key");
         let error = runtime
             .block_on(client.speak("hello"))

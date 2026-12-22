@@ -56,18 +56,18 @@ jobs:
       - name: cross build
         env:
           CROSS_CONTAINER_ENGINE: docker
-        run: cross build --release --locked --target ${{ matrix.target }} --bin picohermes
+        run: cross build --release --locked --target ${{ matrix.target }} --bin picochili
       - name: stage asset
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/picohermes" \
-             "dist/picohermes-${{ matrix.target }}"
-          chmod 755 "dist/picohermes-${{ matrix.target }}"
-          file "dist/picohermes-${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/picochili" \
+             "dist/picochili-${{ matrix.target }}"
+          chmod 755 "dist/picochili-${{ matrix.target }}"
+          file "dist/picochili-${{ matrix.target }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: picohermes-${{ matrix.target }}
-          path: dist/picohermes-${{ matrix.target }}
+          name: picochili-${{ matrix.target }}
+          path: dist/picochili-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 7
 
@@ -87,15 +87,15 @@ jobs:
           mkdir -p dist
           for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
                    armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-gnu; do
-            cp "artifacts/picohermes-$t" "dist/picohermes-$t"
-            chmod 755 "dist/picohermes-$t"
+            cp "artifacts/picochili-$t" "dist/picochili-$t"
+            chmod 755 "dist/picochili-$t"
           done
-          (cd dist && sha256sum picohermes-* > SHA256SUMS)
+          (cd dist && sha256sum picochili-* > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: compose release notes
         run: |
           {
-            echo "Static/cross-built picohermes binaries for ${{ github.ref_name }}."
+            echo "Static/cross-built picochili binaries for ${{ github.ref_name }}."
             echo
             echo "## Checksums (SHA256SUMS)"
             echo '```'
@@ -115,10 +115,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            --title "picohermes ${GITHUB_REF_NAME}" \
+            --title "picochili ${GITHUB_REF_NAME}" \
             --notes-file release-notes.md \
-            dist/picohermes-x86_64-unknown-linux-musl \
-            dist/picohermes-aarch64-unknown-linux-musl \
-            dist/picohermes-armv7-unknown-linux-musleabihf \
-            dist/picohermes-riscv64gc-unknown-linux-gnu \
+            dist/picochili-x86_64-unknown-linux-musl \
+            dist/picochili-aarch64-unknown-linux-musl \
+            dist/picochili-armv7-unknown-linux-musleabihf \
+            dist/picochili-riscv64gc-unknown-linux-gnu \
             dist/SHA256SUMS

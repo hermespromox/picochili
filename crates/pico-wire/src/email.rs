@@ -832,7 +832,7 @@ impl EmailClient {
             .await
             .map_err(|_| EmailError::Timeout)??;
         smtp_check(response.0, &response.1, 220, false)?;
-        smtp_write_buffered(&mut plain, b"EHLO picohermes\r\n").await?;
+        smtp_write_buffered(&mut plain, b"EHLO picochili\r\n").await?;
         let response = tokio::time::timeout(IO_TIMEOUT, smtp_read_response(&mut plain))
             .await
             .map_err(|_| EmailError::Timeout)??;
@@ -867,7 +867,7 @@ impl EmailClient {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        smtp_write_buffered(reader, b"EHLO picohermes\r\n").await?;
+        smtp_write_buffered(reader, b"EHLO picochili\r\n").await?;
         let response = tokio::time::timeout(IO_TIMEOUT, smtp_read_response(reader))
             .await
             .map_err(|_| EmailError::Timeout)??;

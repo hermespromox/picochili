@@ -10,7 +10,7 @@ members = [
     "crates/pico-mcp",
     "crates/pico-tui",
     "crates/pico-ext",
-    "crates/picohermes",
+    "crates/picochili",
     "xtask",
 ]
 exclude = ["fixtures"]
