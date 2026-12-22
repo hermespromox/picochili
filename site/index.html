@@ -460,7 +460,54 @@
         <div class="section-head">
           <p class="kicker"><span>05</span> Benchmarks</p>
           <h2 id="benchmarks-title">Performance without compromise.</h2>
-          <p class="section-lede">Measured against the release binary on the build host. Every number below is copied from the real output of <code>scripts/bench.sh</code> — re-run it to reproduce.</p>
+          <p class="section-lede">Same host, same harness, pinned release artifacts. PicoChili is measured head-to-head against the other lightweight agents — every number below is copied from real tool output you can re-run.</p>
+        </div>
+
+        <div class="bench-hero" aria-label="Head-to-head highlights vs other agents">
+          <div class="bench-tile bench-tile-hot">
+            <p class="bench-tile-num">104×</p>
+            <p class="bench-tile-label">smaller on disk than OpenClaw</p>
+            <p class="bench-tile-sub">6.0 MB vs 630.0 MB (+ Node.js)</p>
+          </div>
+          <div class="bench-tile bench-tile-hot">
+            <p class="bench-tile-num">62×</p>
+            <p class="bench-tile-label">less idle RAM than Hermes Agent</p>
+            <p class="bench-tile-sub">4.4 MiB vs 274.5 MiB (+ Python)</p>
+          </div>
+          <div class="bench-tile">
+            <p class="bench-tile-num">1.95 <span>ms</span></p>
+            <p class="bench-tile-label">cold CLI start, median of 20 runs</p>
+            <p class="bench-tile-sub">vs 20.3 ms PicoClaw · 356 ms Hermes · 137 ms OpenClaw</p>
+          </div>
+        </div>
+
+        <div class="vs-card">
+          <div class="vs-head">
+            <div>
+              <span class="mono-label">HEAD-TO-HEAD · MEASURED 2026-12-22</span>
+              <h3>Everything else is heavier.</h3>
+            </div>
+            <p class="vs-note">Linear scale. PicoChili keeps the tiny bar — that is the point.</p>
+          </div>
+          <div class="vs-groups">
+            <div class="vs-group" role="img" aria-label="Install footprint in megabytes: PicoChili 6.0, PicoClaw 36.8, ZeroClaw 82.4, Hermes Agent 495.9, OpenClaw 630.0">
+              <p class="vs-group-title"><span>01</span> Install footprint · MB</p>
+              <div class="vs-row vs-row-us"><span class="vs-name"><b>PicoChili</b> <small>v0.2.0</small></span><span class="vs-track"><span class="vs-bar" style="--w:1.2%"></span></span><span class="vs-val">6.0</span></div>
+              <div class="vs-row"><span class="vs-name">PicoClaw <small>v0.3.1</small></span><span class="vs-track"><span class="vs-bar" style="--w:5.8%"></span></span><span class="vs-val">36.8</span></div>
+              <div class="vs-row"><span class="vs-name">ZeroClaw <small>v0.9.1</small></span><span class="vs-track"><span class="vs-bar" style="--w:13.1%"></span></span><span class="vs-val">82.4</span></div>
+              <div class="vs-row"><span class="vs-name">Hermes Agent <small>+108 MB Python</small></span><span class="vs-track"><span class="vs-bar" style="--w:78.7%"></span></span><span class="vs-val">495.9</span></div>
+              <div class="vs-row"><span class="vs-name">OpenClaw <small>+202 MB Node.js</small></span><span class="vs-track"><span class="vs-bar" style="--w:100%"></span></span><span class="vs-val">630.0</span></div>
+            </div>
+            <div class="vs-group" role="img" aria-label="Idle RSS in megabytes: PicoChili 4.4, PicoClaw 29.0, ZeroClaw 38.7, Hermes Agent 274.5, OpenClaw 1728.6">
+              <p class="vs-group-title"><span>02</span> Idle RSS · MB</p>
+              <div class="vs-row vs-row-us"><span class="vs-name"><b>PicoChili</b> <small>v0.2.0</small></span><span class="vs-track"><span class="vs-bar" style="--w:1.2%"></span></span><span class="vs-val">4.4</span></div>
+              <div class="vs-row"><span class="vs-name">PicoClaw <small>v0.3.1</small></span><span class="vs-track"><span class="vs-bar" style="--w:1.7%"></span></span><span class="vs-val">29.0</span></div>
+              <div class="vs-row"><span class="vs-name">ZeroClaw <small>v0.9.1</small></span><span class="vs-track"><span class="vs-bar" style="--w:2.2%"></span></span><span class="vs-val">38.7</span></div>
+              <div class="vs-row"><span class="vs-name">Hermes Agent <small>gateway</small></span><span class="vs-track"><span class="vs-bar" style="--w:15.9%"></span></span><span class="vs-val">274.5</span></div>
+              <div class="vs-row"><span class="vs-name">OpenClaw <small>gateway</small></span><span class="vs-track"><span class="vs-bar" style="--w:100%"></span></span><span class="vs-val">1,728.6</span></div>
+            </div>
+          </div>
+          <p class="fineprint vs-fineprint">Same host, same harness (2026-12-22), pinned release artifacts. Runtime floors noted in parentheses are not counted in the footprint bar. Turns/one-shots not measured (credentials required). Full table, method and caveats: <a href="https://github.com/hermespromox/picochili/blob/main/docs/BENCHMARK-COMPARATORS.md" rel="noopener">docs/BENCHMARK-COMPARATORS.md</a> · <a href="https://github.com/hermespromox/picochili/blob/main/scripts/compare-bench.sh" rel="noopener">scripts/compare-bench.sh</a>.</p>
         </div>
 
         <div class="bench-grid">
@@ -531,8 +578,6 @@
             <p class="fineprint">Sources: <a href="https://github.com/hermespromox/picochili/blob/main/docs/HARDWARE.md" rel="noopener">docs/HARDWARE.md</a> (v11–v16) and <a href="https://github.com/hermespromox/picochili/blob/main/docs/STATUS.md" rel="noopener">docs/STATUS.md</a> (v17, v17b host builds).</p>
           </figure>
         </div>
-
-        <p class="disclaimer">Same host, same harness (2026-12-22), pinned release artifacts — footprint / idle RSS: <strong>PicoChili 5.7 MB / 4.4 MB</strong> · PicoClaw 35.1 MB / 29.0 MB · ZeroClaw 78.6 MB / 38.7 MB · Hermes Agent 472.9 MB (+ Python) / 274.5 MB · OpenClaw 600.8 MB (+ Node) / 1,728.6 MB. Full table, method and caveats: <a href="https://github.com/hermespromox/picochili/blob/main/docs/BENCHMARK-COMPARATORS.md" rel="noopener">docs/BENCHMARK-COMPARATORS.md</a> · <a href="https://github.com/hermespromox/picochili/blob/main/scripts/compare-bench.sh" rel="noopener">scripts/compare-bench.sh</a>.</p>
       </div>
     </section>
 
