@@ -3,6 +3,7 @@
 
 pub mod context;
 pub mod memory;
+pub mod orchestrator;
 pub mod repeat;
 pub mod stream;
 pub mod subagent;
