@@ -851,3 +851,79 @@ login helpers with canned device-code parse (no network); failover with fake Mod
 (primary 500 → fallback answers; 401 does not fail over); subagent spec filtering; attach
 CLI reads a tiny PNG fixture into AttachmentStore and builds user_content; doctor output.
 Keep all 690 existing tests green. Push feat/integration-v10; report deviations.
+
+---
+
+# Addendum v11 — P2 wave 1: embeddings/semantic memory, voice, A2A, CDP, distribution (2026-12-22)
+
+All pure Rust, no new external deps unless explicitly stated; bounded inputs/outputs;
+no secrets in logs; existing tests stay green (733 on main).
+
+## `pico-wire` — embeddings + `pico-store` — semantic index (owner: embeddings)
+
+- `pico-wire/src/embeddings.rs`: `EmbeddingConfig{ base_url, model, api_key_header?
+  (default "Authorization: Bearer {key}"), ca_file?, timeout_secs=30 }`,
+  `EmbeddingClient::new(config, key: String)`; `embed(&self, texts: &[String]) ->
+  Result<Vec<Vec<f32>>, HttpError>` POST `{base_url}/embeddings` JSON
+  `{model, input: texts}` (batch <= 64, each text <= 8192 bytes, dims <= 4096,
+  response `{data:[{embedding:[...],index}]}` sorted by index, reject non-finite).
+  Pure response parser `parse_embeddings_response(body, expected_count) -> Result<...>`.
+- `pico-store/src/semantic.rs`: `SemanticIndex{ path (JSON file), max_entries=10_000,
+  dims: usize }`; `upsert(id, text, vector, meta: Option<String>)` (reject wrong dims /
+  non-finite, text <= 4096 B), `search(query_vector, top_k<=20) -> Vec<SemanticHit{id,
+  text, score (cosine), meta}>` (skip dims mismatch), `remove(id)`, `len()`, `save()` /
+  `load(path)` atomic temp+rename 0600, bounded file size (refuse > 64 MiB on load).
+- Tests: canned JSON response parse (ordering by index, count mismatch, NaN rejected),
+  cosine ranking, dims check, persistence round-trip, max entries, bad vector refused.
+
+## `pico-wire` — voice STT/TTS client (owner: voice)
+
+- `pico-wire/src/voice.rs`: `VoiceConfig{ base_url, stt_model="whisper-1",
+  tts_model="tts-1", voice="alloy", timeout_secs=60 }`, `VoiceClient::new(config,key)`:
+  `transcribe(&self, audio: &[u8], filename: &str, mime: &str) -> Result<String, HttpError>`
+  (POST `{base}/audio/transcriptions`, multipart/form-data built by hand: fields model,
+  file; response JSON `{text}`), `speak(&self, text: &str) -> Result<Vec<u8>, HttpError>`
+  (POST `{base}/audio/speech` JSON `{model, voice, input}` text <= 4096 B; audio bytes
+  response <= 10 MiB, reject non-audio content-type), pure helpers `build_multipart`,
+  `parse_transcription`, percent/quote escaping for multipart names. Tests: multipart
+  body structure with CRLF boundaries and file bytes, parse transcription, size limits,
+  missing text error (no network).
+
+## `pico-ext` — A2A + CDP feasibility (owner: a2a-cdp)
+
+- `pico-ext/src/a2a.rs`: pure protocol types: `AgentCard{ name, description, url,
+  version, capabilities: Vec<String>, default_input_modes: Vec<String>,
+  default_output_modes: Vec<String>, skills: Vec<AgentSkill{id,name,description}> }` JSON
+  builder/parser (`AgentCard::to_json`, `from_json` with required-field validation);
+  `TaskState` enum {Submitted, Working, InputRequired, Completed, Canceled, Failed};
+  `A2aTask{ id, session_id, state, messages: Vec<Message{role, parts: Vec<String>}> }`,
+  transition rules (legal state changes; `transition(state) -> Result<(), String>`),
+  `TaskStore` in-memory bounded (256 tasks) with `get/put/list`. Also a helper
+  `handle_a2a_request(method: &str, path: &str, body: &[u8], card: &AgentCard) -> (u16, Vec<u8>)`
+  implementing: GET `/.well-known/agent.json` → card JSON; POST `/tasks` with
+  `{id?, message}` → 201 task (Submitted); GET `/tasks/{id}` → task or 404. Wire into
+  `pico-wire::webhook::WebhookHandler` later (lead).
+- `pico-ext/src/cdp.rs`: evaluate WebSocket feasibility without new deps:
+  `parse_version(body) -> Result<CdpVersion{webSocketDebuggerUrl,...}>`,
+  `parse_targets(body) -> Vec<CdpTarget{id,title,url,webSocketDebuggerUrl}>` (pure),
+  plus a minimal RFC 6455 client handshake + text frame encode/decode (masking,
+  payload len 126/127 handling, server frame parse, close/ping) as pure functions, with
+  `CdpClient` over std TcpStream for ws:// loopback only (TLS ws wss:// out of scope,
+  documented) implementing `send(method, params) -> Result<Value>` JSON-RPC 2.0
+  (`Page.navigate`, `Runtime.evaluate` tested against an in-process loopback mock WS
+  server thread). Bounds: frame <= 16 MiB, timeout 15s. If the WS client proves too big,
+  deliver the pure parsers + frame codec with tests and document the gap explicitly.
+- Tests for all pure parts + loopback mock.
+
+## Distribution (owner: distro)
+
+Files only (no code changes): `Dockerfile` (multi-stage: `rust:1.85-slim` builder →
+`debian:bookworm-slim` runtime, non-root user `picohermes` uid 1000, copy release binary
++ config example, `ENTRYPOINT ["picohermes"]`, no secret baked, HEALTHCHECK none or
+`picohermes --version`), `.dockerignore`, `.github/workflows/ci.yml` (jobs: fmt+clippy+
+test on ubuntu-latest with `--locked`; release build matrix: linux x86_64 native;
+aarch64/armv7/riscv64 via `cross` action or `cargo build --target` with documented
+limitation; upload artifacts), `docs/SDK.md` (how to depend on crates as a library, e.g.
+`picohermes` library API, `pico-agent`, `pico-wire`, example snippet), README install
+section (`cargo install --git https://github.com/hermespromox/picohermes --locked`,
+Docker, binaries). Do not invent CI secrets. Keep docs truthful about what is tested.
