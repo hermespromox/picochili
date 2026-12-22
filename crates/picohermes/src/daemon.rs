@@ -90,6 +90,9 @@ enum TurnNotify {
     None,
     TelegramOutbox {
         chat_id: i64,
+        /// True when the originating message was a voice note and
+        /// `[channels.telegram] voice_replies = true`.
+        voice_reply: bool,
     },
     /// Reply text is delivered back to the originating generic chat channel.
     ChatReply {
@@ -229,6 +232,7 @@ impl DedupeStore for FileDedupe {
 
 struct BotApi {
     bot: Bot,
+    media: crate::telegram_voice::TelegramMedia,
 }
 
 impl TelegramApi for BotApi {
@@ -255,6 +259,22 @@ impl TelegramApi for BotApi {
                 .map_err(|e| e.to_string())
         })
     }
+
+    fn get_file(&self, file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
+        let media = self.media.clone();
+        let file_id = file_id.to_string();
+        Box::pin(async move { media.get_file(&file_id).await })
+    }
+
+    fn download_file(
+        &self,
+        file_path: &str,
+        max_bytes: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let media = self.media.clone();
+        let file_path = file_path.to_string();
+        Box::pin(async move { media.download_file(&file_path, max_bytes).await })
+    }
 }
 
 struct DaemonTelegramHandler {
@@ -265,6 +285,8 @@ struct DaemonTelegramHandler {
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    voice: crate::config::VoiceConfig,
+    voice_replies: bool,
 }
 
 impl DaemonTelegramHandler {
@@ -313,6 +335,7 @@ impl TelegramHandler for DaemonTelegramHandler {
             session: Some(session),
             notify: TurnNotify::TelegramOutbox {
                 chat_id: self.chat_id,
+                voice_reply: false,
             },
         };
         let turn_tx = self.turn_tx.clone();
@@ -443,6 +466,109 @@ impl TelegramHandler for DaemonTelegramHandler {
                 chat_id,
                 format!("approval:{nonce}"),
                 text,
+                false,
+            )
+            .await;
+            Ok(None)
+        })
+    }
+
+    fn on_voice(
+        &mut self,
+        audio: Vec<u8>,
+        filename: &str,
+        mime: &str,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        let voice = self.voice.clone();
+        let voice_replies = self.voice_replies && voice.configured();
+        let session = self.current_session();
+        let turn_tx = self.turn_tx.clone();
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        let filename = filename.to_string();
+        let mime = mime.to_string();
+        Box::pin(async move {
+            if !voice.configured() {
+                let _ = enqueue_outbox(
+                    &outbox_tx,
+                    chat_id,
+                    "voice:error",
+                    "voice messages are not configured",
+                    false,
+                )
+                .await;
+                return Ok(Vec::new());
+            }
+            let transcript =
+                match crate::telegram_voice::transcribe(&voice, &audio, &filename, &mime).await {
+                    Ok(text) if !text.trim().is_empty() => text,
+                    Ok(_) => {
+                        let _ = enqueue_outbox(
+                            &outbox_tx,
+                            chat_id,
+                            "voice:error",
+                            "voice transcription was empty",
+                            false,
+                        )
+                        .await;
+                        return Ok(Vec::new());
+                    }
+                    Err(_) => {
+                        let _ = enqueue_outbox(
+                            &outbox_tx,
+                            chat_id,
+                            "voice:error",
+                            "voice transcription failed",
+                            false,
+                        )
+                        .await;
+                        return Ok(Vec::new());
+                    }
+                };
+            let request = TurnRequest {
+                prompt: format!("[voice] {}", transcript.trim()),
+                session: Some(session),
+                notify: TurnNotify::TelegramOutbox {
+                    chat_id,
+                    voice_reply: voice_replies,
+                },
+            };
+            match turn_tx.try_send(request) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        "control:busy",
+                        "PicoHermes is busy: the turn queue is full. Health checks continue.",
+                        false,
+                    )
+                    .await;
+                }
+                Err(TrySendError::Closed(_)) => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        "control:error",
+                        "error: turn worker is unavailable",
+                        false,
+                    )
+                    .await;
+                }
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn on_voice_error(&mut self, _reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        Box::pin(async move {
+            let _ = enqueue_outbox(
+                &outbox_tx,
+                chat_id,
+                "voice:error",
+                "voice message could not be processed",
                 false,
             )
             .await;
@@ -653,7 +779,16 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         TelegramService::new(config.telegram.owner_id, config.telegram.chat_id, clock)
             .with_poll_timeout(25)
             .with_backoff(1, 5);
-    let api = BotApi { bot };
+    let media = match crate::telegram_voice::TelegramMedia::from_config(&config) {
+        Ok(media) => media,
+        Err(err) => {
+            status_update(&status, |s| {
+                s.last_error = Some(format!("telegram media transport: {err}"))
+            });
+            return;
+        }
+    };
+    let api = BotApi { bot, media };
     let dedupe_path = paths.telegram_state_path.clone();
     let mut dedupe = match FileDedupe::open(dedupe_path) {
         Ok(dedupe) => dedupe,
@@ -670,6 +805,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         active_cancel,
         status: status.clone(),
         broker,
+        voice: config.voice.clone(),
+        voice_replies: config.channels.telegram.voice_replies,
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1118,7 +1255,10 @@ async fn run_turn_worker(
         });
         match request.notify {
             TurnNotify::None => {}
-            TurnNotify::TelegramOutbox { chat_id } => {
+            TurnNotify::TelegramOutbox {
+                chat_id,
+                voice_reply,
+            } => {
                 // Pending memory/skill proposals notify the owner through the
                 // durable outbox with the pending id and how to confirm.
                 for notice in &notices {
@@ -1141,14 +1281,26 @@ async fn run_turn_worker(
                         .final_text
                         .unwrap_or_else(|| format!("error: {}", err.message)),
                 };
-                let _ = enqueue_outbox(
-                    &outbox_tx,
-                    chat_id,
-                    format!("turn:{}", now_unix()),
-                    text,
-                    false,
-                )
-                .await;
+                let mut sent_voice = false;
+                if voice_reply {
+                    match crate::telegram_voice::send_voice_reply(&config, chat_id, &text).await {
+                        Ok(true) => sent_voice = true,
+                        Ok(false) => {}
+                        Err(err) => {
+                            eprintln!("notice: voice reply failed: {err}");
+                        }
+                    }
+                }
+                if !sent_voice {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        format!("turn:{}", now_unix()),
+                        text,
+                        false,
+                    )
+                    .await;
+                }
             }
             TurnNotify::ChatReply { reply } => {
                 let mut text = match result {
@@ -1849,6 +2001,32 @@ pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonErr
     Ok(count)
 }
 
+/// Sequentially run eligible interrupted/paused tasks after startup recovery.
+/// Errors are logged and never propagated so the daemon keeps serving.
+pub(crate) async fn auto_resume_tasks(config: &Config, paths: &RuntimePaths) {
+    if !config.tasks.auto_resume {
+        return;
+    }
+    let ids = match crate::tasks_cli::auto_resume_ids(&config.data_dir, config.tasks.max_attempts) {
+        Ok(ids) => ids,
+        Err(err) => {
+            eprintln!("tasks: auto-resume scan failed: {err}");
+            return;
+        }
+    };
+    if ids.is_empty() {
+        return;
+    }
+    eprintln!("tasks: auto-resume candidates={}", ids.len());
+    // Sequential execution is strictly below the 2-concurrent upper bound.
+    for id in ids {
+        match crate::tasks_cli::run_task(config, paths, &id, false).await {
+            Ok(_) => eprintln!("tasks: auto-resume done id={id}"),
+            Err(err) => eprintln!("tasks: auto-resume failed id={id}: {err}"),
+        }
+    }
+}
+
 async fn run_daemon_async(
     config: Config,
     config_path: PathBuf,
@@ -1877,6 +2055,14 @@ async fn run_daemon_async(
         crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
 
     let mut handles = Vec::new();
+
+    if config.tasks.auto_resume {
+        let cfg = config.clone();
+        let task_paths = paths.clone();
+        handles.push(tokio::task::spawn_local(async move {
+            auto_resume_tasks(&cfg, &task_paths).await;
+        }));
+    }
 
     {
         let path = paths.outbox_path.clone();
@@ -2341,5 +2527,88 @@ successes_to_close = 4
         assert_eq!(active.len(), 1);
         assert!(active[0].text.contains("down at 1"));
         assert!(active[0].text.contains("down at 3"));
+    }
+
+    fn pending_nonce(
+        broker: &Arc<ApprovalBroker>,
+        config: &Config,
+        paths: &RuntimePaths,
+        path: &str,
+    ) -> String {
+        use crate::approvals::GatedWorkspace;
+        use pico_agent::ToolExecutor;
+        let workspace = crate::run::build_tool_workspace(config, paths).unwrap();
+        let mut gated = GatedWorkspace::new(workspace, WriteGate::Broker(broker.clone()), "42");
+        let args = serde_json::json!({"path": path, "content": "telegram approved body\n"});
+        match gated.execute("write_file", &args.to_string()) {
+            pico_agent::ToolOutcome::Denied(reason) => reason
+                .split("nonce=")
+                .nth(1)
+                .expect("denied reason has nonce")
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string(),
+            other => panic!("expected Denied, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_handler_approve_and_deny_route_to_approval_broker() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let nonce_ok = pending_nonce(&broker, &config, &paths, "approved-via-telegram.txt");
+        let nonce_deny = pending_nonce(&broker, &config, &paths, "denied-via-telegram.txt");
+        let _ = broker.drain_notices();
+
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(4);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("telegram".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: broker.clone(),
+            voice: config.voice.clone(),
+            voice_replies: false,
+        };
+
+        handler.on_approve(&nonce_ok).await.unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, chat_id, .. } => {
+                assert_eq!(chat_id, 77);
+                assert!(
+                    text.contains(&format!("approval {nonce_ok} approved")),
+                    "{text}"
+                );
+                assert!(text.contains("executed"), "{text}");
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("work/approved-via-telegram.txt")).unwrap(),
+            "telegram approved body\n"
+        );
+
+        handler.on_deny(&nonce_deny).await.unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => {
+                assert!(
+                    text.contains(&format!("approval {nonce_deny} denied")),
+                    "{text}"
+                );
+                assert!(text.contains("no write was executed"), "{text}");
+            }
+        }
+        assert!(!tmp.path().join("work/denied-via-telegram.txt").exists());
+        // Nonces are single-use through the broker.
+        assert!(broker.approve("42", &nonce_ok, now_unix()).is_err());
     }
 }

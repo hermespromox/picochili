@@ -935,3 +935,158 @@ async fn run_approve_writes_allows_write_in_one_shot() {
     let body = second_body.lock().unwrap().clone();
     assert!(body.contains("bytes_written"), "{body}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn tasks_run_executes_real_turn_and_records_checkpoint_with_force() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bodies_h = bodies.clone();
+    let server = TestServer::start(move |req| {
+        if req.path.ends_with("/chat/completions") {
+            bodies_h
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&req.body).to_string());
+            MockResponse::text(
+                200,
+                "text/event-stream",
+                sse_text("Task completed summary."),
+            )
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    write_config(&fx, &server, false);
+    let cfg = fx.config.display().to_string();
+
+    let add = run_bin(&args(&[
+        "tasks",
+        "add",
+        "Write the report",
+        "--config",
+        &cfg,
+    ]))
+    .await;
+    assert!(
+        add.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_out = String::from_utf8_lossy(&add.stdout).to_string();
+    let id = add_out
+        .trim()
+        .strip_prefix("added ")
+        .unwrap_or_else(|| panic!("unexpected add output: {add_out}"))
+        .to_string();
+
+    let run = run_bin(&args(&["tasks", "run", &id, "--config", &cfg])).await;
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&run.stdout).contains("Task completed summary."));
+    assert!(
+        bodies.lock().unwrap()[0].contains("Write the report"),
+        "prompt should carry the task title"
+    );
+
+    let show = run_bin(&args(&["tasks", "show", &id, "--config", &cfg])).await;
+    assert!(show.status.success());
+    let task: Value = serde_json::from_str(&String::from_utf8_lossy(&show.stdout)).unwrap();
+    assert_eq!(task["status"], "done");
+    assert_eq!(task["attempts"], 1);
+    assert_eq!(task["checkpoint"], "Task completed summary.");
+
+    let sessions = run_bin(&args(&["sessions", "list", "--config", &cfg])).await;
+    assert!(sessions.status.success());
+    assert!(
+        String::from_utf8_lossy(&sessions.stdout).contains(&format!("task-{id}")),
+        "task turn should persist session task-<id>"
+    );
+
+    // Terminal tasks are refused without --force.
+    let again = run_bin(&args(&["tasks", "run", &id, "--config", &cfg])).await;
+    assert!(!again.status.success());
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("--force"),
+        "stderr: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(bodies.lock().unwrap().len(), 1);
+
+    // --force reruns a Done task and increments attempts.
+    let forced = run_bin(&args(&["tasks", "run", &id, "--force", "--config", &cfg])).await;
+    assert!(
+        forced.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let show = run_bin(&args(&["tasks", "show", &id, "--config", &cfg])).await;
+    let task: Value = serde_json::from_str(&String::from_utf8_lossy(&show.stdout)).unwrap();
+    assert_eq!(task["status"], "done");
+    assert_eq!(task["attempts"], 2);
+    assert_eq!(bodies.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tasks_run_failure_marks_failed_with_error_checkpoint() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let server = TestServer::start(|req| {
+        if req.path.ends_with("/chat/completions") {
+            MockResponse::json(401, br#"{"error":{"message":"bad key"}}"#.to_vec())
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    write_config(&fx, &server, false);
+    let cfg = fx.config.display().to_string();
+
+    let add = run_bin(&args(&[
+        "tasks",
+        "add",
+        "Will fail cleanly",
+        "--config",
+        &cfg,
+    ]))
+    .await;
+    assert!(
+        add.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let id = String::from_utf8_lossy(&add.stdout)
+        .trim()
+        .strip_prefix("added ")
+        .unwrap()
+        .to_string();
+
+    let run = run_bin(&args(&["tasks", "run", &id, "--config", &cfg])).await;
+    assert!(!run.status.success());
+    assert!(
+        !String::from_utf8_lossy(&run.stderr).is_empty(),
+        "failure should print an error"
+    );
+
+    let show = run_bin(&args(&["tasks", "show", &id, "--config", &cfg])).await;
+    let task: Value = serde_json::from_str(&String::from_utf8_lossy(&show.stdout)).unwrap();
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["attempts"], 1);
+    let checkpoint = task["checkpoint"].as_str().unwrap_or("");
+    assert!(
+        checkpoint.contains("upstream")
+            || checkpoint.contains("HTTP 401")
+            || checkpoint.contains("error"),
+        "checkpoint: {checkpoint}"
+    );
+    // Failed tasks also require --force.
+    let again = run_bin(&args(&["tasks", "run", &id, "--config", &cfg])).await;
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("--force"));
+}

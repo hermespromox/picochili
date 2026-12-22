@@ -148,10 +148,25 @@ pub enum Command {
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
     List,
-    Show { id: String },
-    Add { title: String },
-    Resume { id: String },
-    Abandon { id: String },
+    Show {
+        id: String,
+    },
+    Add {
+        title: String,
+    },
+    Resume {
+        id: String,
+    },
+    /// Execute a real agent turn for the task in session `task-<id>`.
+    Run {
+        id: String,
+        /// Allow re-running tasks already marked Done or Failed.
+        #[arg(long)]
+        force: bool,
+    },
+    Abandon {
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -386,6 +401,14 @@ fn run_error(error: crate::run::RunError) -> CliError {
         cli = cli.with_stdout(stdout);
     }
     cli
+}
+
+fn task_run_cli_error(error: crate::tasks_cli::TaskRunError) -> CliError {
+    match error {
+        crate::tasks_cli::TaskRunError::Store(error) => store_cli_error(error),
+        crate::tasks_cli::TaskRunError::Invalid(message) => CliError::usage("usage", message),
+        crate::tasks_cli::TaskRunError::Turn(error) => run_error(error),
+    }
 }
 
 fn current_thread_runtime() -> Result<tokio::runtime::Runtime, CliError> {
@@ -697,6 +720,13 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 TasksCommand::Resume { id } => {
                     crate::tasks_cli::resume(data_dir, id).map_err(store_cli_error)
                 }
+                TasksCommand::Run { id, force } => {
+                    let (cfg, paths) = config_and_paths(config.as_deref())?;
+                    let runtime = current_thread_runtime()?;
+                    runtime
+                        .block_on(crate::tasks_cli::run_task(&cfg, &paths, id, *force))
+                        .map_err(task_run_cli_error)
+                }
                 TasksCommand::Abandon { id } => {
                     crate::tasks_cli::abandon(data_dir, id).map_err(store_cli_error)
                 }
@@ -826,9 +856,29 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         "tools.orchestra: disabled".to_string()
     };
     let tasks_line = format!(
-        "tasks: dir={}",
-        crate::tasks_cli::tasks_dir(&config.data_dir).display()
+        "tasks: dir={} auto_resume={} max_attempts={}",
+        crate::tasks_cli::tasks_dir(&config.data_dir).display(),
+        if config.tasks.auto_resume {
+            "on"
+        } else {
+            "off"
+        },
+        config.tasks.max_attempts
     );
+    let voice_replies_line = format!(
+        "telegram.voice: voice_replies={} voice={}",
+        if config.channels.telegram.voice_replies {
+            "on"
+        } else {
+            "off"
+        },
+        if config.voice.configured() {
+            "configured"
+        } else {
+            "disabled"
+        }
+    );
+    let approvals_line = "approvals: wired (telegram /approve /deny, webui)".to_string();
     let webui_line = if config.webui.enabled {
         format!(
             "webui: enabled bind={} path={}",
@@ -920,6 +970,19 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                 }
             },
             "voice": if config.voice.configured() { "configured" } else { "disabled" },
+            "telegram_voice": {
+                "voice_replies": config.channels.telegram.voice_replies,
+                "voice_configured": config.voice.configured(),
+            },
+            "approvals": {
+                "wired": true,
+                "telegram_commands": ["/approve", "/deny"],
+            },
+            "tasks": {
+                "dir": crate::tasks_cli::tasks_dir(&config.data_dir).display().to_string(),
+                "auto_resume": config.tasks.auto_resume,
+                "max_attempts": config.tasks.max_attempts,
+            },
             "a2a": {
                 "enabled": config.a2a.enabled,
                 "bind": config.a2a.bind,
@@ -968,11 +1031,13 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ssh_tools_line,
         semantic_line,
         voice_line,
+        voice_replies_line,
         a2a_line,
         browser_line,
         documents_line,
         orchestra_line,
         tasks_line,
+        approvals_line,
         webui_line,
         "tui: available".to_string(),
         if mcp_summary.is_empty() {
@@ -2106,5 +2171,73 @@ storage_mib = 64
         assert_eq!(value["tools"]["orchestra"]["max_agents"], 3);
         assert_eq!(value["tools"]["orchestra"]["mode"], "sequential");
         assert_eq!(value["tasks_dir"], "/var/lib/picohermes/tasks");
+    }
+
+    #[test]
+    fn doctor_v17_reports_tasks_auto_resume_voice_and_approval_wiring_without_secrets() {
+        let base = r#"
+schema_version = 1
+data_dir = "/var/lib/picohermes"
+workspace = "/srv/picohermes/work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "qwen3-8b-instruct"
+key_file = "/nonexistent/picohermes/secrets/model"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/picohermes/secrets/telegram"
+owner_id = 42
+chat_id = 42
+[limits]
+active_turns = 1
+queue_depth = 16
+turn_timeout_secs = 180
+max_calls = 16
+storage_mib = 64
+"#;
+        let defaults = Config::parse_str(base).unwrap();
+        let joined = doctor_report(&defaults, Path::new("/tmp/config.toml"), false).join("\n");
+        assert!(
+            joined.contains("tasks: dir=/var/lib/picohermes/tasks auto_resume=off max_attempts=2"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("telegram.voice: voice_replies=off voice=disabled"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("approvals: wired (telegram /approve /deny"),
+            "{joined}"
+        );
+
+        let enabled = Config::parse_str(&format!(
+            "{base}\n[tasks]\nauto_resume = true\nmax_attempts = 3\n\n[channels.telegram]\nvoice_replies = true\n\n[voice]\nkey_file = \"/nonexistent/picohermes/secrets/voice\"\n"
+        ))
+        .unwrap();
+        let lines = doctor_report(&enabled, Path::new("/tmp/config.toml"), false);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("tasks: dir=/var/lib/picohermes/tasks auto_resume=on max_attempts=3"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("telegram.voice: voice_replies=on voice=disabled"),
+            "{joined}"
+        );
+        assert!(!joined.contains("secrets/voice"), "{joined}");
+        assert!(!joined.contains("secrets/model"), "{joined}");
+        assert!(!joined.contains("secrets/telegram"), "{joined}");
+
+        let json_lines = doctor_report(&enabled, Path::new("/tmp/config.toml"), true);
+        let value: serde_json::Value = serde_json::from_str(&json_lines[0]).unwrap();
+        assert_eq!(value["tasks"]["dir"], "/var/lib/picohermes/tasks");
+        assert_eq!(value["tasks"]["auto_resume"], true);
+        assert_eq!(value["tasks"]["max_attempts"], 3);
+        assert_eq!(value["telegram_voice"]["voice_replies"], true);
+        assert_eq!(value["telegram_voice"]["voice_configured"], false);
+        assert_eq!(value["approvals"]["wired"], true);
+        assert!(!json_lines[0].contains("secrets/"));
     }
 }

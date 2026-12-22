@@ -17,6 +17,8 @@ pub use service::{DeliveryReport, PollReport, TelegramService};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_MAX_UPDATE_BYTES: usize = 16 * 1024;
+/// Maximum inbound Telegram voice/audio download accepted by the service.
+pub const MAX_VOICE_DOWNLOAD_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatKind {
