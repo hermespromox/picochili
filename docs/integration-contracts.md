@@ -1049,3 +1049,46 @@ still refused.
   No infra/private names (keep the public scrub intact).
 - Verify grep no "100% Rust TLS"/"pure-Rust default"/"no C" claims remain misleading;
   cargo test --workspace --locked; clippy; fmt. Push feat/tls-ring.
+
+---
+
+# Addendum v14 — close logged gaps: SSH in the binary, voice custom CA, loopback SSH test (2026-12-22)
+
+## `pico-wire::voice` — custom CA (owner: voice-ca)
+
+- Add `ca_file: Option<String>` (default `None`) to `VoiceConfig` + builder/with_ca
+  as fits existing style. When set, the HTTPS client (stt + tts) must use that PEM CA
+  file (reuse the same rustls root-store path other pico-wire clients use for
+  `ca_file`; reject missing/unreadable file with a clear error BEFORE any network I/O,
+  never disable verification). Secret-redacting Debug unchanged.
+- Tests: missing file rejected pre-network; settings validation; if the crate already
+  has a self-signed TLS test harness, add a loopback HTTPS test that succeeds with the
+  CA and fails without it; otherwise pure config/validation tests + note.
+
+## `pico-tools::ssh` — loopback russh server test (owner: ssh-test)
+
+- Add a test-only in-process russh SSH server (enable russh `server` feature as a
+  dev-dependency only if that keeps default builds unchanged; if `server` pulls
+  aws-lc-rs, force `ring` features) on 127.0.0.1:0, ephemeral ed25519 host key and
+  client key, known_hosts entry matching the host key, verification that SshTool:
+  - succeeds with the right key + known_hosts, returns exit code/stdout/stderr;
+  - refuses when host key in known_hosts differs;
+  - refuses unknown host; times out (`timed_out: true`) on a sleeping remote command
+    with a short timeout_secs override;
+  - truncates output when > max_output_bytes with `truncated: true`.
+  Keep test runtime < 10 s (short timeouts). Existing tests stay green.
+
+## `picohermes` — wire SSH tool (owner: integration-v14)
+
+- Config `[tools.ssh]` {enabled=false, known_hosts_file, key_file, max_output_bytes=16384,
+  timeout_secs=15} with validation (paths set when enabled; key_file 0600 enforced at
+  runtime). When enabled, expose `ssh_exec` {host, command} in AgentTools using
+  `pico_tools::ssh::SshTool` (worker-thread executor as in unchanged sync traits),
+  and **require owner approval** exactly like `terminal` (request approval with the
+  full command + host before executing; `/deny` refuses with no connection). Update
+  `picohermes/src/approvals.rs`, `agent_tools.rs`, doctor line (`tools.ssh:
+  enabled hosts=<known_hosts count or path>` no secrets). Also wire voice `ca_file`
+  now that `pico_wire::voice::VoiceConfig` has it (pass through from `[voice]`).
+- Tests: config parse/defaults/validation; disabled → tool not exposed; enabled →
+  ssh_exec tool spec present and goes through approval gate (fake approver denies →
+  no spawn); doctor line; voice config with ca_file passes it to VoiceClient config.
