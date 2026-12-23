@@ -18,7 +18,7 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 
 const TRUNCATION_MARKER: &str = "\n… [truncated]";
 
-const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request";
+const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request\n  /sessions [page]  list sessions\n  /tasks [page]     task board\n  /agents [page]    agent state board\n  /approvals [page] pending approvals\n  /usage            compact usage counters\n  /capabilities     enabled/disabled features and target limits\n  /debug local      redacted local diagnostics (never uploaded)\n  Ctrl+1..5         open sessions/tasks/agents/approvals/usage";
 
 /// Result of handling a key press.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +256,16 @@ impl TuiApp {
         match key.code {
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl => TuiAction::Quit,
             KeyCode::Char('d') | KeyCode::Char('D') if ctrl => TuiAction::Quit,
+            KeyCode::Char(c @ '1'..='5') if ctrl => TuiAction::Command(
+                match c {
+                    '1' => "/sessions 1",
+                    '2' => "/tasks 1",
+                    '3' => "/agents 1",
+                    '4' => "/approvals 1",
+                    _ => "/usage",
+                }
+                .to_string(),
+            ),
             KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
                 self.input.clear();
                 self.cursor = 0;

@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-27 / issue #27 (operational dashboard, diagnostics)
+
+- **TUI**: `/sessions`, `/tasks`, `/agents`, `/approvals`, `/usage`, `/capabilities`, `/debug local` commands with explicit pagination (`page/N`, 10 rows per page) and Ctrl+1..5 shortcuts; `/help` lists command discovery. Backend snapshot is read-only and bounded.
+- **Web UI** (still optional + secret-protected): static inline page extended with agents, paginated sessions/tasks, usage, approvals, capabilities (disabled features shown explicitly), and a `Show /debug local` panel; no external assets or bundler/runtime. New read-only endpoints: `api/sessions/{page}`, `api/tasks/{page}`, `api/agents/{page}`, `api/usage`, `api/capabilities`, `api/debug/local`; invalid pages 400, writes 405.
+- **Diagnostics**: `/debug local` / `api/debug/local` is generated from non-secret metadata only, passed through `Redactor` (token assignments, Bearer, URL userinfo scrubbed), capped at 16 KiB, marked `upload: false`, with an explicit review-before-sharing notice. No upload or hidden-reasoning path.
+- **Tests**: `pico-ext` 76 passed (new pagination/capability/debug/HTML tests), `pico-tui` 19 passed (new dashboard pagination, `/debug local`, keyboard shortcuts), `picochili` lib 182 passed (updater/profile/ops/diagnostics + existing).
+- **Footprint**: rendered page stays below the 24 KiB inline cap; dashboard rows capped at 500 (10/page); existing `pico-ext`/`pico-tui` crates reused, no new runtime dependency.

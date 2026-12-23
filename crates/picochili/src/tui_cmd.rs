@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pico_agent::StreamEvent;
-use pico_tui::{BackendEvent, ChatBackend};
+use pico_tui::{
+    BackendEvent, ChatBackend, DashboardAgent, DashboardApproval, DashboardCapability,
+    DashboardSession, DashboardSnapshot, DashboardTask, DashboardUsage,
+};
 
 use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::Config;
@@ -223,6 +226,68 @@ impl ChatBackend for TuiBackend {
     fn submit_command(&mut self, command: &str) -> Result<String, String> {
         let (approve, id) = parse_approval_command(command)?;
         self.broker.decide(id, approve)
+    }
+
+    fn dashboard(&mut self) -> DashboardSnapshot {
+        let status = crate::ops::status_snapshot(&self.paths);
+        let pending = crate::ops::approvals(Some(&self.broker));
+        let usage = crate::ops::usage(&self.config, &self.paths);
+        DashboardSnapshot {
+            sessions: crate::ops::sessions(&self.config, &self.paths)
+                .into_iter()
+                .map(|row| DashboardSession {
+                    id: row.id,
+                    summary: row.summary,
+                })
+                .collect(),
+            tasks: crate::ops::tasks(&self.config.data_dir)
+                .into_iter()
+                .map(|row| DashboardTask {
+                    id: row.id,
+                    title: row.title,
+                    status: row.status,
+                })
+                .collect(),
+            agents: crate::ops::agents(&self.config, status.as_ref(), pending.len())
+                .into_iter()
+                .map(|row| DashboardAgent {
+                    id: row.id,
+                    role: row.role,
+                    state: row.state,
+                    detail: row.detail,
+                })
+                .collect(),
+            approvals: pending
+                .into_iter()
+                .map(|(id, summary)| DashboardApproval { id, summary })
+                .collect(),
+            usage: DashboardUsage {
+                turns: usage.turns,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                detail: usage.detail,
+            },
+            capabilities: crate::ops::capabilities(&self.config)
+                .into_iter()
+                .map(|row| DashboardCapability {
+                    name: row.name,
+                    enabled: row.enabled,
+                    detail: row.detail,
+                })
+                .collect(),
+        }
+    }
+
+    fn diagnostics(&mut self, scope: &str) -> Result<String, String> {
+        if scope != "local" {
+            return Err("only local diagnostics are supported; nothing is uploaded".to_string());
+        }
+        let config_path = crate::paths::resolve_config_path(None);
+        Ok(crate::diagnostics::local_report(
+            &self.config,
+            &self.paths,
+            Some(&config_path),
+        ))
     }
 }
 
