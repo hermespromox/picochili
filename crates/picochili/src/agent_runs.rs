@@ -24,6 +24,7 @@ use pico_agent::subagent::{
     MAX_CHECKPOINT_BYTES, MAX_STEER_MESSAGES, MAX_STEER_MESSAGE_BYTES,
 };
 use pico_agent::{CancelToken, ToolOutcome, ToolSpec};
+use pico_gateway::AgentsCommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -54,6 +55,10 @@ pub const DEFAULT_LIST_PAGE: usize = 20;
 pub const MAX_WAIT_SECS: u64 = 180;
 /// Default synchronous `wait` duration.
 pub const DEFAULT_WAIT_SECS: u64 = 30;
+/// Maximum byte length of one compact status line.
+pub const MAX_AGENT_SUMMARY_BYTES: usize = 240;
+/// Maximum byte length of one bounded task-brief line in `/agents show`.
+pub const MAX_AGENT_BRIEF_LINE_BYTES: usize = 240;
 
 /// Lifecycle state of a child agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,6 +639,9 @@ impl ActiveRun {
     }
 }
 
+/// Non-blocking status observer callback for durable run transitions.
+pub type AgentObserver = Arc<dyn Fn(&AgentRunRecord) + Send + Sync>;
+
 /// Runtime manager for child agent runs. Cloning is not supported; share it
 /// through `Arc`.
 pub struct AgentRunManager {
@@ -644,6 +652,7 @@ pub struct AgentRunManager {
     spawn_lock: Mutex<()>,
     counter: AtomicU64,
     timeout_secs: u64,
+    observer: Mutex<Option<AgentObserver>>,
 }
 
 impl AgentRunManager {
@@ -657,6 +666,25 @@ impl AgentRunManager {
             spawn_lock: Mutex::new(()),
             counter: AtomicU64::new(0),
             timeout_secs: pico_agent::subagent::DEFAULT_SUBAGENT_MAX_TURNS as u64 * 45,
+            observer: Mutex::new(None),
+        }
+    }
+
+    /// Attach a non-blocking status observer (for example a coalescing
+    /// Telegram outbox). It is called after durable state changes only.
+    pub fn with_observer(mut self, observer: AgentObserver) -> Self {
+        self.observer = Mutex::new(Some(observer));
+        self
+    }
+
+    fn notify(&self, record: &AgentRunRecord) {
+        let observer = self
+            .observer
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(observer) = observer {
+            observer(record);
         }
     }
 
@@ -799,6 +827,7 @@ impl AgentRunManager {
             spec: Some(request.spec.clone()),
         };
         self.store.put(&record)?;
+        self.notify(&record);
         self.launch(&record, task.to_string(), request.spec, None, &[])?;
         Ok(record)
     }
@@ -881,9 +910,16 @@ impl AgentRunManager {
         if record.status.is_terminal() || record.status == AgentRunStatus::Queued {
             return Ok(());
         }
+        let before_turns = record.turns;
+        let before_tool_calls = record.tool_calls;
         record.turns = record.turns.max(progress.turns);
         record.tool_calls = record.tool_calls.max(progress.tool_calls);
-        if progress.last_tool.is_some() {
+        // A delayed duplicate event never regresses counters, tool activity
+        // or a terminal status.
+        if progress.last_tool.is_some()
+            && progress.turns >= before_turns
+            && progress.tool_calls >= before_tool_calls
+        {
             record.last_tool = progress.last_tool;
         }
         record.status = if progress.blocked {
@@ -892,7 +928,9 @@ impl AgentRunManager {
             AgentRunStatus::Running
         };
         record.updated_at = now_unix().max(record.created_at);
-        self.store.put(&record)
+        self.store.put(&record)?;
+        self.notify(&record);
+        Ok(())
     }
 
     fn record_checkpoint(&self, id: &str, checkpoint: &SubAgentCheckpoint) -> Result<(), String> {
@@ -911,7 +949,9 @@ impl AgentRunManager {
         if !record.status.is_terminal() {
             record.updated_at = now_unix().max(record.created_at);
         }
-        self.store.put(&record)
+        self.store.put(&record)?;
+        self.notify(&record);
+        Ok(())
     }
 
     fn record_steer_applied(&self, id: &str, seq: u64) -> Result<(), String> {
@@ -927,6 +967,7 @@ impl AgentRunManager {
                 record.updated_at = now_unix().max(record.created_at);
             }
             self.store.put(&record)?;
+            self.notify(&record);
         }
         Ok(())
     }
@@ -982,6 +1023,7 @@ impl AgentRunManager {
             record.finished_at = Some(now.max(record.created_at));
             record.updated_at = now.max(record.created_at);
             self.store.put(&record)?;
+            self.notify(&record);
             if run_id == id {
                 updated = record;
             }
@@ -1051,6 +1093,7 @@ impl AgentRunManager {
         record.last_steer_seq = seq;
         record.updated_at = now_unix().max(record.created_at);
         self.store.put(&record)?;
+        self.notify(&record);
         drop(_guard);
         let active = self.lock_active()?.get(id).cloned();
         if let Some(active) = active {
@@ -1107,6 +1150,7 @@ impl AgentRunManager {
             record.resumed = record.resumed.saturating_add(1);
             record.updated_at = now;
             self.store.put(&record)?;
+            self.notify(&record);
             checkpoint
         };
         let record = self.store.get(id)?;
@@ -1156,12 +1200,16 @@ impl AgentRunManager {
             self.finish_active(id, &active);
             return;
         }
-        let _ = self.transition(id, |r| {
+        if let Ok(record) = self.transition(id, |r| {
             if r.status == AgentRunStatus::Queued {
                 r.status = AgentRunStatus::Running;
                 r.started_at = Some(now_unix().max(r.created_at));
             }
-        });
+        }) {
+            if record.status == AgentRunStatus::Running {
+                self.notify(&record);
+            }
+        }
         let backend = Arc::clone(&self.backend);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| backend.run(job)))
             .unwrap_or_else(|_| AgentRunOutcome {
@@ -1218,7 +1266,9 @@ impl AgentRunManager {
         record.finished_at = Some(now);
         record.updated_at = now;
         record.attempts = record.attempts.saturating_add(1);
-        self.store.put(&record)
+        self.store.put(&record)?;
+        self.notify(&record);
+        Ok(())
     }
 
     /// List runs filtered by owner (required) and optional session, paginated.
@@ -1263,6 +1313,16 @@ impl AgentRunManager {
         Ok(record)
     }
 
+    /// Fetch a run only when it belongs to the caller's owner (used by the
+    /// Web UI, which has no single session selector).
+    pub fn get_owned(&self, id: &str, owner: &str) -> Result<AgentRunRecord, String> {
+        let record = self.store.get(id)?;
+        if record.owner != owner {
+            return Err(format!("agent run {id:?} not found for this owner"));
+        }
+        Ok(record)
+    }
+
     /// Read the bounded, separately stored result for a scoped run.
     pub fn result_scoped(&self, id: &str, owner: &str, session: &str) -> Result<String, String> {
         let record = self.get_scoped(id, owner, session)?;
@@ -1296,6 +1356,157 @@ impl AgentRunManager {
             return Ok(record);
         }
         self.store.get(id)
+    }
+}
+
+/// Compact one-line status for a child run (bounded, no transcript).
+pub fn format_agent_summary(record: &AgentRunRecord, now: u64) -> String {
+    let mut line = format!(
+        "{} {} status={} elapsed={}s turns={} tools={}",
+        record.id,
+        record.name,
+        record.status,
+        record.elapsed_secs(now),
+        record.turns,
+        record.tool_calls
+    );
+    if let Some(parent) = &record.parent_id {
+        line.push_str(&format!(" parent={}", bound_utf8(parent, 64)));
+    }
+    if let Some(tool) = &record.last_tool {
+        line.push_str(&format!(" last={}", bound_utf8(tool, 32)));
+    }
+    if let Some(reason) = &record.terminal_reason {
+        line.push_str(&format!(" reason={}", bound_utf8(reason, 120)));
+    }
+    if let Some(result_ref) = &record.result_ref {
+        line.push_str(&format!(
+            " result={} ({}B)",
+            bound_utf8(result_ref, 64),
+            record.result_bytes
+        ));
+    }
+    bound_utf8(&line, MAX_AGENT_SUMMARY_BYTES)
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Detailed compact view for `/agents show`: metadata and artifact
+/// references only, never raw reasoning or a full transcript.
+pub fn format_agent_detail(record: &AgentRunRecord, now: u64) -> String {
+    let task = bound_utf8(&single_line(&record.task_brief), MAX_AGENT_BRIEF_LINE_BYTES);
+    let mut lines = vec![
+        format!("id: {}", record.id),
+        format!("name: {}", record.name),
+        format!("status: {}", record.status),
+        format!("session: {}", record.session),
+        format!("owner: {}", record.owner),
+        format!(
+            "elapsed: {}s turns={} tools={}",
+            record.elapsed_secs(now),
+            record.turns,
+            record.tool_calls
+        ),
+        format!("task: {task}"),
+    ];
+    if let Some(parent) = &record.parent_id {
+        lines.push(format!("parent: {parent}"));
+    }
+    if let Some(tool) = &record.last_tool {
+        lines.push(format!("last_tool: {}", bound_utf8(tool, 64)));
+    }
+    if let Some(reason) = &record.terminal_reason {
+        lines.push(format!("terminal_reason: {}", bound_utf8(reason, 240)));
+    }
+    if let Some(result_ref) = &record.result_ref {
+        lines.push(format!(
+            "result_ref: {} ({} bytes)",
+            result_ref, record.result_bytes
+        ));
+    }
+    if let Some(checkpoint_ref) = &record.checkpoint_ref {
+        lines.push(format!(
+            "checkpoint_ref: {} (resumed={})",
+            checkpoint_ref, record.resumed
+        ));
+    }
+    lines.push(format!(
+        "pending_steer: {} attempts={} updated_at={}",
+        record.pending_steer.len(),
+        record.attempts,
+        record.updated_at
+    ));
+    lines.join("\n")
+}
+
+/// Backend-agnostic text control used by Telegram `/agents`, the TUI and any
+/// other chat surface. Every operation is scoped to `owner` + `session`.
+pub fn handle_agents_command_text(
+    manager: &Arc<AgentRunManager>,
+    owner: &str,
+    session: &str,
+    command: &AgentsCommand,
+) -> String {
+    let now = now_unix();
+    match command {
+        AgentsCommand::List { offset } => {
+            let query = AgentListQuery {
+                owner: owner.to_string(),
+                session: Some(session.to_string()),
+                offset: *offset,
+                limit: DEFAULT_LIST_PAGE,
+            };
+            match manager.list(&query) {
+                Ok(records) if records.is_empty() => "no child agents in this session".to_string(),
+                Ok(records) => {
+                    let mut lines = vec![format!(
+                        "agents ({} shown, offset {}):",
+                        records.len(),
+                        offset
+                    )];
+                    for record in records {
+                        lines.push(format_agent_summary(&record, now));
+                    }
+                    lines.join("\n")
+                }
+                Err(err) => format!("agents error: {err}"),
+            }
+        }
+        AgentsCommand::Show { id } => match manager.get_scoped(id, owner, session) {
+            Ok(record) => format_agent_detail(&record, now),
+            Err(err) => format!("agents error: {err}"),
+        },
+        AgentsCommand::Stop { id } => match manager.stop(id, owner, session) {
+            Ok(record) => format!(
+                "stop requested for {}\n{}",
+                record.id,
+                format_agent_summary(&record, now)
+            ),
+            Err(err) => format!("agents error: {err}"),
+        },
+        AgentsCommand::Steer { id, message } => match manager.steer(id, owner, session, message) {
+            Ok(record) => format!(
+                "steer queued for {} (pending={})\n{}",
+                record.id,
+                record.pending_steer.len(),
+                format_agent_summary(&record, now)
+            ),
+            Err(err) => format!("agents error: {err}"),
+        },
+        AgentsCommand::Resume { id } => match manager.resume(id, owner, session) {
+            Ok(record) => format!(
+                "resume started for {}\n{}",
+                record.id,
+                format_agent_summary(&record, now)
+            ),
+            Err(err) => format!("agents error: {err}"),
+        },
+        AgentsCommand::Help => {
+            "usage: /agents [list [offset]|show ID|stop ID|steer ID message|resume ID]".to_string()
+        }
+        AgentsCommand::Invalid { reason } => reason.clone(),
     }
 }
 
@@ -1862,23 +2073,58 @@ mod tests {
     fn retention_prunes_oldest_terminal_runs_and_results() {
         let tmp = tempfile::tempdir().unwrap();
         let store = AgentRunStore::with_max_runs(tmp.path(), 3).unwrap();
+        let now = now_unix();
+        for (index, id) in ["run-old-1", "run-old-2", "run-newer"].iter().enumerate() {
+            let mut record = AgentRunRecord {
+                id: (*id).to_string(),
+                parent_id: None,
+                session: "sessions/a".to_string(),
+                owner: "owner-1".to_string(),
+                name: "worker".to_string(),
+                task_brief: "task".to_string(),
+                status: AgentRunStatus::Completed,
+                created_at: now,
+                started_at: Some(now),
+                updated_at: now + index as u64 + 1,
+                finished_at: Some(now + index as u64 + 1),
+                turns: 0,
+                tool_calls: 0,
+                last_tool: None,
+                terminal_reason: None,
+                result_ref: None,
+                result_bytes: 0,
+                attempts: 1,
+                request_id: None,
+                pending_steer: Vec::new(),
+                last_steer_seq: 0,
+                checkpoint_ref: None,
+                resumed: 0,
+                spec: None,
+            };
+            if record.id == "run-newer" {
+                record.updated_at = now + 1;
+                record.finished_at = Some(now + 1);
+            }
+            record.created_at = now;
+            store.put(&record).unwrap();
+            if record.id == "run-old-1" {
+                store.save_result(&record.id, "old result").unwrap();
+            }
+        }
+        // Store straightforward: oldest terminal records are removed.
         let manager = Arc::new(AgentRunManager::new(store, GateBackend::new()));
-        let mut ids = Vec::new();
-        for index in 0..4 {
-            let mut req = request(&format!("r{index}"));
-            req.request_id = Some(format!("r{index}"));
-            let record = manager.spawn(req).unwrap();
-            manager.wait(&record.id, Duration::from_secs(5)).unwrap();
-            ids.push(record.id);
-            // Make updated_at ordering deterministic across fast completions.
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut recent_updated = manager.get("run-newer").unwrap();
+        recent_updated.updated_at = now + 10;
+        recent_updated.finished_at = Some(now + 10);
+        manager.store().put(&recent_updated).unwrap();
+        let record = manager.spawn(request("fresh")).unwrap();
+        manager.wait(&record.id, Duration::from_secs(5)).unwrap();
         assert_eq!(manager.store().count(), 3);
-        assert!(manager.get(&ids[0]).is_err());
-        assert!(manager.store().load_result(&ids[0]).unwrap().is_none());
-        for id in &ids[1..] {
-            assert!(manager.get(id).is_ok());
-        }
+        assert!(manager.get("run-old-1").is_err());
+        assert!(manager.store().load_result("run-old-1").unwrap().is_none());
+        assert!(manager.get("run-old-2").is_ok());
+        assert!(manager.get("run-newer").is_ok());
+        assert!(manager.get(&record.id).is_ok());
     }
 
     #[test]
@@ -2209,6 +2455,14 @@ mod tests {
                     last_tool: None,
                     terminal_reason: None,
                 },
+                "fail" => AgentRunOutcome {
+                    status: AgentRunStatus::Failed,
+                    summary: "partial result".to_string(),
+                    turns: 1,
+                    tool_calls: 1,
+                    last_tool: Some("read_file".to_string()),
+                    terminal_reason: Some("provider error: boom".to_string()),
+                },
                 _ => AgentRunOutcome {
                     status: AgentRunStatus::Completed,
                     summary: format!("done:{}", job.name),
@@ -2471,5 +2725,177 @@ mod tests {
             .unwrap();
         manager2.wait(&fast.id, Duration::from_secs(5)).unwrap();
         assert_eq!(*backend.timeouts.lock().unwrap().last().unwrap(), 7);
+    }
+
+    #[test]
+    fn three_children_show_completed_failed_cancelled_and_no_transcript_leak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (manager, _) = control_manager(tmp.path());
+        let done = manager
+            .spawn(named_request("fast", "sessions/a", "owner-1"))
+            .unwrap();
+        let failed = manager
+            .spawn(named_request("fail", "sessions/a", "owner-1"))
+            .unwrap();
+        let cancelled = manager
+            .spawn(named_request("observe", "sessions/a", "owner-1"))
+            .unwrap();
+        let other = manager
+            .spawn(named_request("fast", "sessions/b", "owner-1"))
+            .unwrap();
+        manager.wait(&done.id, Duration::from_secs(5)).unwrap();
+        manager.wait(&failed.id, Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        manager
+            .stop(&cancelled.id, "owner-1", "sessions/a")
+            .unwrap();
+        manager.wait(&cancelled.id, Duration::from_secs(5)).unwrap();
+        manager.wait(&other.id, Duration::from_secs(5)).unwrap();
+
+        let text = handle_agents_command_text(
+            &manager,
+            "owner-1",
+            "sessions/a",
+            &AgentsCommand::List { offset: 0 },
+        );
+        assert!(text.contains(&done.id), "{text}");
+        assert!(text.contains(&failed.id), "{text}");
+        assert!(text.contains(&cancelled.id), "{text}");
+        assert!(
+            !text.contains(&other.id),
+            "other session must be hidden: {text}"
+        );
+        assert!(text.contains("status=completed"), "{text}");
+        assert!(text.contains("status=failed"), "{text}");
+        assert!(text.contains("status=cancelled"), "{text}");
+        assert!(text.contains("reason=provider error: boom"), "{text}");
+
+        let show = handle_agents_command_text(
+            &manager,
+            "owner-1",
+            "sessions/a",
+            &AgentsCommand::Show {
+                id: done.id.clone(),
+            },
+        );
+        assert!(show.contains("result_ref: results/"), "{show}");
+        // The compact view never contains the full result/transcript body.
+        assert!(!show.contains("done:fast"), "{show}");
+        assert!(!show.contains("partial result"), "{show}");
+        // Cross-session show is refused.
+        let denied = handle_agents_command_text(
+            &manager,
+            "owner-1",
+            "sessions/a",
+            &AgentsCommand::Show {
+                id: other.id.clone(),
+            },
+        );
+        assert!(denied.contains("agents error"), "{denied}");
+        assert!(!denied.contains("done:fast"), "{denied}");
+        // Help and invalid usage are bounded static text.
+        assert!(handle_agents_command_text(
+            &manager,
+            "owner-1",
+            "sessions/a",
+            &AgentsCommand::Help
+        )
+        .contains("/agents"));
+        assert_eq!(
+            handle_agents_command_text(
+                &manager,
+                "owner-1",
+                "sessions/a",
+                &AgentsCommand::Invalid {
+                    reason: "usage: /agents stop <run-id>".to_string()
+                }
+            ),
+            "usage: /agents stop <run-id>"
+        );
+    }
+
+    #[test]
+    fn delayed_and_duplicate_updates_are_idempotent_and_observer_coalesces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let observed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&observed);
+        let backend = ControlBackend::new();
+        let manager = Arc::new(
+            AgentRunManager::new(AgentRunStore::new(tmp.path()).unwrap(), backend).with_observer(
+                Arc::new(move |record: &AgentRunRecord| {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{}:{}", record.id, record.status));
+                }),
+            ),
+        );
+        let run = manager
+            .spawn(named_request("observe", "sessions/a", "owner-1"))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        manager
+            .record_progress(
+                &run.id,
+                AgentProgress {
+                    turns: 3,
+                    tool_calls: 5,
+                    last_tool: Some("read_file".to_string()),
+                    blocked: false,
+                },
+            )
+            .unwrap();
+        // A delayed/duplicate older event must not regress counters or tool.
+        manager
+            .record_progress(
+                &run.id,
+                AgentProgress {
+                    turns: 1,
+                    tool_calls: 2,
+                    last_tool: Some("stale".to_string()),
+                    blocked: false,
+                },
+            )
+            .unwrap();
+        let record = manager.get(&run.id).unwrap();
+        assert_eq!(record.turns, 3);
+        assert_eq!(record.tool_calls, 5);
+        assert_eq!(record.last_tool.as_deref(), Some("read_file"));
+
+        manager.stop(&run.id, "owner-1", "sessions/a").unwrap();
+        let terminal = manager.get(&run.id).unwrap();
+        assert_eq!(terminal.status, AgentRunStatus::Cancelled);
+        // Duplicate progress/stop after terminal are ignored or idempotent.
+        manager
+            .record_progress(
+                &run.id,
+                AgentProgress {
+                    turns: 9,
+                    tool_calls: 9,
+                    last_tool: Some("late".to_string()),
+                    blocked: false,
+                },
+            )
+            .unwrap();
+        let after = manager.get(&run.id).unwrap();
+        assert_eq!(after.status, AgentRunStatus::Cancelled);
+        assert_eq!(after.turns, 3);
+        let again = manager.stop(&run.id, "owner-1", "sessions/a").unwrap();
+        assert_eq!(again.status, AgentRunStatus::Cancelled);
+        let _ = manager.wait(&run.id, Duration::from_secs(5));
+
+        let events = observed.lock().unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event == &format!("{}:queued", run.id)));
+        assert!(events
+            .iter()
+            .any(|event| event == &format!("{}:cancelled", run.id)));
+        // Observer callbacks are per durable transition/progress boundary, not
+        // per token; run finished with a small bounded event count.
+        assert!(
+            events.len() <= 16,
+            "unexpected event count: {}",
+            events.len()
+        );
     }
 }

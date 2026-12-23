@@ -12,16 +12,17 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::app::{is_approval_command, TuiAction, TuiApp};
+use crate::app::{is_backend_command, TuiAction, TuiApp};
 use crate::backend::ChatBackend;
 
 /// Apply a slash command routed by the TUI against `backend`.
 ///
-/// Approval commands (`/approve <id>`, `/deny <id>`) go through
-/// [`ChatBackend::submit_command`] and never start a model turn; any other
-/// command keeps the legacy "unhandled command" transcript line.
+/// Approval commands (`/approve <id>`, `/deny <id>`) and `/agents ...`
+/// supervision commands go through [`ChatBackend::submit_command`] and never
+/// start a model turn; any other command keeps the legacy "unhandled command"
+/// transcript line.
 pub fn handle_command(app: &mut TuiApp, backend: &mut dyn ChatBackend, command: &str) {
-    if is_approval_command(command) {
+    if is_backend_command(command) {
         match backend.submit_command(command) {
             Ok(result) => app.push_system(result),
             Err(error) => app.push_error(error),

@@ -8,8 +8,12 @@
 use std::sync::Arc;
 
 use pico_agent::ToolExecutor;
-use pico_ext::webui::{WebApproval, WebChatBackend, WebToolInfo, WebUi, WebUiConfig};
+use pico_ext::webui::{WebAgent, WebApproval, WebChatBackend, WebToolInfo, WebUi, WebUiConfig};
 
+use crate::agent_runs::{
+    AgentListQuery, AgentRunManager, DEFAULT_LIST_PAGE, MAX_AGENT_NAME_BYTES,
+    MAX_AGENT_SUMMARY_BYTES,
+};
 use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::Config;
 use crate::paths::RuntimePaths;
@@ -48,6 +52,8 @@ pub struct TurnWebChatBackend {
     runner: Arc<dyn ReadOnlyTurnRunner>,
     tools: Vec<WebToolInfo>,
     broker: Option<Arc<ApprovalBroker>>,
+    agent_runs: Option<Arc<AgentRunManager>>,
+    owner: String,
 }
 
 impl TurnWebChatBackend {
@@ -56,12 +62,25 @@ impl TurnWebChatBackend {
             runner,
             tools: Vec::new(),
             broker: None,
+            agent_runs: None,
+            owner: "owner".to_string(),
         }
     }
 
     /// Attach the shared approval broker (daemon/Telegram store).
     pub fn with_broker(mut self, broker: Arc<ApprovalBroker>) -> Self {
         self.broker = Some(broker);
+        self
+    }
+
+    /// Attach the shared child agent registry, scoped to `owner`.
+    pub fn with_agent_runs(
+        mut self,
+        manager: Arc<AgentRunManager>,
+        owner: impl Into<String>,
+    ) -> Self {
+        self.agent_runs = Some(manager);
+        self.owner = owner.into();
         self
     }
 
@@ -140,6 +159,65 @@ impl WebChatBackend for TurnWebChatBackend {
         };
         broker.decide(id, approve)
     }
+
+    fn agents(&self) -> Vec<WebAgent> {
+        let Some(manager) = &self.agent_runs else {
+            return Vec::new();
+        };
+        let query = AgentListQuery {
+            owner: self.owner.clone(),
+            session: None,
+            offset: 0,
+            limit: DEFAULT_LIST_PAGE,
+        };
+        let now = crate::paths::now_unix();
+        manager
+            .list(&query)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|record| WebAgent {
+                id: bound_utf8(&record.id, 64),
+                name: bound_utf8(&record.name, MAX_AGENT_NAME_BYTES),
+                status: record.status.as_str().to_string(),
+                elapsed_secs: record.elapsed_secs(now),
+                turns: record.turns,
+                tool_calls: record.tool_calls,
+                last_tool: record.last_tool.as_deref().map(|tool| bound_utf8(tool, 64)),
+                terminal_reason: record
+                    .terminal_reason
+                    .as_deref()
+                    .map(|reason| bound_utf8(reason, MAX_AGENT_SUMMARY_BYTES)),
+                result_ref: record.result_ref.as_deref().map(|r| bound_utf8(r, 128)),
+            })
+            .collect()
+    }
+
+    fn agent_action(
+        &self,
+        id: &str,
+        action: &str,
+        message: Option<&str>,
+    ) -> Result<String, String> {
+        let Some(manager) = &self.agent_runs else {
+            return Err("agents not supported by this backend".into());
+        };
+        let record = manager.get_owned(id, &self.owner)?;
+        let updated = match action {
+            "stop" => manager.stop(&record.id, &record.owner, &record.session)?,
+            "steer" => {
+                let Some(message) = message else {
+                    return Err("steer requires a message".to_string());
+                };
+                manager.steer(&record.id, &record.owner, &record.session, message)?
+            }
+            "resume" => manager.resume(&record.id, &record.owner, &record.session)?,
+            _ => return Err(format!("unknown agent action: {action}")),
+        };
+        Ok(format!(
+            "{action} {}: status={}",
+            updated.id, updated.status
+        ))
+    }
 }
 
 /// Translate `[webui]` config + resolved secret into the crate config.
@@ -167,11 +245,25 @@ pub fn build_webui_with_broker(
     runner: Arc<dyn ReadOnlyTurnRunner>,
     broker: Option<Arc<ApprovalBroker>>,
 ) -> WebUi {
+    build_webui_with_broker_and_agents(config, secret, runner, broker, None)
+}
+
+/// Build the daemon `WebUi` including the shared child agent registry.
+pub fn build_webui_with_broker_and_agents(
+    config: &Config,
+    secret: String,
+    runner: Arc<dyn ReadOnlyTurnRunner>,
+    broker: Option<Arc<ApprovalBroker>>,
+    agent_runs: Option<Arc<AgentRunManager>>,
+) -> WebUi {
     let paths = RuntimePaths::from_config(config);
     let tools = tool_infos(config, &paths);
     let mut backend = TurnWebChatBackend::new(runner).with_tools(tools);
     if let Some(broker) = broker {
         backend = backend.with_broker(broker);
+    }
+    if let Some(agent_runs) = agent_runs {
+        backend = backend.with_agent_runs(agent_runs, config.telegram.owner_id.to_string());
     }
     let backend: Arc<dyn WebChatBackend> = Arc::new(backend);
     WebUi::new(webui_config(config, secret), backend)
@@ -352,5 +444,76 @@ storage_mib = 4
         let backend = TurnWebChatBackend::new(Arc::new(FakeRunner));
         assert!(backend.pending_approvals().is_empty());
         assert!(backend.decide_approval("x", true).is_err());
+        assert!(backend.agents().is_empty());
+        assert!(backend.agent_action("x", "stop", None).is_err());
+    }
+
+    #[test]
+    fn backend_exposes_scoped_agent_registry_and_actions() {
+        use crate::agent_runs::{AgentRunBackend, AgentRunJob, AgentRunManager, AgentRunOutcome};
+        struct NoopBackend;
+        impl AgentRunBackend for NoopBackend {
+            fn run(&self, _job: AgentRunJob) -> AgentRunOutcome {
+                AgentRunOutcome {
+                    status: crate::agent_runs::AgentRunStatus::Completed,
+                    summary: String::new(),
+                    turns: 0,
+                    tool_calls: 0,
+                    last_tool: None,
+                    terminal_reason: None,
+                }
+            }
+        }
+        let _ = NoopBackend;
+        let config = config();
+        let store = crate::agent_runs::AgentRunStore::new(&config.data_dir).unwrap();
+        let manager = Arc::new(AgentRunManager::new(store, Arc::new(NoopBackend)));
+        let now = crate::paths::now_unix();
+        let record = crate::agent_runs::AgentRunRecord {
+            id: "run-web-1".to_string(),
+            parent_id: None,
+            session: "webui".to_string(),
+            owner: config.telegram.owner_id.to_string(),
+            name: "worker".to_string(),
+            task_brief: "task".to_string(),
+            status: crate::agent_runs::AgentRunStatus::Running,
+            created_at: now,
+            started_at: Some(now),
+            updated_at: now,
+            finished_at: None,
+            turns: 1,
+            tool_calls: 2,
+            last_tool: Some("read_file".to_string()),
+            terminal_reason: None,
+            result_ref: None,
+            result_bytes: 0,
+            attempts: 0,
+            request_id: None,
+            pending_steer: Vec::new(),
+            last_steer_seq: 0,
+            checkpoint_ref: None,
+            resumed: 0,
+            spec: None,
+        };
+        manager.store().put(&record).unwrap();
+
+        let backend = TurnWebChatBackend::new(Arc::new(FakeRunner))
+            .with_agent_runs(manager.clone(), config.telegram.owner_id.to_string());
+        let agents = backend.agents();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].id, "run-web-1");
+        assert_eq!(agents[0].status, "running");
+        assert_eq!(agents[0].last_tool.as_deref(), Some("read_file"));
+        let result = backend.agent_action("run-web-1", "stop", None).unwrap();
+        assert!(result.contains("status=cancelled"), "{result}");
+        assert_eq!(
+            manager.get("run-web-1").unwrap().status,
+            crate::agent_runs::AgentRunStatus::Cancelled
+        );
+        // Other owner cannot see or act on the run.
+        let other =
+            TurnWebChatBackend::new(Arc::new(FakeRunner)).with_agent_runs(manager, "someone-else");
+        assert!(other.agents().is_empty());
+        assert!(other.agent_action("run-web-1", "stop", None).is_err());
     }
 }
