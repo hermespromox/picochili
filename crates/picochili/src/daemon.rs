@@ -260,6 +260,17 @@ impl TelegramApi for BotApi {
         })
     }
 
+    fn send_chat_action(&self, chat_id: i64, action: &str) -> BoxFuture<'_, Result<(), String>> {
+        let bot = self.bot.clone();
+        let action = action.to_string();
+        Box::pin(async move {
+            bot.send_chat_action(chat_id, &action)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
     fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
         let bot = self.bot.clone();
         Box::pin(async move {
@@ -1201,6 +1212,74 @@ async fn run_scheduler_task(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Cancels the transient Telegram activity heartbeat as soon as it is dropped.
+struct ActivityGuard {
+    stop: Arc<tokio::sync::Notify>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        self.stop.notify_one();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Minimal transport adapter exposing only `send_chat_action` for the
+/// heartbeat; polling and message delivery stay with the main Telegram task.
+struct ActivityApi(Bot);
+
+impl TelegramApi for ActivityApi {
+    fn get_updates(
+        &self,
+        _offset: Option<i64>,
+        _timeout_secs: u64,
+        _limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Err("activity transport does not poll".to_string()) })
+    }
+
+    fn send_message(&self, _chat_id: i64, _text: &str) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async { Err("activity transport does not send messages".to_string()) })
+    }
+
+    fn send_chat_action(&self, chat_id: i64, action: &str) -> BoxFuture<'_, Result<(), String>> {
+        let bot = self.0.clone();
+        let action = action.to_string();
+        Box::pin(async move {
+            bot.send_chat_action(chat_id, &action)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// Spawn a best-effort `sendChatAction` heartbeat for one active Telegram turn.
+fn spawn_telegram_activity(bot: Bot, chat_id: i64) -> ActivityGuard {
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stop_for_task = stop.clone();
+    let handle = tokio::task::spawn_local(async move {
+        let api = ActivityApi(bot);
+        pico_gateway::telegram::activity::activity_loop(
+            &api,
+            chat_id,
+            pico_gateway::telegram::activity::TYPING_ACTION,
+            pico_gateway::telegram::activity::DEFAULT_HEARTBEAT_INTERVAL,
+            &stop_for_task,
+            &mut |err| eprintln!("telegram chat action failed: {err}"),
+        )
+        .await;
+    });
+    ActivityGuard {
+        stop,
+        handle: Some(handle),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_turn_worker(
     config: Config,
     paths: RuntimePaths,
@@ -1211,6 +1290,7 @@ async fn run_turn_worker(
     broker: Arc<ApprovalBroker>,
     mcp: Option<McpRuntime>,
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
+    telegram_bot: Option<Bot>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1221,6 +1301,16 @@ async fn run_turn_worker(
             s.active_turn = true;
             s.queued_turns = rx.len();
         });
+        // Only a turn that is actually executing (not one still queued) shows
+        // the transient typing indicator, and only for Telegram-originated work.
+        let telegram_chat = match &request.notify {
+            TurnNotify::TelegramOutbox { chat_id, .. } => Some(*chat_id),
+            TurnNotify::None | TurnNotify::ChatReply { .. } => None,
+        };
+        let activity = match (&telegram_bot, telegram_chat) {
+            (Some(bot), Some(chat_id)) => Some(spawn_telegram_activity(bot.clone(), chat_id)),
+            _ => None,
+        };
         let extras = TurnExtras {
             attachments: None,
             mcp: mcp.clone(),
@@ -1242,6 +1332,8 @@ async fn run_turn_worker(
         if let Ok(mut guard) = active_cancel.lock() {
             *guard = None;
         }
+        // Stop the typing indicator before reporting the result.
+        drop(activity);
         for (chat_id, notice) in broker.drain_notices() {
             let _ = enqueue_outbox(
                 &outbox_tx,
@@ -2112,6 +2204,7 @@ async fn run_daemon_async(
             worker_broker,
             mcp,
             refresher.clone(),
+            bot.clone(),
         )));
     }
     {

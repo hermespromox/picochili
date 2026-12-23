@@ -90,6 +90,19 @@ impl Bot {
         }
     }
 
+    /// Send a transient chat action (`typing`, `upload_document`, ...).
+    /// Returns the Telegram `result` object (`true` on success).
+    pub async fn send_chat_action(&self, chat_id: i64, action: &str) -> Result<Value, HttpError> {
+        self.post(
+            "sendChatAction",
+            json!({
+                "chat_id": chat_id,
+                "action": action,
+            }),
+        )
+        .await
+    }
+
     /// Send a plain text message; returns the Telegram `result` object.
     pub async fn send_message(&self, chat_id: i64, text: &str) -> Result<Value, HttpError> {
         self.post(

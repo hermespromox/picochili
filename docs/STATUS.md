@@ -371,3 +371,10 @@ CI-built release published by the tag workflow (fmt/clippy/tests + 4 cross build
 `picochili-x86_64-unknown-linux-musl` 6,015,296 B, `aarch64` 4,798,184 B, `armv7` 4,770,132 B,
 `riscv64` 4,567,592 B + `SHA256SUMS`. Verified: `install.sh` (default latest) installs 0.2.1;
 the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
+
+### Parity backlog — PC-01 / issue #1 (Telegram activity heartbeat)
+
+- `pico-wire::telegram::Bot::send_chat_action` (`sendChatAction`).
+- `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
+- `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
+- Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.

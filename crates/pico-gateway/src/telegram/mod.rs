@@ -1,6 +1,7 @@
 //! Telegram update processing: owner authentication, dedupe persistence,
 //! terminal rejection without text retention, and command extraction.
 
+pub mod activity;
 pub mod api;
 pub mod chunk;
 pub mod command;

@@ -21,6 +21,12 @@ pub trait TelegramApi {
         Box::pin(async { Ok(()) })
     }
 
+    /// Send a transient chat action such as `typing` (best effort; default is
+    /// a no-op so transports without activity support keep working).
+    fn send_chat_action(&self, _chat_id: i64, _action: &str) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Resolve a Telegram `file_id` via `getFile`. Returns the `result` object
     /// (at least `file_path`).
     fn get_file(&self, _file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
