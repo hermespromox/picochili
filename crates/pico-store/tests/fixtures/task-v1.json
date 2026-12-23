@@ -1,0 +1,13 @@
+{
+  "id": "legacy-1",
+  "title": "Legacy v1 task",
+  "status": "paused",
+  "steps": [
+    { "label": "first", "done": true },
+    { "label": "second", "done": false }
+  ],
+  "checkpoint": "legacy checkpoint",
+  "attempts": 2,
+  "created_at": 100,
+  "updated_at": 200
+}

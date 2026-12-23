@@ -26,7 +26,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,10 @@ pub const MAX_USER_INPUT_BYTES: usize = 16 * 1024;
 pub const DEFAULT_TURN_DEADLINE: Duration = Duration::from_secs(180);
 /// Maximum automatic retries for eligible transient failures.
 pub const MAX_MODEL_RETRIES: u8 = 2;
+/// Maximum steering messages injected into one turn.
+pub const MAX_STEER_INJECTIONS_PER_TURN: usize = 4;
+/// Maximum characters injected from one steering message.
+pub const MAX_STEER_MESSAGE_CHARS: usize = 2048;
 /// Base retry backoff.
 pub const RETRY_BASE_DELAY: Duration = Duration::from_millis(25);
 
@@ -294,6 +298,9 @@ pub struct TurnInput {
     pub config: TurnConfig,
     pub deadline: Duration,
     pub cancel: CancelToken,
+    /// Shared mid-turn steering buffer. Drained at safe loop boundaries and
+    /// appended as additional user messages (never replacing prior input).
+    pub steering: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl TurnInput {
@@ -304,6 +311,7 @@ impl TurnInput {
             config: TurnConfig::default(),
             deadline: DEFAULT_TURN_DEADLINE,
             cancel: CancelToken::new(),
+            steering: None,
         }
     }
 
@@ -324,6 +332,11 @@ impl TurnInput {
 
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    pub fn with_steering(mut self, steering: Arc<Mutex<Vec<String>>>) -> Self {
+        self.steering = Some(steering);
         self
     }
 }
@@ -604,6 +617,7 @@ pub async fn run_turn(
         config,
         deadline,
         cancel,
+        steering,
     } = input;
 
     if user_input.len() > MAX_USER_INPUT_BYTES {
@@ -636,6 +650,7 @@ pub async fn run_turn(
     let mut any_visible_output = false;
     let mut any_tool_dispatched = false;
     let mut retries_used: u8 = 0;
+    let mut steering_injected = 0usize;
 
     loop {
         if cancel.is_cancelled() {
@@ -659,6 +674,30 @@ pub async fn run_turn(
                 executed_calls,
                 Some(explanation),
             );
+        }
+
+        // Inject queued mid-turn steering at the safe boundary before the next
+        // model call. Steering is appended as an extra user message (the
+        // original prompt and history are preserved) and capped per turn.
+        if let Some(buffer) = &steering {
+            let remaining = MAX_STEER_INJECTIONS_PER_TURN.saturating_sub(steering_injected);
+            if remaining > 0 {
+                let drained: Vec<String> = match buffer.lock() {
+                    Ok(mut guard) => {
+                        let take = remaining.min(guard.len());
+                        guard.drain(..take).collect()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                for text in drained {
+                    let text: String = text.chars().take(MAX_STEER_MESSAGE_CHARS).collect();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    messages.push(json!({"role": "user", "content": format!("[steering] {text}")}));
+                    steering_injected += 1;
+                }
+            }
         }
 
         // --- Stream model response with retry policy ---------------------

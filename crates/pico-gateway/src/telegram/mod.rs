@@ -1,16 +1,41 @@
 //! Telegram update processing: owner authentication, dedupe persistence,
 //! terminal rejection without text retention, and command extraction.
 
+pub mod activity;
 pub mod api;
+pub mod callbacks;
 pub mod chunk;
 pub mod command;
+pub mod format;
+pub mod progress;
+pub mod queue;
 pub mod service;
 
-pub use api::{DedupeStore, TelegramApi, TelegramHandler};
+pub use api::{
+    CallbackQuery, CallbackResponse, DedupeStore, MediaAttachment, MediaKind, TelegramApi,
+    TelegramHandler,
+};
+pub use callbacks::{
+    CallbackAction, CallbackBinding, CallbackError, PendingCallbacks, ResolvedCallback,
+    CALLBACK_TTL_SECS, MAX_PENDING_CALLBACKS,
+};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
-    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
-    MAX_APPROVAL_NONCE_BYTES,
+    approve_callback_data, clarification_callback_data, deny_callback_data, find_spec, help_text,
+    menu_entries, parse_approval_command, parse_callback_data, parse_command, AgentsCommand,
+    ApprovalCommand, ApprovalParse, CallbackData, Command, CommandCapability, CommandFeatures,
+    CommandHandler, CommandSpec, GoalAction, QueueCommand, TaskAction, CALLBACK_ID_LEN, COMMANDS,
+    LEGACY_HELP_PREFIX, MAX_AGENTS_STEER_BYTES, MAX_AGENT_RUN_ID_BYTES, MAX_APPROVAL_NONCE_BYTES,
+    MAX_CALLBACK_DATA_BYTES, MAX_COMMAND_ARGUMENT_BYTES,
+};
+pub use format::{bold_html, escape_html, escape_markdown_v2, safe_plain_chunks, truncate_utf16};
+pub use progress::{
+    progress_loop, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
+    ProgressVerbosity, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT, MAX_PROGRESS_BODY_UTF16,
+    MAX_TOOL_SUMMARY_LINES,
+};
+pub use queue::{
+    PromptQueue, QueueError, QueuedPrompt, MAX_QUEUED_PROMPT_BYTES, MAX_QUEUE_CAPACITY,
 };
 pub use service::{DeliveryReport, PollReport, TelegramService};
 
@@ -19,6 +44,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MAX_UPDATE_BYTES: usize = 16 * 1024;
 /// Maximum inbound Telegram voice/audio download accepted by the service.
 pub const MAX_VOICE_DOWNLOAD_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum inbound Telegram photo/document download accepted by the service.
+pub const MAX_MEDIA_DOWNLOAD_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum bytes of reply-to context carried into a media prompt.
+pub const MAX_REPLY_CONTEXT_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatKind {

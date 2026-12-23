@@ -1,0 +1,14 @@
+{
+  "comment": "Recorded baseline for scripts/regression-gates.sh. Update only from documented QEMU 64 MiB no-swap runs (median of >=3 runs; see docs/DISTRIBUTION.md). null means no harness baseline recorded yet; the <=6 MiB budget still applies.",
+  "idle_rss_median_kib": null,
+  "idle_rss_budget_kib": 6144,
+  "idle_regression_allowance_kib": 1024,
+  "release_size_budget_bytes": {
+    "x86_64": 7340032,
+    "armv7": 6291456
+  },
+  "evidence": {
+    "vm": "QEMU 64 MiB, no swap, tiny Linux 6.12 + BusyBox initramfs",
+    "host": "x86_64 build host containers only; physical boards pending"
+  }
+}

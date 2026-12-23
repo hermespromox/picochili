@@ -50,13 +50,14 @@ impl DaemonTurnRunner {
     }
 }
 
-fn read_only_config(config: &Config) -> Config {
+pub(crate) fn read_only_config(config: &Config) -> Config {
     let mut cfg = config.clone();
     cfg.tools.web.enabled = false;
     cfg.tools.terminal.enabled = false;
     cfg.tools.subagent.enabled = false;
     cfg.tools.browser.enabled = false;
     cfg.tools.orchestra.enabled = false;
+    cfg.tools.presets.enabled = false;
     cfg.hooks.hooks.clear();
     cfg.mcp.servers.clear();
     cfg
@@ -95,6 +96,9 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             preconnected_mcp: true,
                             channel,
                             refresh,
+                            agent_runs: None,
+                            step_hooks: None,
+                            steering: None,
                         },
                         &mut on_event,
                     );

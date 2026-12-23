@@ -2,20 +2,21 @@
 //! durable persistence. Used by `run`, the daemon worker and model schedules.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::context::{
-    plan_window, summarize_turns, ApprovedMemory, ContextLimits, ContextPlanner, ContextRequest,
-    Message, Role, StableIdentity, ToolSchema, Turn,
+    extract_pinned_facts, plan_window, summarize_turns, ApprovedMemory, ContextLimits,
+    ContextPlanner, ContextRequest, Message, Role, StableIdentity, ToolCall, ToolSchema, Turn,
 };
-use pico_agent::ToolSpec;
-use pico_agent::{run_turn, CancelToken, StreamEvent, TurnConfig, TurnInput, TurnOutcome};
+use pico_agent::{
+    run_turn, CancelToken, StreamEvent, ToolExecutor, ToolOutcome, ToolSpec, TurnConfig, TurnInput,
+    TurnOutcome,
+};
 use pico_ext::{HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_store::memory::MemoryFile;
 use pico_store::{
-    CancelFlag, CompleteTurn, RecordKind, SkillStore, Store, SummaryInput, SummaryRecord,
-    TerminalState,
+    CancelFlag, CompleteTurn, RecordKind, SkillStore, Store, SummaryInput, TerminalState,
 };
 use pico_tools::policy::Policy;
 use pico_tools::schema::{ToolName, ToolRegistry};
@@ -177,35 +178,65 @@ fn load_skill_context(store: &SkillStore, prompt: &str) -> SkillContext {
     }
 }
 
-fn payload_role_content(payload: &Value) -> Option<(Role, String)> {
-    let role = payload.get("role").and_then(Value::as_str)?;
-    let content = payload
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    match role {
-        "user" => Some((Role::User, content)),
-        "assistant" => {
-            if content.is_empty() && payload.get("tool_calls").is_some() {
-                None
-            } else {
-                Some((Role::Assistant, content))
-            }
-        }
-        "system" => Some((Role::System, content)),
-        _ => None,
-    }
+fn payload_tool_calls(payload: &Value) -> Vec<ToolCall> {
+    let Some(items) = payload.get("tool_calls").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?;
+            let name = item
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)?;
+            let arguments = match item
+                .get("function")
+                .and_then(|f| f.get("arguments"))
+                .or_else(|| item.get("arguments"))
+            {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            Some(ToolCall::new(id, name, arguments))
+        })
+        .collect()
 }
 
 fn history_messages(turn: &CompleteTurn) -> Vec<Message> {
     let mut messages = Vec::new();
     for event in &turn.events {
-        if let Some((role, content)) = payload_role_content(&event.payload) {
-            if role == Role::System {
-                continue;
+        let payload = &event.payload;
+        let Some(role) = payload.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        let content = payload
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match role {
+            "user" => messages.push(Message::text(Role::User, content)),
+            "assistant" => {
+                let tool_calls = payload_tool_calls(payload);
+                if !tool_calls.is_empty() {
+                    messages.push(Message::assistant_tool_calls(content, tool_calls));
+                } else if !content.is_empty() {
+                    messages.push(Message::text(Role::Assistant, content));
+                }
             }
-            messages.push(Message::text(role, content));
+            "tool" => {
+                if let Some(id) = payload
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .or_else(|| payload.get("id").and_then(Value::as_str))
+                {
+                    messages.push(Message::tool_result(id, content));
+                }
+            }
+            _ => {}
         }
     }
     messages
@@ -240,11 +271,15 @@ fn history_from_complete(complete: &[CompleteTurn]) -> SessionHistory {
             .max()
             .unwrap_or(turn.terminal_sequence)
             .max(turn.terminal_sequence);
-        turns.push(Turn {
+        let mut planned = Turn {
             id: format!("{}#{}", turn.session, turn.turn),
             messages,
             completed: true,
-        });
+        };
+        // Never replay an incomplete tool call/result pairing: mark it
+        // incomplete so the planner omits it visibly instead of splitting pairs.
+        planned.completed = planned.pairing_valid();
+        turns.push(planned);
         sequences.push((start, end));
     }
     SessionHistory { turns, sequences }
@@ -336,6 +371,8 @@ fn read_history(
             Ok(())
         })
         .map_err(|e| RunError::storage(e.to_string()))?;
+    let undone = crate::sessions::undone_turns(&store, session)
+        .map_err(|e| RunError::storage(e.to_string()))?;
     // Bounded scan: enough recent complete turns to find an older prefix that
     // needs summarizing without unbounded store reads.
     let recent = store
@@ -343,7 +380,7 @@ fn read_history(
         .map_err(|e| RunError::storage(e.to_string()))?;
     let filtered: Vec<CompleteTurn> = recent
         .into_iter()
-        .filter(|turn| turn.session == session)
+        .filter(|turn| turn.session == session && !undone.contains(&turn.turn))
         .collect();
     let history = history_from_complete(&filtered);
     Ok((max_turn + 1, history))
@@ -355,9 +392,72 @@ struct ContextWindow {
     notices: Vec<String>,
 }
 
+/// Build a bounded summary text that keeps pinned facts at the head.
+fn build_summary_text(turns: &[Turn], pinned: &str, cap: usize) -> String {
+    let body = summarize_turns(turns, cap);
+    if pinned.is_empty() || cap == 0 {
+        return body;
+    }
+    let header = format!("Pinned facts: {}", pinned.replace(['\n', '\r'], "; "));
+    let mut out = String::new();
+    let mut end = header.len().min(cap);
+    while end > 0 && !header.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&header[..end]);
+    if out.len() < cap {
+        out.push('\n');
+        let remaining = cap.saturating_sub(out.len());
+        let mut end = body.len().min(remaining);
+        while end > 0 && !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str(&body[..end]);
+    }
+    out
+}
+
+/// Persist a summary record; on any storage failure keep the deterministic
+/// fallback summary and surface a visible warning instead of losing context.
+fn persist_summary_with_fallback(
+    store: &mut Store,
+    session: &str,
+    version: u32,
+    start: u64,
+    end: u64,
+    fallback_text: String,
+    keep_from: usize,
+) -> (String, Vec<String>) {
+    let input = SummaryInput {
+        session,
+        version,
+        source_seq_start: start,
+        source_seq_end: end,
+        text: &fallback_text,
+    };
+    match store.append_summary(&input) {
+        Ok(record) => (
+            record.text,
+            vec![format!(
+                "context summary v{} persisted for {} earlier turn(s) (seq {}..={})",
+                record.version, keep_from, record.source_seq_start, record.source_seq_end
+            )],
+        ),
+        Err(err) => (
+            fallback_text,
+            vec![format!(
+                "warning: summary persistence failed ({err}); using deterministic fallback for {} earlier turn(s)",
+                keep_from
+            )],
+        ),
+    }
+}
+
 /// Plan the recent-turn window. When older complete turns must be dropped,
 /// reuse the latest stored summary if it already covers them, otherwise
-/// generate and persist a new deterministic summary.
+/// generate and persist a new deterministic summary. Pinned facts from
+/// MEMORY.md are preserved at the head of generated summaries, and a summary
+/// persistence failure falls back to the deterministic text with a warning.
 fn prepare_context_window(
     config: &Config,
     paths: &RuntimePaths,
@@ -384,6 +484,9 @@ fn prepare_context_window(
         });
     }
 
+    let pinned = std::fs::read_to_string(&paths.memory_md)
+        .map(|content| extract_pinned_facts(&content))
+        .unwrap_or_default();
     let store_config = crate::paths::store_config(config);
     let mut store = Store::open(&paths.sessions_dir, store_config)
         .map_err(|e| RunError::storage(e.to_string()))?;
@@ -392,58 +495,43 @@ fn prepare_context_window(
         .map_err(|e| RunError::storage(e.to_string()))?;
     let dropped_end = sequences[keep_from - 1].1;
     let mut notices = Vec::new();
-    let summary = if let Some(latest) = latest {
-        if latest.source_seq_start <= sequences[0].0 && latest.source_seq_end >= dropped_end {
-            // Stored summary already covers the dropped prefix; skip turns it
-            // already includes so nothing is duplicated.
-            while keep_from < turns.len() && sequences[keep_from].1 <= latest.source_seq_end {
-                keep_from += 1;
-            }
-            notices.push(format!(
-                "context summary v{} reused for {} earlier turn(s)",
-                latest.version, keep_from
-            ));
-            latest.text
-        } else {
-            let text = summarize_turns(&turns[..keep_from], SUMMARY_MAX_BYTES);
-            if text.is_empty() {
-                String::new()
-            } else {
-                let record: SummaryRecord = store
-                    .append_summary(&SummaryInput {
-                        session,
-                        version: latest.version.saturating_add(1),
-                        source_seq_start: sequences[0].0,
-                        source_seq_end: dropped_end,
-                        text: &text,
-                    })
-                    .map_err(|e| RunError::storage(e.to_string()))?;
-                notices.push(format!(
-                    "context summary v{} persisted for {} earlier turn(s) (seq {}..={})",
-                    record.version, keep_from, record.source_seq_start, record.source_seq_end
-                ));
-                record.text
-            }
+    let covers_dropped = latest.as_ref().is_some_and(|latest| {
+        latest.source_seq_start <= sequences[0].0 && latest.source_seq_end >= dropped_end
+    });
+    let summary = if let (true, Some(latest)) = (covers_dropped, latest) {
+        // Stored summary already covers the dropped prefix; skip turns it
+        // already includes so nothing is duplicated (repeated compaction is
+        // bounded and never re-expands the input).
+        while keep_from < turns.len() && sequences[keep_from].1 <= latest.source_seq_end {
+            keep_from += 1;
         }
+        notices.push(format!(
+            "context summary v{} reused for {} earlier turn(s)",
+            latest.version, keep_from
+        ));
+        latest.text
     } else {
-        let text = summarize_turns(&turns[..keep_from], SUMMARY_MAX_BYTES);
+        let version = store
+            .latest_summary(session)
+            .ok()
+            .flatten()
+            .map(|record| record.version.saturating_add(1))
+            .unwrap_or(1);
+        let text = build_summary_text(&turns[..keep_from], &pinned, SUMMARY_MAX_BYTES);
         if text.is_empty() {
             String::new()
         } else {
-            let record = store
-                .append_summary(&SummaryInput {
-                    session,
-                    version: 1,
-                    source_seq_start: sequences[0].0,
-                    source_seq_end: dropped_end,
-                    text: &text,
-                })
-                .map_err(|e| RunError::storage(e.to_string()))?;
-            notices.push(format!(
-                "context summary v{} persisted for {} earlier turn(s) (seq {}..={})",
-                record.version, keep_from, record.source_seq_start, record.source_seq_end
-            ));
-            record.text
+            let (persisted, extra) = persist_summary_with_fallback(
+                &mut store,
+                session,
+                version,
+                sequences[0].0,
+                dropped_end,
+                text,
+                keep_from,
+            );
+            notices.extend(extra);
+            persisted
         }
     };
     let summary = if summary.is_empty() {
@@ -457,6 +545,107 @@ fn prepare_context_window(
         summary,
         notices,
     })
+}
+
+/// Explicit bounded compaction (`/compact`): summarize older complete turns,
+/// persist a versioned summary with its source sequence range, and report what
+/// was kept/dropped. The original durable transcript is never deleted, so a
+/// failed or rejected summary leaves the previous state recoverable.
+pub fn compact_session(
+    config: &Config,
+    paths: &RuntimePaths,
+    session: &str,
+) -> Result<Vec<String>, RunError> {
+    if let Err((exit, kind, message)) = validate_session_id(session) {
+        return Err(RunError::new(exit, kind, message));
+    }
+    let (_next_turn, history) = read_history(config, paths, session)?;
+    if history.turns.is_empty() {
+        return Ok(vec![format!(
+            "compact: no complete turns in session {session}"
+        )]);
+    }
+    let limits = ContextLimits::new(
+        config.provider.context_tokens,
+        config.provider.reserve_output_tokens,
+    );
+    let SessionHistory { turns, sequences } = history;
+    let window_start = turns.len().saturating_sub(MAX_RECENT_TURNS);
+    let plan = plan_window(&limits, &turns[window_start..]);
+    let mut keep_from = window_start + plan.keep_from;
+    if keep_from == 0 {
+        return Ok(vec![format!(
+            "compact: nothing to drop; {} turn(s) fit context budget ({} tokens, reserve {})",
+            turns.len(),
+            limits.context_tokens,
+            limits.reserve_output_tokens
+        )]);
+    }
+    let pinned = std::fs::read_to_string(&paths.memory_md)
+        .map(|content| extract_pinned_facts(&content))
+        .unwrap_or_default();
+    let store_config = crate::paths::store_config(config);
+    let mut store = Store::open(&paths.sessions_dir, store_config)
+        .map_err(|e| RunError::storage(e.to_string()))?;
+    let latest = store
+        .latest_summary(session)
+        .map_err(|e| RunError::storage(e.to_string()))?;
+    let dropped_end = sequences[keep_from - 1].1;
+    let source_start = sequences[0].0;
+    let mut lines = Vec::new();
+    let covers_dropped = latest.as_ref().is_some_and(|latest| {
+        latest.source_seq_start <= source_start && latest.source_seq_end >= dropped_end
+    });
+    if covers_dropped {
+        let latest = latest.expect("checked above");
+        while keep_from < turns.len() && sequences[keep_from].1 <= latest.source_seq_end {
+            keep_from += 1;
+        }
+        lines.push(format!(
+            "compact: reused summary v{} id={} source_seq={}..={}",
+            latest.version, latest.id, latest.source_seq_start, latest.source_seq_end
+        ));
+    } else {
+        let version = latest
+            .map(|record| record.version.saturating_add(1))
+            .unwrap_or(1);
+        let text = build_summary_text(&turns[..keep_from], &pinned, SUMMARY_MAX_BYTES);
+        if text.is_empty() {
+            lines.push("compact: nothing to summarize (no summarizable turns)".to_string());
+        } else {
+            let (persisted, extra) = persist_summary_with_fallback(
+                &mut store,
+                session,
+                version,
+                source_start,
+                dropped_end,
+                text,
+                keep_from,
+            );
+            let failed = extra.iter().any(|line| line.starts_with("warning:"));
+            if failed {
+                lines.extend(extra);
+            } else if let Some(line) = extra.first() {
+                lines.push(format!("compact: {line}"));
+            }
+            if persisted.is_empty() {
+                lines.push("compact: summary is empty".to_string());
+            }
+        }
+    }
+    lines.push(format!(
+        "compact: session={session} kept_turns={} dropped_turns={} source_seq={}..={}",
+        turns.len().saturating_sub(keep_from),
+        keep_from,
+        source_start,
+        dropped_end
+    ));
+    lines.push(format!(
+        "compact: original transcript retained ({} logical turns scanned, pinned_facts={})",
+        turns.len(),
+        pinned.lines().count()
+    ));
+    Ok(lines)
 }
 
 /// Build the workspace used by the agent tool loop: read-only tools plus
@@ -516,10 +705,23 @@ pub async fn execute_turn_with(
             preconnected_mcp: false,
             channel: "cli".to_string(),
             refresh: None,
+            agent_runs: None,
+            step_hooks: None,
+            steering: None,
         },
         &mut |_| {},
+        None,
     )
     .await
+}
+
+/// Observer invoked around every tool dispatch so task runs can write durable
+/// step checkpoints before the side effect and after the result.
+pub trait ToolStepHooks {
+    /// Called before dispatch; returns an opaque step token.
+    fn before_tool(&mut self, name: &str, arguments_json: &str) -> Option<usize>;
+    /// Called after dispatch with the bounded outcome text.
+    fn after_tool(&mut self, token: Option<usize>, name: &str, ok: bool, outcome_text: &str);
 }
 
 /// Extra per-turn wiring shared by `run`, `tui` and the daemon.
@@ -531,6 +733,13 @@ pub struct TurnExtras {
     pub channel: String,
     /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
     pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional durable step-checkpoint observer around tool dispatch.
+    pub step_hooks: Option<Box<dyn ToolStepHooks>>,
+    /// Shared child agent-run registry (daemon/TUI/CLI).
+    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
+    /// Optional mid-turn steering buffer (owner `/steer`); appended at safe
+    /// boundaries and never changes tool permissions.
+    pub steering: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl TurnExtras {
@@ -541,8 +750,128 @@ impl TurnExtras {
             preconnected_mcp: false,
             channel: channel.to_string(),
             refresh: None,
+            step_hooks: None,
+            agent_runs: None,
+            steering: None,
         }
     }
+}
+
+/// Compact progress events forwarded to interactive surfaces (Telegram).
+/// Only visible answer text and tool lifecycle names are emitted: never hidden
+/// prompts, chain-of-thought fields or raw tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEvent {
+    TextDelta(String),
+    ToolStarted {
+        name: String,
+    },
+    ToolSucceeded {
+        name: String,
+    },
+    ToolFailed {
+        name: String,
+    },
+    /// Provider-reported token usage for one model call. Forwarded so surfaces
+    /// can keep cumulative per-session counters without seeing hidden fields.
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+}
+
+/// Wraps the concrete tool executor to report tool lifecycle around dispatch.
+struct ObservedTools<'a, 'b> {
+    inner: &'a mut dyn ToolExecutor,
+    hooks: Option<Box<dyn ToolStepHooks>>,
+    observer: Option<&'b mut dyn FnMut(TurnEvent)>,
+}
+
+impl ToolExecutor for ObservedTools<'_, '_> {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        let token = self
+            .hooks
+            .as_deref_mut()
+            .and_then(|h| h.before_tool(name, arguments_json));
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer(TurnEvent::ToolStarted {
+                name: name.to_string(),
+            });
+        }
+        let outcome = self.inner.execute(name, arguments_json);
+        if let Some(observer) = self.observer.as_deref_mut() {
+            let event = match &outcome {
+                ToolOutcome::Ok(_) => TurnEvent::ToolSucceeded {
+                    name: name.to_string(),
+                },
+                ToolOutcome::Err(_) | ToolOutcome::Denied(_) => TurnEvent::ToolFailed {
+                    name: name.to_string(),
+                },
+            };
+            observer(event);
+        }
+        if let Some(hooks) = self.hooks.as_deref_mut() {
+            hooks.after_tool(token, name, !outcome.is_denied(), outcome.text());
+        }
+        outcome
+    }
+}
+
+struct EventBridge<'a> {
+    on_event: std::cell::RefCell<&'a mut dyn FnMut(TurnEvent)>,
+}
+
+impl EventBridge<'_> {
+    fn emit(&self, event: TurnEvent) {
+        (self.on_event.borrow_mut())(event);
+    }
+}
+
+/// Execute a turn with compact progress events (visible text deltas and tool
+/// lifecycle start/success/failure). Used by the daemon's Telegram worker.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_turn_events(
+    config: &Config,
+    paths: &RuntimePaths,
+    session: Option<&str>,
+    prompt: &str,
+    cancel: Option<CancelToken>,
+    write_gate: WriteGate,
+    extras: TurnExtras,
+    on_event: &mut dyn FnMut(TurnEvent),
+) -> Result<RunReport, RunError> {
+    let bridge = EventBridge {
+        on_event: std::cell::RefCell::new(on_event),
+    };
+    let mut stream_event = |event: StreamEvent| match event {
+        StreamEvent::TextDelta(delta) => {
+            if !delta.is_empty() {
+                bridge.emit(TurnEvent::TextDelta(delta));
+            }
+        }
+        StreamEvent::Usage(usage) => bridge.emit(TurnEvent::Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+        }),
+        _ => {}
+    };
+    let mut tool_event = |event: TurnEvent| bridge.emit(event);
+    execute_turn_core(
+        config,
+        paths,
+        session,
+        prompt,
+        cancel,
+        write_gate,
+        extras,
+        &mut stream_event,
+        Some(&mut tool_event),
+    )
+    .await
 }
 
 /// Execute a turn with streaming events, attachments and a preconnected MCP
@@ -559,7 +888,7 @@ pub async fn execute_turn_streaming(
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<RunReport, RunError> {
     execute_turn_core(
-        config, paths, session, prompt, cancel, write_gate, extras, on_event,
+        config, paths, session, prompt, cancel, write_gate, extras, on_event, None,
     )
     .await
 }
@@ -574,6 +903,7 @@ async fn execute_turn_core(
     write_gate: WriteGate,
     extras: TurnExtras,
     on_event: &mut dyn FnMut(StreamEvent),
+    tool_observer: Option<&mut dyn FnMut(TurnEvent)>,
 ) -> Result<RunReport, RunError> {
     if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
         return Err(RunError::resource(format!(
@@ -582,6 +912,16 @@ async fn execute_turn_core(
             pico_agent::context::MAX_USER_INPUT_BYTES
         )));
     }
+    let TurnExtras {
+        attachments,
+        mcp,
+        preconnected_mcp,
+        channel,
+        refresh,
+        mut step_hooks,
+        agent_runs,
+        steering: _,
+    } = extras;
     let session = match session {
         Some(id) => {
             if let Err((exit, kind, message)) = validate_session_id(id) {
@@ -589,7 +929,7 @@ async fn execute_turn_core(
             }
             id.to_string()
         }
-        None => generate_session_id(&extras.channel),
+        None => generate_session_id(&channel),
     };
     bundle_paths(paths).map_err(|e| RunError::storage(e.to_string()))?;
 
@@ -613,11 +953,15 @@ async fn execute_turn_core(
     );
     let window = prepare_context_window(config, paths, &session, history, &limits)?;
 
-    let mut tools = if extras.preconnected_mcp {
-        build_agent_tools_with_mcp(config, paths, write_gate, extras.mcp)?
+    let mut tools = if preconnected_mcp {
+        build_agent_tools_with_mcp(config, paths, write_gate, mcp)?
     } else {
         build_agent_tools(config, paths, write_gate)?
     };
+    tools.set_session(session.clone());
+    if let Some(manager) = &agent_runs {
+        tools.set_agent_runs(Arc::clone(manager));
+    }
     let hooks = if config.hooks.hooks.is_empty() {
         None
     } else {
@@ -629,7 +973,7 @@ async fn execute_turn_core(
     };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnStart {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
         });
     }
@@ -677,7 +1021,7 @@ async fn execute_turn_core(
 
     let http =
         http_client_with_ca(config.provider.ca_file.as_deref()).map_err(RunError::upstream)?;
-    let model = build_model_client_for(config, &http, extras.attachments)
+    let model = build_model_client_for(config, &http, attachments)
         .await
         .map_err(RunError::upstream)?;
 
@@ -692,10 +1036,20 @@ async fn execute_turn_core(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(model.as_ref(), &mut tools, input, on_event).await;
+    if let Some(steering) = extras.steering.clone() {
+        input = input.with_steering(steering);
+    }
+    let outcome = {
+        let mut observed = ObservedTools {
+            inner: &mut tools,
+            observer: tool_observer,
+            hooks: step_hooks.take(),
+        };
+        run_turn(model.as_ref(), &mut observed, input, on_event).await
+    };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnEnd {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
             ok: outcome.terminal == pico_agent::terminal::COMPLETED,
         });
@@ -709,8 +1063,46 @@ async fn execute_turn_core(
     persist_outcome(config, paths, &session, turn, prior_len, &outcome)
         .map_err(|error| error.with_notices(notices.clone()))?;
 
-    let report = RunReport {
-        session,
+    // Post-task skill learning: propose a reusable Markdown skill after a
+    // verified (completed with tool evidence) workflow, or a bounded correction
+    // candidate after a failed procedure. Proposals stay pending until the
+    // owner approves them; no executable assets or privilege changes occur.
+    if !outcome.tool_calls.is_empty() {
+        let tool_names: Vec<String> = outcome
+            .tool_calls
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        let proposal = if outcome.terminal == pico_agent::terminal::COMPLETED
+            && !outcome.final_text.trim().is_empty()
+        {
+            crate::skills_cli::propose_verified_workflow(
+                paths,
+                &session,
+                prompt,
+                &outcome.final_text,
+                &tool_names,
+            )
+        } else if outcome.terminal != pico_agent::terminal::COMPLETED {
+            crate::skills_cli::propose_failure_correction(paths, &session, prompt, &tool_names)
+        } else {
+            Ok(None)
+        };
+        match proposal {
+            Ok(Some(pending)) => notices.push(format!(
+                "pending skill proposal {}: name={}; review with `picochili skills diff {}` and confirm with `picochili skills approve {}`",
+                pending.id, pending.name, pending.id, pending.id
+            )),
+            Ok(None) => {}
+            Err(err) => notices.push(format!(
+                "warning: skill proposal skipped: {}",
+                crate::memory_tool::truncate_notice(&err.to_string(), 200)
+            )),
+        }
+    }
+
+    let mut report = RunReport {
+        session: session.clone(),
         turn,
         terminal: outcome.terminal.clone(),
         final_text: outcome.final_text.clone(),
@@ -720,10 +1112,28 @@ async fn execute_turn_core(
         notices,
     };
 
+    // Record compact post-task feedback and run optional rate-limited
+    // reflection proposals (disabled by default; no model call). Proposals are
+    // pending-only and never modify code, policy or permissions.
+    let tool_names: Vec<String> = outcome
+        .tool_calls
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    report.notices.extend(crate::learning::record_post_task(
+        config,
+        paths,
+        &session,
+        prompt,
+        &outcome.terminal,
+        &tool_names,
+        &outcome.final_text,
+    ));
+
     if outcome.terminal == pico_agent::terminal::COMPLETED {
         // Schedule a debounced background semantic re-index; never block the
         // reply path on embeddings or disk I/O.
-        match &extras.refresh {
+        match &refresh {
             Some(refresher) => refresher.schedule(),
             None => {
                 if let Some(refresher) = SemanticRefresher::from_config(config, paths) {
@@ -880,6 +1290,72 @@ storage_mib = 4
     }
 
     #[test]
+    fn observed_tools_emit_lifecycle_without_arguments() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        std::fs::write(tmp.path().join("work/hello.txt"), "hello").unwrap();
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let mut events = Vec::new();
+        {
+            let mut observer = |event: TurnEvent| events.push(event);
+            let mut observed = ObservedTools {
+                inner: &mut tools,
+                observer: Some(&mut observer),
+                hooks: None,
+            };
+            let ok = observed.execute("read_file", r#"{"path":"hello.txt"}"#);
+            assert!(matches!(ok, ToolOutcome::Ok(_)), "{ok:?}");
+            let missing = observed.execute("read_file", r#"{"path":"nope.txt"}"#);
+            assert!(!matches!(missing, ToolOutcome::Ok(_)), "{missing:?}");
+            let denied = observed.execute(
+                "write_file",
+                r#"{"path":"x.txt","content":"TOPSECRET-ARG"}"#,
+            );
+            assert!(matches!(denied, ToolOutcome::Denied(_)), "{denied:?}");
+        }
+        assert_eq!(
+            events[0],
+            TurnEvent::ToolStarted {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[1],
+            TurnEvent::ToolSucceeded {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[2],
+            TurnEvent::ToolStarted {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[3],
+            TurnEvent::ToolFailed {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[4],
+            TurnEvent::ToolStarted {
+                name: "write_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[5],
+            TurnEvent::ToolFailed {
+                name: "write_file".to_string()
+            }
+        );
+        let debug = format!("{events:?}");
+        assert!(!debug.contains("TOPSECRET-ARG"));
+        assert!(!debug.contains("hello.txt"));
+    }
+
+    #[test]
     fn agent_tool_specs_include_web_and_terminal_only_when_enabled() {
         let tmp = TempDir::new().unwrap();
         let mut config = summary_config(tmp.path(), 4096);
@@ -995,5 +1471,169 @@ storage_mib = 4
         let record_after = store.latest_summary("sess-reuse").unwrap().unwrap();
         assert_eq!(record_after.version, 1);
         assert_eq!(record_after.id, record.id);
+    }
+
+    #[test]
+    fn summary_persistence_failure_keeps_fallback_with_warning() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        let mut store =
+            Store::open(&paths.sessions_dir, crate::paths::store_config(&config)).unwrap();
+        // Invalid source range forces append_summary to fail without writing.
+        let (text, notices) = persist_summary_with_fallback(
+            &mut store,
+            "sess-fail",
+            1,
+            10,
+            5,
+            "fallback body".into(),
+            3,
+        );
+        assert_eq!(text, "fallback body");
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].starts_with("warning: summary persistence failed"),
+            "{notices:?}"
+        );
+        assert!(notices[0].contains("deterministic fallback"));
+        // Previous state stays intact and readable.
+        assert!(store.latest_summary("sess-fail").unwrap().is_none());
+    }
+
+    #[test]
+    fn explicit_compact_reports_and_reuses_summary() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 1600);
+        let paths = RuntimePaths::from_config(&config);
+        std::fs::create_dir_all(&paths.memory_dir).unwrap();
+        std::fs::write(&paths.memory_md, "PIN: lab host is pve\n").unwrap();
+        {
+            let mut store =
+                Store::open(&paths.sessions_dir, crate::paths::store_config(&config)).unwrap();
+            for turn in 1..=20u64 {
+                let padding = "x".repeat(180);
+                store
+                    .append(
+                        "sess-compact",
+                        turn,
+                        RecordKind::User,
+                        json!({"role": "user", "content": format!("turn {turn} {padding}")}),
+                    )
+                    .unwrap();
+                store
+                    .append(
+                        "sess-compact",
+                        turn,
+                        RecordKind::Assistant,
+                        json!({"role": "assistant", "content": format!("answer {turn} {padding}")}),
+                    )
+                    .unwrap();
+                store
+                    .commit_turn("sess-compact", turn, TerminalState::Completed)
+                    .unwrap();
+            }
+        }
+        let lines = compact_session(&config, &paths, "sess-compact").unwrap();
+        let joined = lines.join("\n");
+        assert!(joined.contains("dropped_turns="), "{joined}");
+        assert!(joined.contains("original transcript retained"), "{joined}");
+        let store = Store::open(&paths.sessions_dir, crate::paths::store_config(&config)).unwrap();
+        let record = store.latest_summary("sess-compact").unwrap().unwrap();
+        assert_eq!(record.version, 1);
+        assert!(
+            record.text.contains("Pinned facts: lab host is pve"),
+            "{}",
+            record.text
+        );
+        assert!(record.source_seq_end >= record.source_seq_start);
+        // Transcript is retained (all 20 complete turns still readable).
+        assert_eq!(store.recent_complete_turns(64).unwrap().len(), 20);
+        drop(store);
+        // Repeated explicit compaction reuses the stored summary and is bounded.
+        let again = compact_session(&config, &paths, "sess-compact").unwrap();
+        assert!(
+            again.iter().any(|line| line.contains("reused summary v1")),
+            "{again:?}"
+        );
+        let store = Store::open(&paths.sessions_dir, crate::paths::store_config(&config)).unwrap();
+        assert_eq!(
+            store
+                .latest_summary("sess-compact")
+                .unwrap()
+                .unwrap()
+                .version,
+            1
+        );
+    }
+
+    #[test]
+    fn history_reconstructs_tool_pairs_and_omits_invalid_pairings() {
+        let turn = CompleteTurn {
+            session: "s".into(),
+            turn: 1,
+            terminal: "completed".into(),
+            terminal_sequence: 5,
+            events: vec![
+                pico_store::LogicalEvent {
+                    sequence: 1,
+                    session: "s".into(),
+                    turn: 1,
+                    kind: RecordKind::User,
+                    timestamp: "2026-01-01T00:00:00Z".into(),
+                    payload: json!({"role": "user", "content": "check host"}),
+                },
+                pico_store::LogicalEvent {
+                    sequence: 2,
+                    session: "s".into(),
+                    turn: 1,
+                    kind: RecordKind::ToolCall,
+                    timestamp: "2026-01-01T00:00:01Z".into(),
+                    payload: json!({
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "status", "arguments": "{}"}
+                        }]
+                    }),
+                },
+                pico_store::LogicalEvent {
+                    sequence: 3,
+                    session: "s".into(),
+                    turn: 1,
+                    kind: RecordKind::ToolResult,
+                    timestamp: "2026-01-01T00:00:02Z".into(),
+                    payload: json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"}),
+                },
+                pico_store::LogicalEvent {
+                    sequence: 4,
+                    session: "s".into(),
+                    turn: 1,
+                    kind: RecordKind::Assistant,
+                    timestamp: "2026-01-01T00:00:03Z".into(),
+                    payload: json!({"role": "assistant", "content": "all green"}),
+                },
+            ],
+        };
+        let messages = history_messages(&turn);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].tool_calls.len(), 1);
+        assert_eq!(messages[1].tool_calls[0].id, "call_1");
+        assert_eq!(messages[2].tool_call_id.as_deref(), Some("call_1"));
+        let history = history_from_complete(std::slice::from_ref(&turn));
+        assert_eq!(history.turns.len(), 1);
+        assert!(history.turns[0].completed);
+        assert!(history.turns[0].pairing_valid());
+
+        // An orphaned tool result (missing call) is marked incomplete so the
+        // planner omits it rather than replaying a broken pair.
+        let mut broken = turn.clone();
+        broken.events.truncate(3);
+        broken.events.remove(1);
+        let history = history_from_complete(std::slice::from_ref(&broken));
+        assert_eq!(history.turns.len(), 1);
+        assert!(!history.turns[0].completed);
     }
 }

@@ -24,6 +24,11 @@
 //! * `POST {path}api/approvals/{id}` — JSON `{ "approve": true|false }` → 200
 //!   `{ "result": ".." }` (400 bad JSON, 404 unknown id, 413 body over 4 KiB,
 //!   502 on backend error);
+//! * `GET {path}api/tasks` — 200
+//!   `{ "tasks": [{ "id": "..", "kind": "..", "title": "..", "status": "..", "detail": ".." }],
+//!      "page": 0, "page_size": 10, "total": N }` (bounded page);
+//! * `GET {path}api/tasks/{page}` (optionally `/{page}/{page_size}`) — the
+//!   same board payload for another bounded page;
 //! * anything else — 404, or 405 for an unsupported method/route combination.
 
 use std::fmt;
@@ -61,6 +66,41 @@ pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 1024;
 pub const MAX_APPROVAL_ID_BYTES: usize = 128;
 /// Bound on approval summaries returned by the API and rendered in the UI.
 pub const MAX_APPROVAL_SUMMARY_BYTES: usize = 1024;
+/// Maximum number of child agents listed by `GET {path}api/agents`.
+pub const MAX_AGENTS: usize = 32;
+/// Bound on child agent ids/names/status strings returned by the API.
+pub const MAX_AGENT_ID_BYTES: usize = 64;
+pub const MAX_AGENT_NAME_BYTES: usize = 64;
+pub const MAX_AGENT_STATUS_BYTES: usize = 32;
+pub const MAX_AGENT_TOOL_BYTES: usize = 64;
+pub const MAX_AGENT_REASON_BYTES: usize = 240;
+pub const MAX_AGENT_RESULT_REF_BYTES: usize = 128;
+/// Maximum accepted steering message in a web agent action body.
+pub const MAX_AGENT_MESSAGE_BYTES: usize = 2048;
+/// Default board page size.
+pub const DEFAULT_TASKS_PAGE_SIZE: usize = 10;
+/// Maximum board page size accepted by `GET {path}api/tasks...`.
+pub const MAX_TASKS_PAGE_SIZE: usize = 20;
+/// Maximum board page index accepted.
+pub const MAX_TASKS_PAGE: usize = 1000;
+/// Bound on board ids.
+pub const MAX_TASK_ID_BYTES: usize = 128;
+/// Bound on board kinds.
+pub const MAX_TASK_KIND_BYTES: usize = 32;
+/// Bound on board titles.
+pub const MAX_TASK_TITLE_BYTES: usize = 256;
+/// Bound on board status labels.
+pub const MAX_TASK_STATUS_BYTES: usize = 64;
+/// Bound on board detail text.
+pub const MAX_TASK_DETAIL_BYTES: usize = 512;
+/// Default rows per page for paginated dashboard endpoints.
+pub const DEFAULT_PAGE_SIZE: usize = 10;
+/// Maximum rows considered per collection before pagination (bounded memory).
+pub const MAX_DASHBOARD_ROWS: usize = 500;
+/// Bound on dashboard ids/titles/status strings.
+pub const MAX_ROW_FIELD_BYTES: usize = 256;
+/// Bound on the local diagnostics payload returned by `api/debug/local`.
+pub const MAX_DIAGNOSTICS_BYTES: usize = 16 * 1024;
 
 /// Configuration for [`WebUi`].
 #[derive(Clone, PartialEq, Eq)]
@@ -127,6 +167,76 @@ pub struct WebApproval {
     pub summary: String,
 }
 
+/// Compact child agent status exposed to the web UI (no transcript).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAgent {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub elapsed_secs: u64,
+    pub turns: u32,
+    pub tool_calls: u32,
+    pub last_tool: Option<String>,
+    pub terminal_reason: Option<String>,
+    pub result_ref: Option<String>,
+    /// Dashboard role/state/detail (PC-27).
+    pub role: String,
+    pub state: String,
+    pub detail: String,
+}
+
+/// One bounded entry in the `/tasks` workflow/task board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTaskEntry {
+    pub id: String,
+    /// `task` or `workflow`.
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub detail: String,
+}
+
+/// One bounded page of board entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebTaskPage {
+    pub entries: Vec<WebTaskEntry>,
+    pub page: usize,
+    pub page_size: usize,
+    pub total: usize,
+}
+
+/// Session row shown on the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSession {
+    pub id: String,
+    pub summary: String,
+}
+
+/// Persistent task row shown on the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+}
+
+/// Compact usage counters (no raw provider billing data).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebUsage {
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub detail: String,
+}
+
+/// Capability/limitation row: disabled features are shown explicitly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebCapability {
+    pub name: String,
+    pub enabled: bool,
+    pub detail: String,
+}
+
 /// Chat backend invoked for each accepted prompt.
 pub trait WebChatBackend: Send + Sync {
     /// Produce a reply for `prompt` or return an error message.
@@ -146,6 +256,56 @@ pub trait WebChatBackend: Send + Sync {
     /// Approve or deny a pending approval by `id`.
     fn decide_approval(&self, _id: &str, _approve: bool) -> Result<String, String> {
         Err("approvals not supported by this backend".into())
+    }
+
+    /// Bounded session list (paginated by [`WebUi`]).
+    fn sessions(&self) -> Vec<WebSession> {
+        Vec::new()
+    }
+
+    /// Bounded task board (paginated by [`WebUi`]).
+    fn tasks(&self) -> Vec<WebTask> {
+        Vec::new()
+    }
+
+    /// Child agent runs / agent state board (bounded to [`MAX_AGENTS`]).
+    fn agents(&self) -> Vec<WebAgent> {
+        Vec::new()
+    }
+
+    /// Perform `stop` / `steer` / `resume` on a child agent run by `id`.
+    fn agent_action(
+        &self,
+        _id: &str,
+        _action: &str,
+        _message: Option<&str>,
+    ) -> Result<String, String> {
+        Err("agents not supported by this backend".into())
+    }
+
+    /// One bounded page of the task/workflow board.
+    fn task_page(&self, page: usize, page_size: usize) -> WebTaskPage {
+        WebTaskPage {
+            entries: Vec::new(),
+            page,
+            page_size,
+            total: 0,
+        }
+    }
+
+    /// Compact usage counters.
+    fn usage(&self) -> WebUsage {
+        WebUsage::default()
+    }
+
+    /// Capability/limitation rows (disabled features shown explicitly).
+    fn capabilities(&self) -> Vec<WebCapability> {
+        Vec::new()
+    }
+
+    /// Sanitized `local` diagnostics text (never secrets, never uploaded).
+    fn local_diagnostics(&self) -> String {
+        String::new()
     }
 }
 
@@ -186,14 +346,49 @@ impl WebUi {
         format!("{}api/approvals/", self.config.path)
     }
 
+    /// Path of the child agents API endpoint (`{path}api/agents`).
+    pub fn agents_path(&self) -> String {
+        format!("{}api/agents", self.config.path)
+    }
+
+    /// Prefix of the agent action endpoint (`{path}api/agents/`).
+    pub fn agent_action_prefix(&self) -> String {
+        format!("{}api/agents/", self.config.path)
+    }
+
+    /// Path of the paginated sessions endpoint (`{path}api/sessions`).
+    pub fn sessions_path(&self) -> String {
+        format!("{}api/sessions", self.config.path)
+    }
+
+    /// Path of the task board endpoint (`{path}api/tasks`).
+    pub fn tasks_path(&self) -> String {
+        format!("{}api/tasks", self.config.path)
+    }
+
+    /// Prefix of the paged task board endpoint (`{path}api/tasks/`).
+    pub fn tasks_page_prefix(&self) -> String {
+        format!("{}api/tasks/", self.config.path)
+    }
+
+    /// Path of the usage endpoint (`{path}api/usage`).
+    pub fn usage_path(&self) -> String {
+        format!("{}api/usage", self.config.path)
+    }
+
+    /// Path of the capability endpoint (`{path}api/capabilities`).
+    pub fn capabilities_path(&self) -> String {
+        format!("{}api/capabilities", self.config.path)
+    }
+
+    /// Path of the sanitized local diagnostics endpoint (`{path}api/debug/local`).
+    pub fn debug_local_path(&self) -> String {
+        format!("{}api/debug/local", self.config.path)
+    }
+
     /// Render the single-page HTML chat UI.
     pub fn page_html(&self) -> String {
-        render_page(
-            &self.config.title,
-            &self.chat_path(),
-            &self.tools_path(),
-            &self.approvals_path(),
-        )
+        render_page(&self.config)
     }
 
     /// Webhook server configuration matching this UI (bind, path, secret and a
@@ -276,6 +471,179 @@ impl WebUi {
         WebhookResponse::json_body(200, &serde_json::json!({ "approvals": approvals }))
     }
 
+    fn handle_tasks(&self, page: usize, page_size: usize) -> WebhookResponse {
+        let page = page.min(MAX_TASKS_PAGE);
+        let page_size = page_size.clamp(1, MAX_TASKS_PAGE_SIZE);
+        let board = self.backend.task_page(page, page_size);
+        let tasks: Vec<Value> = board
+            .entries
+            .into_iter()
+            .take(MAX_TASKS_PAGE_SIZE)
+            .map(|entry| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&entry.id, MAX_TASK_ID_BYTES),
+                    "kind": truncate_with_marker(&entry.kind, MAX_TASK_KIND_BYTES),
+                    "title": truncate_with_marker(&entry.title, MAX_TASK_TITLE_BYTES),
+                    "status": truncate_with_marker(&entry.status, MAX_TASK_STATUS_BYTES),
+                    "detail": truncate_with_marker(&entry.detail, MAX_TASK_DETAIL_BYTES),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                "tasks": tasks,
+                "page": page,
+                "page_size": page_size,
+                "total": board.total,
+            }),
+        )
+    }
+
+    fn paged_response(items: Vec<Value>, page: usize, key: &str) -> WebhookResponse {
+        let total = items.len();
+        let page_size = DEFAULT_PAGE_SIZE;
+        let pages = if total == 0 {
+            0
+        } else {
+            total.div_ceil(page_size)
+        };
+        let start = page.saturating_sub(1).saturating_mul(page_size);
+        let slice: Vec<Value> = items.into_iter().skip(start).take(page_size).collect();
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                key: slice,
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "pages": pages,
+                "has_more": page < pages,
+            }),
+        )
+    }
+
+    fn page_param(path: &str, base: &str) -> Option<Result<usize, WebhookResponse>> {
+        if path == base {
+            return Some(Ok(1));
+        }
+        let rest = path.strip_prefix(base)?.strip_prefix('/')?;
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(Err(Self::error(400, "invalid page number")));
+        }
+        match rest.parse::<usize>() {
+            Ok(page) if page >= 1 => Some(Ok(page)),
+            _ => Some(Err(Self::error(400, "invalid page number"))),
+        }
+    }
+
+    fn handle_sessions(&self, page: usize) -> WebhookResponse {
+        let items: Vec<Value> = self
+            .backend
+            .sessions()
+            .into_iter()
+            .take(MAX_DASHBOARD_ROWS)
+            .map(|row| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&row.id, MAX_ROW_FIELD_BYTES),
+                    "summary": truncate_with_marker(&row.summary, MAX_TOOL_DESCRIPTION_BYTES),
+                })
+            })
+            .collect();
+        Self::paged_response(items, page, "sessions")
+    }
+
+    fn handle_dashboard_tasks(&self, page: usize) -> WebhookResponse {
+        let items: Vec<Value> = self
+            .backend
+            .tasks()
+            .into_iter()
+            .take(MAX_DASHBOARD_ROWS)
+            .map(|row| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&row.id, MAX_ROW_FIELD_BYTES),
+                    "title": truncate_with_marker(&row.title, MAX_TOOL_DESCRIPTION_BYTES),
+                    "status": truncate_with_marker(&row.status, MAX_ROW_FIELD_BYTES),
+                })
+            })
+            .collect();
+        Self::paged_response(items, page, "tasks")
+    }
+
+    fn handle_agents_page(&self, page: usize) -> WebhookResponse {
+        let items: Vec<Value> = self
+            .backend
+            .agents()
+            .into_iter()
+            .take(MAX_DASHBOARD_ROWS)
+            .map(|row| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&row.id, MAX_ROW_FIELD_BYTES),
+                    "role": truncate_with_marker(&row.role, MAX_ROW_FIELD_BYTES),
+                    "state": truncate_with_marker(&row.state, MAX_ROW_FIELD_BYTES),
+                    "detail": truncate_with_marker(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
+                })
+            })
+            .collect();
+        Self::paged_response(items, page, "agents")
+    }
+
+    fn handle_usage(&self) -> WebhookResponse {
+        let usage = self.backend.usage();
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                "usage": {
+                    "turns": usage.turns,
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "detail": truncate_with_marker(&usage.detail, MAX_TOOL_DESCRIPTION_BYTES),
+                }
+            }),
+        )
+    }
+
+    fn handle_capabilities(&self) -> WebhookResponse {
+        let rows: Vec<Value> = self
+            .backend
+            .capabilities()
+            .into_iter()
+            .take(MAX_TOOLS)
+            .map(|row| {
+                serde_json::json!({
+                    "name": truncate_with_marker(&row.name, MAX_TOOL_NAME_BYTES),
+                    "enabled": row.enabled,
+                    "detail": truncate_with_marker(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                "capabilities": rows,
+                "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+            }),
+        )
+    }
+
+    fn handle_debug_local(&self) -> WebhookResponse {
+        let raw = self.backend.local_diagnostics();
+        let text = if raw.trim().is_empty() {
+            "no local diagnostics available".to_string()
+        } else {
+            truncate_with_marker(&raw, MAX_DIAGNOSTICS_BYTES)
+        };
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                "scope": "local",
+                "diagnostics": text,
+                "upload": false,
+                "notice": "LOCAL DIAGNOSTICS — review before sharing. Never uploaded automatically; no secrets or hidden reasoning included.",
+            }),
+        )
+    }
+
     fn handle_decide(&self, id: &str, req: &WebhookRequest) -> WebhookResponse {
         if req.body.len() > MAX_APPROVAL_BODY_BYTES {
             return Self::error(413, "request body too large");
@@ -300,6 +668,89 @@ impl WebUi {
             Ok(result) => {
                 let result = truncate_with_marker(&result, self.config.max_reply_bytes);
                 WebhookResponse::json_body(200, &serde_json::json!({ "result": result }))
+            }
+            Err(message) => {
+                let message = truncate_with_marker(&message, self.config.max_reply_bytes);
+                WebhookResponse::json_body(502, &serde_json::json!({ "error": message }))
+            }
+        }
+    }
+
+    fn handle_agents(&self) -> WebhookResponse {
+        let agents: Vec<Value> = self
+            .backend
+            .agents()
+            .into_iter()
+            .take(MAX_AGENTS)
+            .map(|agent| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&agent.id, MAX_AGENT_ID_BYTES),
+                    "name": truncate_with_marker(&agent.name, MAX_AGENT_NAME_BYTES),
+                    "status": truncate_with_marker(&agent.status, MAX_AGENT_STATUS_BYTES),
+                    "elapsed_secs": agent.elapsed_secs,
+                    "turns": agent.turns,
+                    "tool_calls": agent.tool_calls,
+                    "last_tool": agent.last_tool.map(|tool| {
+                        truncate_with_marker(&tool, MAX_AGENT_TOOL_BYTES)
+                    }),
+                    "terminal_reason": agent.terminal_reason.map(|reason| {
+                        truncate_with_marker(&reason, MAX_AGENT_REASON_BYTES)
+                    }),
+                    "result_ref": agent.result_ref.map(|result_ref| {
+                        truncate_with_marker(&result_ref, MAX_AGENT_RESULT_REF_BYTES)
+                    }),
+                    "role": truncate_with_marker(&agent.role, MAX_ROW_FIELD_BYTES),
+                    "state": truncate_with_marker(&agent.state, MAX_ROW_FIELD_BYTES),
+                    "detail": truncate_with_marker(&agent.detail, MAX_TOOL_DESCRIPTION_BYTES),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(200, &serde_json::json!({ "agents": agents }))
+    }
+
+    fn valid_agent_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= MAX_AGENT_ID_BYTES
+            && id != "."
+            && id != ".."
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+
+    fn handle_agent_action(&self, id: &str, req: &WebhookRequest) -> WebhookResponse {
+        if !Self::valid_agent_id(id) {
+            return Self::error(400, "invalid agent id");
+        }
+        if req.body.len() > MAX_APPROVAL_BODY_BYTES {
+            return Self::error(413, "request body too large");
+        }
+        let value: Value = match serde_json::from_slice(&req.body) {
+            Ok(value) => value,
+            Err(_) => return Self::error(400, "invalid JSON body"),
+        };
+        let Some(action) = value.get("action").and_then(Value::as_str) else {
+            return Self::error(400, "missing string field 'action'");
+        };
+        if !matches!(action, "stop" | "steer" | "resume") {
+            return Self::error(400, "action must be stop, steer or resume");
+        }
+        let message = value.get("message").and_then(Value::as_str);
+        if let Some(message) = message {
+            if message.len() > MAX_AGENT_MESSAGE_BYTES {
+                return Self::error(413, "agent message too large");
+            }
+        }
+        if action == "steer" && message.is_none_or(|text| text.trim().is_empty()) {
+            return Self::error(400, "steer requires a non-empty message");
+        }
+        match self.backend.agent_action(id, action, message) {
+            Ok(result) => {
+                let result = truncate_with_marker(&result, self.config.max_reply_bytes);
+                WebhookResponse::json_body(200, &serde_json::json!({ "result": result }))
+            }
+            Err(message) if message.contains("not found") => {
+                Self::error(404, "unknown agent run id")
             }
             Err(message) => {
                 let message = truncate_with_marker(&message, self.config.max_reply_bytes);
@@ -352,6 +803,88 @@ impl WebhookHandler for WebUi {
             }
             if method == "POST" {
                 return self.handle_decide(id, req);
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let sessions_base = self.sessions_path();
+        if let Some(page) = Self::page_param(&req.path, &sessions_base) {
+            return match page {
+                Ok(page) if method == "GET" => self.handle_sessions(page),
+                Ok(_) => Self::error(405, "method not allowed"),
+                Err(resp) => resp,
+            };
+        }
+        if req.path == self.tasks_path() {
+            if method == "GET" {
+                return self.handle_tasks(0, DEFAULT_TASKS_PAGE_SIZE);
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let tasks_prefix = self.tasks_page_prefix();
+        if let Some(rest) = req.path.strip_prefix(&tasks_prefix) {
+            if method != "GET" {
+                return Self::error(405, "method not allowed");
+            }
+            let parts: Vec<&str> = rest.split('/').collect();
+            if parts.is_empty() || parts.len() > 2 || parts[0].is_empty() {
+                return Self::error(404, "not found");
+            }
+            let Ok(page) = parts[0].parse::<usize>() else {
+                return Self::error(404, "not found");
+            };
+            if let Some(size_part) = parts.get(1) {
+                let Ok(page_size) = size_part.parse::<usize>() else {
+                    return Self::error(404, "not found");
+                };
+                return self.handle_tasks(page, page_size);
+            }
+            // Dashboard task rows are served when a backend exposes a
+            // non-empty dashboard task list; otherwise the paged board runs.
+            if !self.backend.tasks().is_empty() {
+                if page == 0 {
+                    return Self::error(400, "invalid page number");
+                }
+                return self.handle_dashboard_tasks(page);
+            }
+            return self.handle_tasks(page, DEFAULT_TASKS_PAGE_SIZE);
+        }
+        if req.path == self.agents_path() {
+            if method == "GET" {
+                return self.handle_agents();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let agent_prefix = self.agent_action_prefix();
+        if let Some(id) = req.path.strip_prefix(&agent_prefix) {
+            if id.is_empty() {
+                return Self::error(404, "not found");
+            }
+            if method == "POST" {
+                return self.handle_agent_action(id, req);
+            }
+            if method == "GET" && id.bytes().all(|b| b.is_ascii_digit()) {
+                return match id.parse::<usize>() {
+                    Ok(page) if page >= 1 => self.handle_agents_page(page),
+                    _ => Self::error(400, "invalid page number"),
+                };
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.usage_path() {
+            if method == "GET" {
+                return self.handle_usage();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.capabilities_path() {
+            if method == "GET" {
+                return self.handle_capabilities();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.debug_local_path() {
+            if method == "GET" {
+                return self.handle_debug_local();
             }
             return Self::error(405, "method not allowed");
         }
@@ -408,12 +941,19 @@ fn js_string(value: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-fn render_page(title: &str, chat_path: &str, tools_path: &str, approvals_path: &str) -> String {
-    let title_html = escape_html(title);
+fn render_page(config: &WebUiConfig) -> String {
+    let base = &config.path;
+    let title_html = escape_html(&config.title);
     let favicon_uri = FAVICON_DATA_URI;
-    let chat_path_js = js_string(chat_path);
-    let tools_path_js = js_string(tools_path);
-    let approvals_path_js = js_string(approvals_path);
+    let chat_path_js = js_string(&format!("{base}api/chat"));
+    let tools_path_js = js_string(&format!("{base}api/tools"));
+    let approvals_path_js = js_string(&format!("{base}api/approvals"));
+    let sessions_path_js = js_string(&format!("{base}api/sessions"));
+    let tasks_path_js = js_string(&format!("{base}api/tasks"));
+    let agents_path_js = js_string(&format!("{base}api/agents"));
+    let usage_path_js = js_string(&format!("{base}api/usage"));
+    let capabilities_path_js = js_string(&format!("{base}api/capabilities"));
+    let debug_path_js = js_string(&format!("{base}api/debug/local"));
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -441,6 +981,12 @@ header h1{{margin:0;font-size:1.05rem}}
 .approval button{{padding:.25rem .6rem;border:0;border-radius:.35rem;font:inherit;font-size:.75rem;cursor:pointer;color:#fff}}
 .approve{{background:#1f7a4d}}
 .deny{{background:#8a2f2f}}
+.pager{{display:flex;align-items:center;gap:.4rem;margin-top:.4rem;font-size:.75rem}}
+.pager button{{padding:.2rem .55rem;border:0;border-radius:.35rem;background:#2b3345;color:inherit;font:inherit;cursor:pointer}}
+.pager button:disabled{{opacity:.4;cursor:default}}
+.panel .hint{{font-size:.7rem;color:#9aa3b2;margin:.35rem 0}}
+.panel pre{{max-height:9rem;overflow:auto;margin:.35rem 0 0;padding:.4rem;background:#0f1115;border:1px solid #262b36;border-radius:.35rem;font-size:.7rem;white-space:pre-wrap}}
+.cap-disabled{{color:#f3b4b4}}
 #log{{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}}
 .msg{{max-width:80%;padding:.55rem .75rem;border-radius:.6rem;white-space:pre-wrap;word-wrap:break-word;line-height:1.4}}
 .msg.user{{align-self:flex-end;background:#2b5cd9;color:#fff}}
@@ -463,6 +1009,34 @@ header h1{{margin:0;font-size:1.05rem}}
 <h2>Approvals</h2>
 <ul id="approvals"><li class="empty">No pending approvals</li></ul>
 </div>
+<div class="panel" id="agents-panel">
+<h2>Agents</h2>
+<ul id="agents"><li class="empty">No child agents</li></ul>
+</div>
+<div class="panel" id="sessions-panel">
+<h2>Sessions</h2>
+<ul id="sessions" aria-live="polite"><li class="empty">Loading...</li></ul>
+<div class="pager"><button id="sessions-prev">Prev</button><span id="sessions-page">Page 1</span><button id="sessions-next" aria-label="Next sessions page">Next</button></div>
+</div>
+<div class="panel" id="tasks-panel">
+<h2>Tasks</h2>
+<ul id="tasks" aria-live="polite"><li class="empty">Loading...</li></ul>
+<div class="pager"><button id="tasks-prev" disabled>Prev</button><button id="tasks-next" disabled>Next</button></div>
+</div>
+<div class="panel" id="usage-panel">
+<h2>Usage</h2>
+<p id="usage" class="empty">Loading...</p>
+</div>
+<div class="panel" id="capabilities-panel">
+<h2>Capabilities</h2>
+<ul id="capabilities"><li class="empty">Loading...</li></ul>
+</div>
+<div class="panel" id="diagnostics-panel">
+<h2>Local diagnostics</h2>
+<button id="debug-btn">Show /debug local</button>
+<p class="hint" id="debug-hint">Never uploaded automatically.</p>
+<pre id="debug-out" hidden></pre>
+</div>
 </section>
 <main id="log" aria-live="polite"></main>
 <form id="composer">
@@ -475,6 +1049,14 @@ header h1{{margin:0;font-size:1.05rem}}
   var API = {chat_path_js};
   var TOOLS_API = {tools_path_js};
   var APPROVALS_API = {approvals_path_js};
+  var AGENTS_API = {agents_path_js};
+  var SESSIONS_API = {sessions_path_js};
+  var TASKS_API = {tasks_path_js};
+  var USAGE_API = {usage_path_js};
+  var CAPABILITIES_API = {capabilities_path_js};
+  var DEBUG_API = {debug_path_js};
+  var PAGE_MS = 5000;
+  var pages = {{ sessions: 1, tasks: 1 }};
   var SECRET = new URLSearchParams(location.search).get('secret') || '';
   var MAX_HISTORY = 50;
   var POLL_MS = 2000;
@@ -484,6 +1066,13 @@ header h1{{margin:0;font-size:1.05rem}}
   var send = document.getElementById('send');
   var toolsList = document.getElementById('tools');
   var approvalsList = document.getElementById('approvals');
+  var agentsList = document.getElementById('agents');
+  var tasksList = document.getElementById('tasks');
+  var tasksPrev = document.getElementById('tasks-prev');
+  var tasksNext = document.getElementById('tasks-next');
+  var tasksPage = 0;
+  var tasksTotal = 0;
+  var TASKS_PAGE_SIZE = 10;
 
   function esc(text) {{
     return String(text).replace(/[&<>"']/g, function (ch) {{
@@ -593,6 +1182,209 @@ header h1{{margin:0;font-size:1.05rem}}
     }});
   }}
 
+  function agentAction(id, action, message) {{
+    var body = {{ action: action }};
+    if (message !== undefined) {{ body.message = message; }}
+    fetch(AGENTS_API + '/' + encodeURIComponent(id), {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'x-pico-secret': SECRET }},
+      body: JSON.stringify(body)
+    }}).then(function (r) {{
+      return r.json().catch(function () {{ return {{ error: 'HTTP ' + r.status }}; }});
+    }}).then(function (data) {{
+      if (!data || typeof data.result !== 'string') {{
+        add('error', (data && data.error) ? String(data.error) : 'Agent action failed');
+      }}
+      refreshAgents();
+    }}).catch(function () {{ add('error', 'Network error'); }});
+  }}
+
+  function renderAgents(data) {{
+    var items = (data && Array.isArray(data.agents)) ? data.agents : [];
+    agentsList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No child agents';
+      agentsList.appendChild(empty);
+      return;
+    }}
+    items.forEach(function (agent) {{
+      var id = String(agent && agent.id !== undefined ? agent.id : '');
+      var li = document.createElement('li');
+      li.className = 'approval';
+      var summary = document.createElement('div');
+      summary.textContent = String(agent && agent.name !== undefined ? agent.name : '') + ' ' +
+        String(agent && agent.status !== undefined ? agent.status : '') + ' ' +
+        String(agent && agent.elapsed_secs !== undefined ? agent.elapsed_secs : 0) + 's';
+      var actions = document.createElement('div');
+      actions.className = 'actions';
+      var stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'deny';
+      stop.textContent = 'Stop';
+      stop.addEventListener('click', function () {{ agentAction(id, 'stop'); }});
+      var steer = document.createElement('button');
+      steer.type = 'button';
+      steer.className = 'approve';
+      steer.textContent = 'Steer';
+      steer.addEventListener('click', function () {{
+        var msg = window.prompt('Steer message');
+        if (msg && msg.trim()) {{ agentAction(id, 'steer', msg); }}
+      }});
+      var resume = document.createElement('button');
+      resume.type = 'button';
+      resume.className = 'approve';
+      resume.textContent = 'Resume';
+      resume.addEventListener('click', function () {{ agentAction(id, 'resume'); }});
+      actions.appendChild(stop);
+      actions.appendChild(steer);
+      actions.appendChild(resume);
+      li.appendChild(summary);
+      li.appendChild(actions);
+      agentsList.appendChild(li);
+    }});
+  }}
+
+  function refreshAgents() {{
+    return getJSON(AGENTS_API).then(renderAgents).catch(function () {{
+      agentsList.textContent = '';
+      var err = document.createElement('li');
+      err.className = 'empty';
+      err.textContent = 'Agents unavailable';
+      agentsList.appendChild(err);
+    }});
+  }}
+
+  function renderTasks(data) {{
+    var items = (data && Array.isArray(data.tasks)) ? data.tasks : [];
+    tasksTotal = (data && typeof data.total === 'number') ? data.total : items.length;
+    tasksPage = (data && typeof data.page === 'number') ? data.page : tasksPage;
+    tasksList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No tasks or workflows';
+      tasksList.appendChild(empty);
+    }}
+    items.forEach(function (item) {{
+      var li = document.createElement('li');
+      var head = document.createElement('span');
+      head.className = 'tool-name';
+      head.textContent = String(item && item.kind !== undefined ? item.kind : '') + ': ' +
+        String(item && item.id !== undefined ? item.id : '') + ' [' +
+        String(item && item.status !== undefined ? item.status : '') + ']';
+      var body = document.createElement('div');
+      body.className = 'tool-desc';
+      body.textContent = String(item && item.title !== undefined ? item.title : '') +
+        (item && item.detail && item.detail !== '-' ? ' - ' + String(item.detail) : '');
+      li.appendChild(head);
+      li.appendChild(body);
+      tasksList.appendChild(li);
+    }});
+    tasksPrev.disabled = tasksPage <= 0;
+    tasksNext.disabled = (tasksPage + 1) * TASKS_PAGE_SIZE >= tasksTotal;
+  }}
+
+  function refreshTasks() {{
+    return getJSON(TASKS_API + '/' + tasksPage + '/' + TASKS_PAGE_SIZE)
+      .then(renderTasks)
+      .catch(function () {{
+        tasksList.textContent = '';
+        var err = document.createElement('li');
+        err.className = 'empty';
+        err.textContent = 'Tasks unavailable';
+        tasksList.appendChild(err);
+      }});
+  }}
+
+
+  function rows(listId, items, emptyText, label) {{
+    var list = document.getElementById(listId);
+    list.textContent = '';
+    if (!items || !items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = emptyText;
+      list.appendChild(empty);
+      return;
+    }}
+    items.forEach(function (item) {{
+      var li = document.createElement('li');
+      li.textContent = label(item);
+      list.appendChild(li);
+    }});
+  }}
+
+  function loadPage(kind, api, listId, prevId, nextId, labelId, emptyText, label) {{
+    getJSON(api + '/' + pages[kind]).then(function (data) {{
+      var items = (data && Array.isArray(data[kind])) ? data[kind] : [];
+      rows(listId, items, emptyText, label);
+      if (data && data.page) {{ pages[kind] = data.page; }}
+      document.getElementById(prevId).disabled = pages[kind] <= 1;
+      document.getElementById(nextId).disabled = !(data && data.has_more);
+      document.getElementById(labelId).textContent =
+        'Page ' + pages[kind] + ' of ' + (data && data.pages ? data.pages : 0);
+    }}).catch(function () {{
+      rows(listId, [], 'Unavailable', function () {{ return ''; }});
+    }});
+  }}
+
+  function loadSessions() {{
+    loadPage('sessions', SESSIONS_API, 'sessions', 'sessions-prev', 'sessions-next',
+      'sessions-page', 'No sessions', function (s) {{ return s.id + ' — ' + s.summary; }});
+  }}
+
+  function renderDash() {{
+    getJSON(USAGE_API).then(function (data) {{
+      var u = (data && data.usage) || {{}};
+      var p = document.getElementById('usage');
+      p.className = '';
+      p.textContent = 'turns=' + (u.turns || 0) + ' input_tokens=' + (u.input_tokens || 0) +
+        ' output_tokens=' + (u.output_tokens || 0) + ' — ' + (u.detail || '');
+    }}).catch(function () {{
+      var p = document.getElementById('usage');
+      p.className = 'empty';
+      p.textContent = 'Usage unavailable';
+    }});
+    getJSON(CAPABILITIES_API).then(function (data) {{
+      var list = document.getElementById('capabilities');
+      list.textContent = '';
+      var items = (data && Array.isArray(data.capabilities)) ? data.capabilities : [];
+      if (!items.length) {{
+        var empty = document.createElement('li');
+        empty.className = 'empty';
+        empty.textContent = 'No capability data';
+        list.appendChild(empty);
+        return;
+      }}
+      items.forEach(function (c) {{
+        var li = document.createElement('li');
+        if (!c.enabled) {{ li.className = 'cap-disabled'; }}
+        li.textContent = c.name + ': ' + (c.enabled ? 'enabled' : 'disabled') + ' — ' + c.detail;
+        list.appendChild(li);
+      }});
+    }}).catch(function () {{ rows('capabilities', [], 'Capabilities unavailable', function () {{ return ''; }}); }});
+  }}
+
+  document.getElementById('sessions-prev').addEventListener('click', function () {{
+    if (pages.sessions > 1) {{ pages.sessions -= 1; loadSessions(); }}
+  }});
+  document.getElementById('sessions-next').addEventListener('click', function () {{
+    pages.sessions += 1; loadSessions();
+  }});
+  document.getElementById('debug-btn').addEventListener('click', function () {{
+    var out = document.getElementById('debug-out');
+    getJSON(DEBUG_API).then(function (data) {{
+      out.hidden = false;
+      out.textContent = ((data && data.diagnostics) ? String(data.diagnostics) : 'No diagnostics') +
+        '\n\n' + ((data && data.notice) ? String(data.notice) : '');
+    }}).catch(function () {{
+      out.hidden = false;
+      out.textContent = 'Local diagnostics unavailable';
+    }});
+  }});
+
   getJSON(TOOLS_API).then(renderTools).catch(function () {{
     toolsList.textContent = '';
     var err = document.createElement('li');
@@ -601,7 +1393,20 @@ header h1{{margin:0;font-size:1.05rem}}
     toolsList.appendChild(err);
   }});
   refreshApprovals();
+  refreshAgents();
   setInterval(refreshApprovals, POLL_MS);
+  setInterval(refreshAgents, POLL_MS);
+  refreshTasks();
+  setInterval(refreshTasks, POLL_MS * 3);
+  tasksPrev.addEventListener('click', function () {{
+    if (tasksPage > 0) {{ tasksPage -= 1; refreshTasks(); }}
+  }});
+  tasksNext.addEventListener('click', function () {{
+    if ((tasksPage + 1) * TASKS_PAGE_SIZE < tasksTotal) {{ tasksPage += 1; refreshTasks(); }}
+  }});
+  loadSessions();
+  renderDash();
+  setInterval(renderDash, PAGE_MS);
 
   form.addEventListener('submit', function (event) {{
     event.preventDefault();
@@ -1318,5 +2123,462 @@ mod tests {
         let html = ui.page_html();
         assert!(!html.contains("<script>x"));
         assert!(html.contains("\\u003cscript\\u003e"));
+    }
+
+    #[test]
+    fn agents_api_lists_bounded_agents_and_actions() {
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        struct SharedBackend {
+            agents: Vec<WebAgent>,
+            #[allow(clippy::type_complexity)]
+            actions: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        }
+        impl WebChatBackend for SharedBackend {
+            fn reply(&self, _prompt: &str) -> Result<String, String> {
+                Ok("hi".to_owned())
+            }
+            fn agents(&self) -> Vec<WebAgent> {
+                self.agents.clone()
+            }
+            fn agent_action(
+                &self,
+                id: &str,
+                action: &str,
+                message: Option<&str>,
+            ) -> Result<String, String> {
+                if !self.agents.iter().any(|agent| agent.id == id) {
+                    return Err(format!("agent run {id:?} not found for this owner"));
+                }
+                self.actions.lock().unwrap().push((
+                    id.to_owned(),
+                    action.to_owned(),
+                    message.map(str::to_owned),
+                ));
+                Ok(format!("{action} {id}: status=cancelled"))
+            }
+        }
+        let backend = Arc::new(SharedBackend {
+            agents: vec![WebAgent {
+                id: "run-1-abc".to_owned(),
+                name: "worker".to_owned(),
+                status: "running".to_owned(),
+                elapsed_secs: 7,
+                turns: 2,
+                tool_calls: 3,
+                last_tool: Some("read_file".to_owned()),
+                terminal_reason: None,
+                result_ref: None,
+                role: String::new(),
+                state: String::new(),
+                detail: String::new(),
+            }],
+            actions: actions.clone(),
+        });
+        let config = WebUiConfig {
+            path: "/ui/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = WebUi::new(config, backend);
+        assert_eq!(ui.agents_path(), "/ui/api/agents");
+        assert_eq!(ui.agent_action_prefix(), "/ui/api/agents/");
+
+        let resp = ui.respond(&request("GET", "/ui/api/agents", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["agents"][0]["id"], "run-1-abc");
+        assert_eq!(body["agents"][0]["status"], "running");
+        assert_eq!(body["agents"][0]["turns"], 2);
+        assert_eq!(body["agents"][0]["last_tool"], "read_file");
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"steer","message":"focus"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp)["result"], "steer run-1-abc: status=cancelled");
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[(
+                "run-1-abc".to_owned(),
+                "steer".to_owned(),
+                Some("focus".to_owned())
+            )]
+        );
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"resume"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+
+        // Validation and scoping errors.
+        for bad in [
+            &b"not json"[..],
+            &br#"{}"#[..],
+            &br#"{"action":"boom"}"#[..],
+            &br#"{"action":"steer"}"#[..],
+            &br#"{"action":"steer","message":"   "}"#[..],
+        ] {
+            let resp = ui.respond(&request("POST", "/ui/api/agents/run-1-abc", bad));
+            assert_eq!(resp.status, 400, "body: {:?}", String::from_utf8_lossy(bad));
+        }
+        let big_message = format!(
+            r#"{{"action":"steer","message":"{}"}}"#,
+            "x".repeat(MAX_AGENT_MESSAGE_BYTES + 1)
+        );
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            big_message.as_bytes(),
+        ));
+        assert_eq!(resp.status, 413);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            &vec![b' '; MAX_APPROVAL_BODY_BYTES + 1],
+        ));
+        assert_eq!(resp.status, 413);
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-missing",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 404);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/../escape",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 400);
+        assert_eq!(
+            ui.respond(&request("POST", "/ui/api/agents", &[])).status,
+            405
+        );
+        assert_eq!(
+            ui.respond(&request("GET", "/ui/api/agents/run-1-abc", &[]))
+                .status,
+            405
+        );
+    }
+
+    #[test]
+    fn html_includes_agents_panel_and_stays_bounded() {
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let html = ui.page_html();
+        assert!(html.contains("id=\"agents-panel\""), "missing agents panel");
+        assert!(html.contains("<h2>Agents</h2>"));
+        assert!(html.contains("var AGENTS_API = \"/api/agents\""));
+        assert!(html.contains("refreshAgents()"));
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
+    }
+
+    struct BoardBackend {
+        total: usize,
+    }
+
+    impl WebChatBackend for BoardBackend {
+        fn reply(&self, _prompt: &str) -> Result<String, String> {
+            Ok("ok".to_string())
+        }
+
+        fn task_page(&self, page: usize, page_size: usize) -> WebTaskPage {
+            let entries: Vec<WebTaskEntry> = (0..self.total)
+                .map(|i| WebTaskEntry {
+                    id: format!("wf-{i}"),
+                    kind: "workflow".to_string(),
+                    title: format!("Workflow {i}"),
+                    status: "pending".to_string(),
+                    detail: "0/3 done".to_string(),
+                })
+                .collect();
+            let start = (page * page_size).min(entries.len());
+            let end = (start + page_size).min(entries.len());
+            WebTaskPage {
+                entries: entries[start..end].to_vec(),
+                page,
+                page_size,
+                total: entries.len(),
+            }
+        }
+    }
+
+    #[test]
+    fn tasks_endpoint_pages_and_bounds_and_renders_panel() {
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(BoardBackend { total: 30 }));
+        assert_eq!(ui.tasks_path(), "/api/tasks");
+        assert_eq!(ui.tasks_page_prefix(), "/api/tasks/");
+        let resp = ui.respond(&request("GET", "/api/tasks", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["page"], 0);
+        assert_eq!(body["page_size"], DEFAULT_TASKS_PAGE_SIZE);
+        assert_eq!(body["total"], 30);
+        assert_eq!(
+            body["tasks"].as_array().unwrap().len(),
+            DEFAULT_TASKS_PAGE_SIZE
+        );
+        assert_eq!(body["tasks"][0]["kind"], "workflow");
+
+        let resp = ui.respond(&request("GET", "/api/tasks/1/1000", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["page"], 1);
+        assert_eq!(body["page_size"], MAX_TASKS_PAGE_SIZE);
+        assert_eq!(
+            body["tasks"].as_array().unwrap().len(),
+            30 - MAX_TASKS_PAGE_SIZE
+        );
+
+        // Out-of-range page index is clamped, never unbounded.
+        let resp = ui.respond(&request("GET", "/api/tasks/999999/10", &[]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp)["page"], MAX_TASKS_PAGE);
+
+        for (method, path) in [
+            ("POST", "/api/tasks"),
+            ("POST", "/api/tasks/0"),
+            ("GET", "/api/tasks/abc"),
+            ("GET", "/api/tasks/1/abc"),
+            ("GET", "/api/tasks/1/2/3"),
+            ("GET", "/api/tasks/"),
+        ] {
+            let resp = ui.respond(&request(method, path, &[]));
+            assert!(
+                resp.status == 404 || resp.status == 405,
+                "{method} {path} -> {}",
+                resp.status
+            );
+        }
+
+        let html = ui.page_html();
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
+        assert!(html.contains("id=\"tasks-panel\""));
+        assert!(html.contains("<h2>Tasks</h2>"));
+        assert!(html.contains("var TASKS_API = \"/api/tasks\""));
+        assert!(html.contains("tasksPrev.addEventListener"));
+    }
+
+    #[test]
+    fn tasks_endpoint_follows_mount_path_and_empty_default() {
+        let config = WebUiConfig {
+            path: "/ui/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = ui_with(FakeBackend::ok("hi"), config);
+        let resp = ui.respond(&request("GET", "/ui/api/tasks", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["total"], 0);
+        assert!(body["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(ui.respond(&request("GET", "/api/tasks", &[])).status, 404);
+    }
+
+    struct DashboardBackend {
+        sessions: Vec<WebSession>,
+        tasks: Vec<WebTask>,
+        agents: Vec<WebAgent>,
+        usage: WebUsage,
+        capabilities: Vec<WebCapability>,
+        diagnostics: String,
+    }
+
+    impl DashboardBackend {
+        fn new() -> Self {
+            Self {
+                sessions: Vec::new(),
+                tasks: Vec::new(),
+                agents: Vec::new(),
+                usage: WebUsage::default(),
+                capabilities: Vec::new(),
+                diagnostics: String::new(),
+            }
+        }
+    }
+
+    impl WebChatBackend for DashboardBackend {
+        fn reply(&self, _prompt: &str) -> Result<String, String> {
+            Ok("ok".to_owned())
+        }
+
+        fn sessions(&self) -> Vec<WebSession> {
+            self.sessions.clone()
+        }
+
+        fn tasks(&self) -> Vec<WebTask> {
+            self.tasks.clone()
+        }
+
+        fn agents(&self) -> Vec<WebAgent> {
+            self.agents.clone()
+        }
+
+        fn usage(&self) -> WebUsage {
+            self.usage.clone()
+        }
+
+        fn capabilities(&self) -> Vec<WebCapability> {
+            self.capabilities.clone()
+        }
+
+        fn local_diagnostics(&self) -> String {
+            self.diagnostics.clone()
+        }
+    }
+
+    #[test]
+    fn dashboard_lists_paginate_with_bounded_pages_and_validation() {
+        let mut backend = DashboardBackend::new();
+        backend.sessions = (0..23)
+            .map(|i| WebSession {
+                id: format!("s-{i}"),
+                summary: format!("turns={i}"),
+            })
+            .collect();
+        backend.tasks = (0..12)
+            .map(|i| WebTask {
+                id: format!("t-{i}"),
+                title: format!("task {i}"),
+                status: "running".to_owned(),
+            })
+            .collect();
+        backend.agents = vec![WebAgent {
+            id: "main".to_owned(),
+            role: "primary".to_owned(),
+            state: "blocked (approval pending)".to_owned(),
+            detail: "pending_approvals=1".to_owned(),
+            name: String::new(),
+            status: String::new(),
+            elapsed_secs: 0,
+            turns: 0,
+            tool_calls: 0,
+            last_tool: None,
+            terminal_reason: None,
+            result_ref: None,
+        }];
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(backend));
+
+        let body = json(&ui.respond(&request("GET", "/api/sessions", &[])));
+        assert_eq!(
+            body["sessions"].as_array().unwrap().len(),
+            DEFAULT_PAGE_SIZE
+        );
+        assert_eq!(body["total"], 23);
+        assert_eq!(body["pages"], 3);
+        assert_eq!(body["page"], 1);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["sessions"][0]["id"], "s-0");
+
+        let body = json(&ui.respond(&request("GET", "/api/sessions/3", &[])));
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 3);
+        assert_eq!(body["sessions"][0]["id"], "s-20");
+        assert_eq!(body["has_more"], false);
+
+        let resp = ui.respond(&request("GET", "/api/sessions/0", &[]));
+        assert_eq!(resp.status, 400);
+        let resp = ui.respond(&request("GET", "/api/sessions/abc", &[]));
+        assert_eq!(resp.status, 400);
+        let resp = ui.respond(&request("POST", "/api/sessions", &[]));
+        assert_eq!(resp.status, 405);
+
+        let body = json(&ui.respond(&request("GET", "/api/tasks/2", &[])));
+        assert_eq!(body["tasks"].as_array().unwrap().len(), 2);
+        assert_eq!(body["tasks"][0]["status"], "running");
+        let body = json(&ui.respond(&request("GET", "/api/agents", &[])));
+        assert_eq!(body["agents"][0]["id"], "main");
+        assert!(body["agents"][0]["state"]
+            .as_str()
+            .unwrap()
+            .contains("blocked"));
+    }
+
+    #[test]
+    fn usage_capabilities_and_local_debug_endpoints_are_sanitized_and_read_only() {
+        let mut backend = DashboardBackend::new();
+        backend.usage = WebUsage {
+            turns: 4,
+            input_tokens: 10,
+            output_tokens: 20,
+            detail: "tokens not persisted".to_owned(),
+        };
+        backend.capabilities = vec![
+            WebCapability {
+                name: "webui".to_owned(),
+                enabled: true,
+                detail: "enabled".to_owned(),
+            },
+            WebCapability {
+                name: "ssh".to_owned(),
+                enabled: false,
+                detail: "not compiled in this build".to_owned(),
+            },
+        ];
+        backend.diagnostics = format!("LOCAL DIAGNOSTICS token=[REDACTED] {}", "x".repeat(40_000));
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(backend));
+
+        let body = json(&ui.respond(&request("GET", "/api/usage", &[])));
+        assert_eq!(body["usage"]["turns"], 4);
+        assert_eq!(body["usage"]["detail"], "tokens not persisted");
+
+        let body = json(&ui.respond(&request("GET", "/api/capabilities", &[])));
+        let caps = body["capabilities"].as_array().unwrap();
+        assert_eq!(caps.len(), 2);
+        assert_eq!(caps[1]["name"], "ssh");
+        assert_eq!(caps[1]["enabled"], false);
+        assert!(body["target"].as_str().unwrap().contains('-'));
+
+        let body = json(&ui.respond(&request("GET", "/api/debug/local", &[])));
+        assert_eq!(body["scope"], "local");
+        assert_eq!(body["upload"], false);
+        assert!(body["notice"]
+            .as_str()
+            .unwrap()
+            .contains("review before sharing"));
+        let text = body["diagnostics"].as_str().unwrap();
+        assert!(text.starts_with("LOCAL DIAGNOSTICS"));
+        assert!(text.len() <= MAX_DIAGNOSTICS_BYTES);
+        assert!(text.ends_with("[truncated]"));
+
+        for (method, path, status) in [
+            ("POST", "/api/usage", 405),
+            ("POST", "/api/capabilities", 405),
+            ("POST", "/api/debug/local", 405),
+            ("GET", "/api/debug/remote", 404),
+            ("GET", "/api/debug", 404),
+        ] {
+            let resp = ui.respond(&request(method, path, &[]));
+            assert_eq!(resp.status, status, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn html_exposes_dashboard_panels_pagination_and_local_debug_without_upload() {
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let html = ui.page_html();
+        for needle in [
+            "id=\"sessions-panel\"",
+            "id=\"tasks-panel\"",
+            "id=\"agents-panel\"",
+            "id=\"usage-panel\"",
+            "id=\"capabilities-panel\"",
+            "id=\"diagnostics-panel\"",
+            "aria-label=\"Next sessions page\"",
+            "var SESSIONS_API = \"/api/sessions\"",
+            "var TASKS_API = \"/api/tasks\"",
+            "var DEBUG_API = \"/api/debug/local\"",
+            "Never uploaded automatically",
+            "Show /debug local",
+        ] {
+            assert!(html.contains(needle), "missing {needle:?}");
+        }
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
     }
 }

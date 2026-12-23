@@ -39,6 +39,8 @@ pub struct ChatRequest {
     /// Optional multimodal override for the last user message's content.
     /// `None` (or `Some(UserContent::Text)`) keeps legacy serialization.
     pub user_content: Option<UserContent>,
+    /// Optional OpenAI-style reasoning effort control (`low|medium|high`).
+    pub reasoning_effort: Option<String>,
 }
 
 /// Streaming OpenAI-compatible client.
@@ -81,6 +83,9 @@ impl OpenAiClient {
         }
         if let Some(max_tokens) = req.max_tokens {
             body.insert("max_tokens".to_owned(), Value::from(max_tokens));
+        }
+        if let Some(effort) = req.reasoning_effort {
+            body.insert("reasoning_effort".to_owned(), Value::String(effort));
         }
         let encoded = serde_json::to_vec(&Value::Object(body))
             .map_err(|e| HttpError::Protocol(format!("encode chat request: {e}")))?;

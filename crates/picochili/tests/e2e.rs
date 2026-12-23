@@ -745,7 +745,7 @@ async fn run_uses_summary_when_history_exceeds_context_window() {
     let text = write_config(&fx, &server, false);
     fs::write(
         &fx.config,
-        text.replace("context_tokens = 8192", "context_tokens = 4096"),
+        text.replace("context_tokens = 8192", "context_tokens = 6144"),
     )
     .unwrap();
 

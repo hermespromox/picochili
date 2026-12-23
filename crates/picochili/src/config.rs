@@ -39,6 +39,9 @@ pub struct Config {
     /// Optional web/terminal tools. Defaults keep both disabled.
     #[serde(default)]
     pub tools: ToolsConfig,
+    /// Optional skill registry mirror/offline settings (`[skills]`).
+    #[serde(default)]
+    pub skills: SkillsConfig,
     /// Optional MCP server connections (`[[mcp.server]]`).
     #[serde(default)]
     pub mcp: McpConfig,
@@ -60,13 +63,89 @@ pub struct Config {
     /// Persistent task runner settings (`[tasks]`).
     #[serde(default)]
     pub tasks: TasksConfig,
+    /// Bounded post-task feedback and optional rate-limited reflection (`[learning]`).
+    #[serde(default)]
+    pub learning: LearningConfig,
+    /// Optional runtime capability preset (`[profile] preset = ...`).
+    #[serde(default)]
+    pub profile: ProfileConfig,
+}
+
+/// Runtime preset names exposed by the documented profiles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfilePreset {
+    Minimal,
+    #[default]
+    Standard,
+    Workstation,
+}
+
+impl ProfilePreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Standard => "standard",
+            Self::Workstation => "workstation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "standard" => Some(Self::Standard),
+            "workstation" => Some(Self::Workstation),
+            _ => None,
+        }
+    }
+}
+
+/// `[profile]`: runtime preset. Defaults to `standard` for compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileConfig {
+    #[serde(default)]
+    pub preset: ProfilePreset,
 }
 
 fn default_tasks_max_attempts() -> u32 {
     2
 }
 
-/// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup.
+fn default_background_timeout_secs() -> u64 {
+    3600
+}
+
+/// `[skills]`: explicit local registry mirror or offline mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Local directory or `file://` URL containing `index.json` and packages.
+    /// No implicit network registry is used.
+    #[serde(default)]
+    pub registry: Option<String>,
+    /// When true, registry commands fail fast and local skills keep working.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl SkillsConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(registry) = &self.registry {
+            let trimmed = registry.trim();
+            if trimmed.is_empty() {
+                return Err(validation("skills.registry must not be empty when set"));
+            }
+            if trimmed.contains('\0') {
+                return Err(validation("skills.registry must not contain NUL"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup
+/// and background task timeouts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TasksConfig {
@@ -74,6 +153,9 @@ pub struct TasksConfig {
     pub auto_resume: bool,
     #[serde(default = "default_tasks_max_attempts")]
     pub max_attempts: u32,
+    /// Per-task deadline applied to `/background` submissions.
+    #[serde(default = "default_background_timeout_secs")]
+    pub background_timeout_secs: u64,
 }
 
 impl Default for TasksConfig {
@@ -81,6 +163,7 @@ impl Default for TasksConfig {
         Self {
             auto_resume: false,
             max_attempts: default_tasks_max_attempts(),
+            background_timeout_secs: default_background_timeout_secs(),
         }
     }
 }
@@ -89,6 +172,64 @@ impl TasksConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         if self.max_attempts == 0 {
             return Err(validation("tasks.max_attempts must be at least 1"));
+        }
+        if self.background_timeout_secs == 0 {
+            return Err(validation(
+                "tasks.background_timeout_secs must be at least 1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn default_reflection_min_interval_secs() -> u64 {
+    300
+}
+
+fn default_reflection_max_per_day() -> u32 {
+    8
+}
+
+/// `[learning]`: compact post-task feedback is stored bounded; reflection
+/// proposals are optional, rate-limited and disabled by default. Learning
+/// never edits executable code, policy or permissions and never calls the
+/// model on its own (no extra model call per routine message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningConfig {
+    #[serde(default)]
+    pub reflection_enabled: bool,
+    #[serde(default = "default_reflection_min_interval_secs")]
+    pub reflection_min_interval_secs: u64,
+    #[serde(default = "default_reflection_max_per_day")]
+    pub reflection_max_per_day: u32,
+    /// When true, learning never creates memory proposals (opt-out).
+    #[serde(default)]
+    pub memory_opt_out: bool,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            reflection_enabled: false,
+            reflection_min_interval_secs: default_reflection_min_interval_secs(),
+            reflection_max_per_day: default_reflection_max_per_day(),
+            memory_opt_out: false,
+        }
+    }
+}
+
+impl LearningConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.reflection_min_interval_secs == 0 {
+            return Err(validation(
+                "learning.reflection_min_interval_secs must be at least 1",
+            ));
+        }
+        if self.reflection_max_per_day == 0 || self.reflection_max_per_day > 64 {
+            return Err(validation(
+                "learning.reflection_max_per_day must be between 1 and 64",
+            ));
         }
         Ok(())
     }
@@ -704,6 +845,25 @@ pub struct ProviderConfig {
     /// `amazon.nova-micro-v1:0`). `model` is also accepted.
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Opt-in: this OpenAI-compatible provider accepts a `reasoning_effort`
+    /// request field (used by `/think`). Default false so unknown endpoints
+    /// never receive unsupported fields.
+    #[serde(default)]
+    pub supports_reasoning_effort: bool,
+    /// Session-level reasoning effort applied at turn time (not persisted in
+    /// config; `/think` writes the per-session state file).
+    #[serde(skip)]
+    pub reasoning_effort: Option<String>,
+    /// Optional estimated price in micro-USD per million input tokens.
+    #[serde(default)]
+    pub price_input_micros_per_million: Option<u64>,
+    /// Optional estimated price in micro-USD per million output tokens.
+    #[serde(default)]
+    pub price_output_micros_per_million: Option<u64>,
+    /// Explicit vision input support override for inbound Telegram images.
+    /// When unset, a conservative model-name heuristic is used.
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
 }
 
 impl Default for ProviderConfig {
@@ -721,7 +881,45 @@ impl Default for ProviderConfig {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            supports_reasoning_effort: false,
+            reasoning_effort: None,
+            price_input_micros_per_million: None,
+            price_output_micros_per_million: None,
+            supports_vision: None,
         }
+    }
+}
+
+impl Config {
+    /// Whether the configured provider model accepts image input. Explicit
+    /// `supports_vision` wins; otherwise the model name is matched against a
+    /// conservative list of known vision-capable families.
+    pub fn provider_supports_vision(&self) -> bool {
+        if let Some(explicit) = self.provider.supports_vision {
+            return explicit;
+        }
+        let model = self.provider.model.to_ascii_lowercase();
+        let kind = self.provider.kind.to_ascii_lowercase();
+        if kind == "gemini" {
+            return true;
+        }
+        [
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-4-turbo",
+            "gpt-5",
+            "claude",
+            "gemini",
+            "vision",
+            "pixtral",
+            "llava",
+            "qwen-vl",
+            "qwen2-vl",
+            "qwen2.5-vl",
+            "nova",
+        ]
+        .iter()
+        .any(|needle| model.contains(needle))
     }
 }
 
@@ -760,13 +958,29 @@ pub struct ChannelsConfig {
 }
 
 /// `[channels.telegram]`: optional Telegram response behavior.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelegramChannelConfig {
     /// Reply to voice notes with synthesized speech (`sendVoice`) when voice
     /// is configured. Defaults to text replies.
     #[serde(default)]
     pub voice_replies: bool,
+    /// Stream incremental progress edits while a Telegram turn runs.
+    #[serde(default = "default_true")]
+    pub streaming: bool,
+    /// Streaming verbosity: `off`, `summary` (default) or `tools`.
+    #[serde(default)]
+    pub progress: pico_gateway::telegram::ProgressVerbosity,
+}
+
+impl Default for TelegramChannelConfig {
+    fn default() -> Self {
+        Self {
+            voice_replies: false,
+            streaming: true,
+            progress: pico_gateway::telegram::ProgressVerbosity::Summary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1078,6 +1292,98 @@ pub struct ToolsConfig {
     pub documents: DocumentsToolsConfig,
     #[serde(default)]
     pub orchestra: OrchestraToolsConfig,
+    /// Owner-configured tool names disabled for every turn (workspace policy
+    /// still applies on top; disabling can only narrow what the model sees).
+    #[serde(default)]
+    pub disabled: Vec<String>,
+    /// Read-only git status/diff tools.
+    #[serde(default)]
+    pub git: GitToolsConfig,
+    /// Configured build/test command presets.
+    #[serde(default)]
+    pub presets: PresetsToolsConfig,
+    /// Optional external/off-device runner diagnostic entry.
+    #[serde(default)]
+    pub runner: ExternalRunnerConfig,
+    /// Declarative bounded pipelines (`[[tools.pipeline]]`).
+    #[serde(default, rename = "pipeline")]
+    pub pipelines: Vec<pico_tools::pipeline::Pipeline>,
+}
+
+/// `[tools.runner]`: optional isolated off-device runner metadata. The minimal
+/// binary never embeds an interpreter; when unavailable, core turns continue
+/// and `/tools` explains why the runner is unavailable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalRunnerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+fn default_git_timeout_secs() -> u64 {
+    15
+}
+
+fn default_git_max_output_bytes() -> usize {
+    16_384
+}
+
+/// `[tools.git]`: read-only git status/diff tools. Git is only invoked when
+/// enabled; no git implementation is shipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_git_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_git_max_output_bytes")]
+    pub max_output_bytes: usize,
+}
+
+impl Default for GitToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            timeout_secs: default_git_timeout_secs(),
+            max_output_bytes: default_git_max_output_bytes(),
+        }
+    }
+}
+
+fn default_preset_timeout_secs() -> u64 {
+    120
+}
+
+fn default_preset_max_output_bytes() -> usize {
+    16_384
+}
+
+/// One configured build/test command preset. `argv` is executed directly
+/// without a shell; model input selects only the preset by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandPresetConfig {
+    pub name: String,
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default = "default_preset_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_preset_max_output_bytes")]
+    pub max_output_bytes: usize,
+}
+
+/// `[tools.presets]`: configured build/test command presets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetsToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub commands: Vec<CommandPresetConfig>,
 }
 
 fn default_documents_max_bytes() -> usize {
@@ -1107,6 +1413,10 @@ fn default_orchestra_max_agents() -> usize {
     4
 }
 
+fn default_orchestra_max_parallel() -> usize {
+    1
+}
+
 fn default_orchestra_mode() -> String {
     "parallel".to_string()
 }
@@ -1123,6 +1433,10 @@ pub struct OrchestraToolsConfig {
     pub enabled: bool,
     #[serde(default = "default_orchestra_max_agents")]
     pub max_agents: usize,
+    /// Maximum concurrent child runs. `1` is the minimal profile default;
+    /// standard deployments opt into measured `2` or `4`.
+    #[serde(default = "default_orchestra_max_parallel")]
+    pub max_parallel: usize,
     #[serde(default = "default_orchestra_mode")]
     pub mode: String,
     #[serde(default = "default_orchestra_failure_policy")]
@@ -1134,6 +1448,7 @@ impl Default for OrchestraToolsConfig {
         Self {
             enabled: false,
             max_agents: default_orchestra_max_agents(),
+            max_parallel: default_orchestra_max_parallel(),
             mode: default_orchestra_mode(),
             failure_policy: default_orchestra_failure_policy(),
         }
@@ -1178,6 +1493,10 @@ fn default_subagent_max_tool_calls() -> u32 {
     16
 }
 
+fn default_subagent_allowed_toolsets() -> Vec<String> {
+    vec!["research".to_string(), "reviewer".to_string()]
+}
+
 /// `[tools.subagent]` section controlling the optional `delegate` tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1190,6 +1509,25 @@ pub struct SubagentConfig {
     pub max_total_tool_calls: u32,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// Additional typed toolsets beyond the always-available `read_only`
+    /// (for example `research`, `reviewer`, or owner-approved `engineering`).
+    #[serde(default = "default_subagent_allowed_toolsets")]
+    pub allowed_toolsets: Vec<String>,
+    /// Model ids a child may select. Empty means only the configured parent
+    /// model is allowed.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    /// Provider identities (`kind` or `preset`) a child may select. Empty means
+    /// only the configured parent provider is allowed.
+    #[serde(default)]
+    pub allowed_providers: Vec<String>,
+    /// Whether engineering children may keep configured MCP servers.
+    #[serde(default)]
+    pub allow_mcp: bool,
+    /// Parent workspace subdirectory under which per-child confined directories
+    /// are created (relative, no `..`). Defaults to `.picochili/agents`.
+    #[serde(default)]
+    pub child_root_subdir: Option<String>,
 }
 
 impl Default for SubagentConfig {
@@ -1199,6 +1537,11 @@ impl Default for SubagentConfig {
             max_turns: default_subagent_max_turns(),
             max_total_tool_calls: default_subagent_max_tool_calls(),
             allowed_tools: Vec::new(),
+            allowed_toolsets: default_subagent_allowed_toolsets(),
+            allowed_models: Vec::new(),
+            allowed_providers: Vec::new(),
+            allow_mcp: false,
+            child_root_subdir: None,
         }
     }
 }
@@ -1905,6 +2248,34 @@ impl ToolsConfig {
                 )));
             }
         }
+        for (index, toolset) in subagent.allowed_toolsets.iter().enumerate() {
+            if pico_agent::subagent::AgentToolset::parse(toolset).is_none() {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_toolsets[{index}] must be one of read_only, research, reviewer, engineering"
+                )));
+            }
+        }
+        for (index, model) in subagent.allowed_models.iter().enumerate() {
+            if model.trim().is_empty() || model.len() > 128 || model.contains('\0') {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_models[{index}] must be a non-empty model id (<= 128 bytes, no NUL)"
+                )));
+            }
+        }
+        for (index, provider) in subagent.allowed_providers.iter().enumerate() {
+            if provider.trim().is_empty() || provider.len() > 128 || provider.contains('\0') {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_providers[{index}] must be a non-empty provider identity (<= 128 bytes, no NUL)"
+                )));
+            }
+        }
+        if let Some(subdir) = &subagent.child_root_subdir {
+            pico_agent::subagent::validate_relative_subdir(
+                "tools.subagent.child_root_subdir",
+                subdir,
+            )
+            .map_err(validation)?;
+        }
         for (index, command) in terminal.allow_commands.iter().enumerate() {
             if command.trim().is_empty() {
                 return Err(validation(format!(
@@ -1927,6 +2298,11 @@ impl ToolsConfig {
         if orchestra.max_agents == 0 || orchestra.max_agents > 8 {
             return Err(validation(
                 "tools.orchestra.max_agents must be between 1 and 8",
+            ));
+        }
+        if !matches!(orchestra.max_parallel, 1 | 2 | 4) {
+            return Err(validation(
+                "tools.orchestra.max_parallel must be 1 (minimal) or an opt-in 2/4 (standard)",
             ));
         }
         if orchestra.mode != "parallel" && orchestra.mode != "sequential" {
@@ -1956,6 +2332,117 @@ impl ToolsConfig {
                 return Err(validation(
                     "tools.terminal.cwd_subdir must be a relative path without `..`",
                 ));
+            }
+        }
+        let mut disabled_names = std::collections::BTreeSet::new();
+        for (index, name) in self.disabled.iter().enumerate() {
+            if name.trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.disabled[{index}] must not be empty"
+                )));
+            }
+            if name != name.trim() || !pico_tools::registry::is_known_tool_name(name) {
+                return Err(validation(format!(
+                    "tools.disabled[{index}] `{name}` is not a known safe tool name"
+                )));
+            }
+            if !disabled_names.insert(name.clone()) {
+                return Err(validation(format!(
+                    "tools.disabled contains duplicate name `{name}`"
+                )));
+            }
+        }
+        if let Some(command) = &self.runner.command {
+            if command.trim().is_empty() {
+                return Err(validation(
+                    "tools.runner.command must not be empty when set",
+                ));
+            }
+        }
+        let visible: Vec<String> = pico_tools::registry::builtin_metadata()
+            .into_iter()
+            .map(|meta| meta.name)
+            .collect();
+        let mut pipeline_names = std::collections::BTreeSet::new();
+        for (index, pipeline) in self.pipelines.iter().enumerate() {
+            pico_tools::pipeline::validate_pipeline(pipeline, &visible).map_err(|err| {
+                validation(format!(
+                    "tools.pipeline[{index}] ({}): {err}",
+                    pipeline.name
+                ))
+            })?;
+            if !pipeline_names.insert(pipeline.name.clone()) {
+                return Err(validation(format!(
+                    "tools.pipeline contains duplicate name `{}`",
+                    pipeline.name
+                )));
+            }
+        }
+        if self.git.timeout_secs == 0 {
+            return Err(validation("tools.git.timeout_secs must be at least 1"));
+        }
+        if self.git.max_output_bytes == 0 {
+            return Err(validation("tools.git.max_output_bytes must be at least 1"));
+        }
+        if self.presets.enabled && self.presets.commands.is_empty() {
+            return Err(validation(
+                "tools.presets.commands must not be empty when tools.presets.enabled = true",
+            ));
+        }
+        let mut preset_names = std::collections::BTreeSet::new();
+        for (index, preset) in self.presets.commands.iter().enumerate() {
+            if preset.name.trim().is_empty()
+                || preset.name.len() > 64
+                || !preset
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].name must be 1..=64 safe characters"
+                )));
+            }
+            if !preset_names.insert(preset.name.clone()) {
+                return Err(validation(format!(
+                    "tools.presets.commands contains duplicate name `{}`",
+                    preset.name
+                )));
+            }
+            if preset.argv.is_empty() || preset.argv[0].trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].argv must not be empty"
+                )));
+            }
+            for arg in &preset.argv {
+                if arg.contains('\0') {
+                    return Err(validation(format!(
+                        "tools.presets.commands[{index}].argv must not contain NUL"
+                    )));
+                }
+            }
+            if preset.timeout_secs == 0 {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].timeout_secs must be at least 1"
+                )));
+            }
+            if preset.max_output_bytes == 0 {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].max_output_bytes must be at least 1"
+                )));
+            }
+            if let Some(workdir) = &preset.workdir {
+                let trimmed = workdir.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains('\0')
+                    || Path::new(trimmed).is_absolute()
+                    || Path::new(trimmed)
+                        .components()
+                        .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    return Err(validation(format!(
+                        "tools.presets.commands[{index}].workdir must be a relative path without `..`"
+                    )));
+                }
             }
         }
         Ok(())
@@ -2290,6 +2777,11 @@ impl Config {
             fallbacks: Vec::new(),
             region: Some(bedrock.region),
             model_id: Some(bedrock.model_id),
+            supports_reasoning_effort: false,
+            reasoning_effort: None,
+            price_input_micros_per_million: None,
+            price_output_micros_per_million: None,
+            supports_vision: None,
         };
         Ok(())
     }
@@ -2382,11 +2874,13 @@ impl Config {
         }
         self.channels.validate()?;
         self.tools.validate()?;
+        self.skills.validate()?;
         self.mcp.validate()?;
         self.hooks.parse_hooks()?;
         self.memory.semantic.validate()?;
         self.voice.validate()?;
         self.tasks.validate()?;
+        self.learning.validate()?;
         self.a2a.validate()?;
         self.webui.validate()?;
         if self.provider.context_tokens == 0
@@ -3708,14 +4202,24 @@ max_text_bytes = 4096\n",
         assert!(!base.tasks.auto_resume);
         assert_eq!(base.tasks.max_attempts, 2);
         assert!(!base.channels.telegram.voice_replies);
+        assert!(base.channels.telegram.streaming);
+        assert_eq!(
+            base.channels.telegram.progress,
+            pico_gateway::telegram::ProgressVerbosity::Summary
+        );
 
         let parsed = Config::parse_str(&format!(
-            "{VALID_EXAMPLE}\n[tasks]\nauto_resume = true\nmax_attempts = 4\n\n[channels.telegram]\nvoice_replies = true\n"
+            "{VALID_EXAMPLE}\n[tasks]\nauto_resume = true\nmax_attempts = 4\n\n[channels.telegram]\nvoice_replies = true\nstreaming = false\nprogress = \"tools\"\n"
         ))
         .unwrap();
         assert!(parsed.tasks.auto_resume);
         assert_eq!(parsed.tasks.max_attempts, 4);
         assert!(parsed.channels.telegram.voice_replies);
+        assert!(!parsed.channels.telegram.streaming);
+        assert_eq!(
+            parsed.channels.telegram.progress,
+            pico_gateway::telegram::ProgressVerbosity::Tools
+        );
         assert!(parsed.channels.enabled_names().is_empty());
 
         let err = Config::parse_str(&format!("{VALID_EXAMPLE}\n[tasks]\nmax_attempts = 0\n"))

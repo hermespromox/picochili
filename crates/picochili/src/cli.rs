@@ -138,6 +138,13 @@ pub enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// Typed tool registry diagnostics.
+    Tools {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: ToolsCommand,
+    },
     /// Revision-checked memory operations.
     Memory {
         #[arg(long, global = true)]
@@ -158,6 +165,45 @@ pub enum Command {
         config: Option<PathBuf>,
         #[command(subcommand)]
         command: TasksCommand,
+    },
+    /// Named, versioned agent profile operations.
+    Profiles {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: ProfilesCommand,
+    },
+    /// User-managed schedule operations (`/cron`).
+    Cron {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: CronCommand,
+    },
+    /// Lightweight workflow DAG operations (`/tasks` board).
+    Workflow {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+    /// Safe opt-in upgrade check/apply/rollback (never automatic).
+    Update {
+        /// Check published checksum against the installed binary (no writes).
+        #[arg(long)]
+        check: bool,
+        /// Download, verify and atomically replace the running binary.
+        #[arg(long)]
+        apply: bool,
+        /// Restore the preserved previous binary.
+        #[arg(long)]
+        rollback: bool,
+        /// Release tag to check/apply (default: latest).
+        #[arg(long)]
+        version: Option<String>,
+        /// Release base URL override (must be HTTPS; defaults to GitHub Releases).
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
@@ -194,6 +240,220 @@ pub enum TasksCommand {
     Abandon {
         id: String,
     },
+    /// Resolve an uncertain side effect recorded before a crash.
+    Reconcile {
+        id: String,
+        /// Reject the side effect instead of accepting it as done.
+        #[arg(long)]
+        deny: bool,
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CronCommand {
+    List,
+    Show {
+        id: String,
+    },
+    Add {
+        /// Optional positional prompt (alternative to --prompt).
+        prompt: Option<String>,
+        #[arg(long = "prompt")]
+        prompt_flag: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        every: Option<u64>,
+        #[arg(long)]
+        daily: Option<String>,
+        #[arg(long)]
+        cron: Option<String>,
+        #[arg(long)]
+        tz: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        #[arg(long)]
+        notify_chat_id: Option<i64>,
+        #[arg(long)]
+        budget_tokens: Option<u64>,
+        #[arg(long)]
+        missed: Option<String>,
+        #[arg(long)]
+        external: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        disabled: bool,
+    },
+    Update {
+        id: String,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        every: Option<u64>,
+        #[arg(long)]
+        daily: Option<String>,
+        #[arg(long)]
+        cron: Option<String>,
+        #[arg(long)]
+        tz: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        #[arg(long)]
+        notify_chat_id: Option<i64>,
+        #[arg(long)]
+        budget_tokens: Option<u64>,
+        #[arg(long)]
+        missed: Option<String>,
+        #[arg(long)]
+        external: bool,
+        #[arg(long)]
+        no_external: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        disabled: bool,
+    },
+    Pause {
+        id: String,
+    },
+    Resume {
+        id: String,
+    },
+    Run {
+        id: String,
+    },
+    Confirm {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorkflowCommand {
+    /// List workflows (paged).
+    List {
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+    },
+    Show {
+        id: String,
+    },
+    /// Add a workflow from a bounded JSON definition file.
+    Add {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Execute eligible workflow steps.
+    Run {
+        id: String,
+    },
+    /// Recover interrupted nodes and resume eligible steps.
+    Resume {
+        id: String,
+    },
+    Block {
+        id: String,
+        node: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Unblock {
+        id: String,
+        node: String,
+    },
+    Approve {
+        id: String,
+        node: String,
+    },
+    Deny {
+        id: String,
+        node: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfilesCommand {
+    List,
+    Show {
+        name: String,
+    },
+    Create {
+        name: String,
+        #[arg(long)]
+        instructions: String,
+        #[arg(long)]
+        toolset: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+        #[arg(long)]
+        memory_namespace: Option<String>,
+        #[arg(long)]
+        workspace_subdir: Option<String>,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_tool_calls: Option<u32>,
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        background: bool,
+    },
+    Update {
+        name: String,
+        #[arg(long)]
+        instructions: Option<String>,
+        #[arg(long)]
+        toolset: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+        #[arg(long)]
+        memory_namespace: Option<String>,
+        #[arg(long)]
+        workspace_subdir: Option<String>,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_tool_calls: Option<u32>,
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    Links,
 }
 
 #[derive(Subcommand, Debug)]
@@ -218,8 +478,22 @@ pub enum SessionsCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ToolsCommand {
+    /// List all known tools and availability diagnostics.
+    List,
+    /// Show metadata and policy diagnostics for one tool.
+    Show { name: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
     List,
+    Show {
+        name: String,
+    },
+    Run {
+        name: String,
+    },
     Diff {
         id: String,
     },
@@ -235,6 +509,36 @@ pub enum SkillsCommand {
         body: Option<String>,
         #[arg(long)]
         file: Option<PathBuf>,
+    },
+    /// Search the configured local skill registry index (paginated).
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect a registry manifest (trust, checksum, capabilities, compatibility).
+    Inspect {
+        name: String,
+    },
+    /// Install a compatible, checksum-verified skill from the configured mirror.
+    Install {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Update an installed registry skill to a newer manifest version.
+    Update {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove an installed skill (active file and its version history).
+    Remove {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -274,6 +578,27 @@ pub enum MemoryCommand {
         #[arg(long)]
         expected_revision: Option<u64>,
     },
+    /// Correct an existing fact (alias of replace).
+    Edit {
+        old: String,
+        new: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Remove a fact and tombstone it from search/indexes.
+    Forget {
+        text: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
     /// List pending memory proposals from the model `memory` tool.
     Pending,
     /// Apply a pending memory proposal by id.
@@ -284,6 +609,8 @@ pub enum MemoryCommand {
     Index,
     /// Search the semantic memory index.
     Search { query: String },
+    /// Local lexical recall across MEMORY.md/USER.md and sessions (no embeddings).
+    Recall { query: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -445,6 +772,24 @@ fn run_error(error: crate::run::RunError) -> CliError {
     cli
 }
 
+fn cron_cli_error(error: crate::cron_cli::CronError) -> CliError {
+    match error {
+        crate::cron_cli::CronError::Invalid(message) => CliError::usage("usage", message),
+        crate::cron_cli::CronError::Store(message) => {
+            CliError::new(ExitCode::StorageRecovery, "storage", message)
+        }
+        crate::cron_cli::CronError::Turn(error) => run_error(error),
+    }
+}
+
+fn workflow_cli_error(error: crate::workflow_cli::WorkflowError) -> CliError {
+    match error {
+        crate::workflow_cli::WorkflowError::Store(error) => store_cli_error(error),
+        crate::workflow_cli::WorkflowError::Invalid(message) => CliError::usage("usage", message),
+        crate::workflow_cli::WorkflowError::Turn(error) => run_error(error),
+    }
+}
+
 fn task_run_cli_error(error: crate::tasks_cli::TaskRunError) -> CliError {
     match error {
         crate::tasks_cli::TaskRunError::Store(error) => store_cli_error(error),
@@ -517,6 +862,12 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 preconnected_mcp: true,
                 channel: "cli".to_string(),
                 refresh: None,
+                agent_runs: Some(std::sync::Arc::new(
+                    crate::agent_runs::AgentRunManager::open(&cfg, &paths)
+                        .map_err(|message| CliError::usage("agents", message))?,
+                )),
+                step_hooks: None,
+                steering: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,
@@ -544,10 +895,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
         }
         Command::Tui { config, session } => {
-            let (cfg, paths) = config_and_paths(config.as_deref())?;
-            crate::tui_cmd::run(cfg, paths, session.clone())
-                .map(|()| Vec::new())
-                .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            #[cfg(feature = "tui")]
+            {
+                let (cfg, paths) = config_and_paths(config.as_deref())?;
+                crate::tui_cmd::run(cfg, paths, session.clone())
+                    .map(|()| Vec::new())
+                    .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            }
+            #[cfg(not(feature = "tui"))]
+            {
+                let _ = (config, session);
+                Err(CliError::usage(
+                    "profile",
+                    "`picochili tui` is not compiled in this minimal build; rebuild with --features standard (default) or workstation",
+                ))
+            }
         }
         Command::Auth { config, command } => {
             let cfg = match config.as_deref() {
@@ -669,9 +1031,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 .map_err(store_cli_error)
         }
         Command::Skills { config, command } => {
-            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
             match command {
                 SkillsCommand::List => crate::skills_cli::list(&paths).map_err(store_cli_error),
+                SkillsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::show(&paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Run { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::run_skill(&paths, name).map_err(store_cli_error)
+                }
                 SkillsCommand::Diff { id } => {
                     if id.trim().is_empty() {
                         return Err(CliError::usage(
@@ -702,6 +1076,49 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     }
                     crate::skills_cli::propose(&paths, name, body.as_deref(), file.as_deref())
                         .map_err(store_cli_error)
+                }
+                SkillsCommand::Search { query, page, limit } => {
+                    crate::skills_cli::search(&cfg, query, *page, *limit).map_err(store_cli_error)
+                }
+                SkillsCommand::Inspect { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::inspect(&cfg, &paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Install { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::install(&cfg, &paths, name, *dry_run)
+                        .map_err(store_cli_error)
+                }
+                SkillsCommand::Update { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::update(&cfg, &paths, name, *dry_run).map_err(store_cli_error)
+                }
+                SkillsCommand::Remove { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::remove(&paths, name, *dry_run).map_err(store_cli_error)
+                }
+            }
+        }
+        Command::Tools { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                ToolsCommand::List => {
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, None).map_err(run_error)
+                }
+                ToolsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "tool name must not be empty"));
+                    }
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, Some(name))
+                        .map_err(run_error)
                 }
             }
         }
@@ -761,6 +1178,33 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     crate::memory_cli::remove(&paths, target, text, *expected_revision)
                         .map_err(store_cli_error)
                 }
+                MemoryCommand::Edit {
+                    old,
+                    new,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::edit(&paths, target, old, new, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Forget {
+                    text,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::forget(&paths, target, text, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Recall { query } => {
+                    let owner = cfg.telegram.owner_id.to_string();
+                    crate::memory_cli::search(&cfg, &paths, &owner, query).map_err(store_cli_error)
+                }
                 MemoryCommand::Pending => {
                     crate::memory_cli::pending(&paths).map_err(store_cli_error)
                 }
@@ -819,7 +1263,187 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 TasksCommand::Abandon { id } => {
                     crate::tasks_cli::abandon(data_dir, id).map_err(store_cli_error)
                 }
+                TasksCommand::Reconcile { id, deny, note } => {
+                    crate::tasks_cli::reconcile(data_dir, id, !*deny, note.as_deref())
+                        .map_err(store_cli_error)
+                }
             }
+        }
+        Command::Profiles { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            crate::agent_profiles::run_cli_command(&cfg, &paths, command)
+                .map_err(|message| CliError::usage("profiles", message))
+        }
+        Command::Cron { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let missed =
+                |value: &Option<String>| -> Result<Option<pico_gateway::MissedPolicy>, CliError> {
+                    match value {
+                        Some(text) => crate::cron_cli::parse_missed(text)
+                            .map(Some)
+                            .map_err(|message| CliError::usage("usage", message)),
+                        None => Ok(None),
+                    }
+                };
+            let result = match command {
+                CronCommand::List => crate::cron_cli::list(&cfg, &paths),
+                CronCommand::Show { id } => crate::cron_cli::show(&cfg, &paths, id),
+                CronCommand::Add {
+                    prompt,
+                    prompt_flag,
+                    id,
+                    every,
+                    daily,
+                    cron,
+                    tz,
+                    session,
+                    skills,
+                    notify_chat_id,
+                    budget_tokens,
+                    missed: missed_flag,
+                    external,
+                    confirm,
+                    disabled,
+                } => {
+                    let spec = crate::cron_cli::AddSpec {
+                        id: id.clone(),
+                        prompt: prompt_flag
+                            .clone()
+                            .or_else(|| prompt.clone())
+                            .unwrap_or_default(),
+                        every: *every,
+                        daily: daily.clone(),
+                        cron: cron.clone(),
+                        tz: tz.clone(),
+                        session: session.clone(),
+                        skills: skills.clone(),
+                        notify_chat_id: *notify_chat_id,
+                        budget_tokens: *budget_tokens,
+                        missed: missed(missed_flag)?,
+                        external: *external,
+                        confirm: *confirm,
+                        disabled: *disabled,
+                    };
+                    crate::cron_cli::add_from_spec(&cfg, &paths, &spec)
+                }
+                CronCommand::Update {
+                    id,
+                    prompt,
+                    every,
+                    daily,
+                    cron,
+                    tz,
+                    session,
+                    skills,
+                    notify_chat_id,
+                    budget_tokens,
+                    missed: missed_flag,
+                    external,
+                    no_external,
+                    confirm,
+                    enable,
+                    disabled,
+                } => {
+                    let external = if *external {
+                        Some(true)
+                    } else if *no_external {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    let disabled = if *disabled {
+                        Some(true)
+                    } else if *enable {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    let spec = crate::cron_cli::UpdateSpec {
+                        prompt: prompt.clone(),
+                        every: *every,
+                        daily: daily.clone(),
+                        cron: cron.clone(),
+                        tz: tz.clone(),
+                        session: session.clone(),
+                        skills: if skills.is_empty() {
+                            None
+                        } else {
+                            Some(skills.clone())
+                        },
+                        notify_chat_id: *notify_chat_id,
+                        budget_tokens: *budget_tokens,
+                        missed: missed(missed_flag)?,
+                        external,
+                        confirm: *confirm,
+                        disabled,
+                    };
+                    crate::cron_cli::update_from_spec(&cfg, &paths, id, &spec)
+                }
+                CronCommand::Pause { id } => crate::cron_cli::pause(&cfg, &paths, id),
+                CronCommand::Resume { id } => crate::cron_cli::resume(&cfg, &paths, id),
+                CronCommand::Confirm { id } => crate::cron_cli::confirm(&cfg, &paths, id),
+                CronCommand::Remove { id } => crate::cron_cli::remove(&cfg, &paths, id),
+                CronCommand::Run { id } => {
+                    let runtime = current_thread_runtime()?;
+                    runtime.block_on(crate::cron_cli::run_once(&cfg, &paths, id))
+                }
+            };
+            result.map_err(cron_cli_error)
+        }
+        Command::Workflow { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let result = match command {
+                WorkflowCommand::List { page } => crate::workflow_cli::list(&paths, *page),
+                WorkflowCommand::Show { id } => crate::workflow_cli::show(&paths, id),
+                WorkflowCommand::Add { file, id, title } => crate::workflow_cli::add_from_file(
+                    &paths,
+                    id.as_deref(),
+                    title.as_deref(),
+                    file,
+                ),
+                WorkflowCommand::Run { id } | WorkflowCommand::Resume { id } => {
+                    let runtime = current_thread_runtime()?;
+                    runtime.block_on(crate::workflow_cli::run(&cfg, &paths, id))
+                }
+                WorkflowCommand::Block { id, node, reason } => {
+                    crate::workflow_cli::block(&paths, id, node, reason.as_deref().unwrap_or(""))
+                }
+                WorkflowCommand::Unblock { id, node } => {
+                    crate::workflow_cli::unblock(&paths, id, node)
+                }
+                WorkflowCommand::Approve { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, true)
+                }
+                WorkflowCommand::Deny { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, false)
+                }
+                WorkflowCommand::Remove { id } => crate::workflow_cli::remove(&paths, id),
+            };
+            result.map_err(workflow_cli_error)
+        }
+        Command::Update {
+            check,
+            apply,
+            rollback,
+            version,
+            base_url,
+        } => {
+            let modes = usize::from(*check) + usize::from(*apply) + usize::from(*rollback);
+            if modes > 1 {
+                return Err(CliError::usage(
+                    "usage",
+                    "`--check`, `--apply` and `--rollback` are mutually exclusive",
+                ));
+            }
+            let mode = if *apply {
+                crate::update::UpdateMode::Apply
+            } else if *rollback {
+                crate::update::UpdateMode::Rollback
+            } else {
+                crate::update::UpdateMode::Check
+            };
+            crate::update::run(mode, version.as_deref(), base_url.as_deref())
+                .map_err(|message| CliError::new(ExitCode::Upstream, "update", message))
         }
         Command::Probe {
             host,
@@ -1092,6 +1716,20 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "subagent_enabled": config.tools.subagent.enabled,
             "attachments_dir": attachments_dir.display().to_string(),
             "tasks_dir": crate::tasks_cli::tasks_dir(&config.data_dir).display().to_string(),
+            "profile": {
+                "build": crate::profile::build_profile(),
+                "runtime": config.profile.preset.as_str(),
+            },
+            "target": crate::profile::target_label(),
+            "capabilities": crate::profile::runtime_capabilities(config)
+                .into_iter()
+                .map(|(name, enabled, detail)| json!({
+                    "name": name,
+                    "enabled": enabled,
+                    "detail": detail,
+                }))
+                .collect::<Vec<_>>(),
+            "limitations": "compiled target only; cross-compilation does not prove execution; MCP/extensions/channels/browser/voice/A2A are not splittable yet",
         });
         return vec![value.to_string()];
     }
@@ -1158,6 +1796,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         format!("attachments_dir: {}", attachments_dir.display()),
     ];
+    lines.extend(crate::profile::doctor_lines(config));
     for marker in crate_markers() {
         lines.push(format!("crate: {marker}"));
     }

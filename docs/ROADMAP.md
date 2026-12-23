@@ -1,11 +1,13 @@
 # PicoChili — roadmap and architecture (repositioned)
 
 > A full-featured, ultra-lightweight AI agent framework written entirely in Rust,
-> designed to run on devices with as little as 100 MB of RAM.
+> designed to run on devices with as little as 64 MB of RAM.
 
 PicoChili is no longer positioned as a Telegram + host monitoring companion. It is a
-general-purpose open-source AI agent framework: the **core stays ≤ 100 MB RAM**
-(non-negotiable), everything heavy is an opt-in Cargo feature and may run remotely.
+general-purpose open-source AI agent framework: the **minimal profile runs in
+64 MiB RAM with no swap** (non-negotiable), everything heavy is optional and may
+run remotely. Documented profiles: `minimal`, `standard`, `workstation`
+([`DISTRIBUTION.md`](DISTRIBUTION.md)).
 Hermes Agent is the behavioural reference; Host monitoring is one optional extension.
 
 ## Crate map
@@ -49,14 +51,22 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 ## Distribution
 
 - `cargo install picochili` (default features = core + CLI + Telegram).
-- Release binaries: Linux, Windows, macOS; x86-64, ARM64, ARMv7, RISC-V — full
-  matrix requires CI cross-builds (not yet available here).
+- Release binaries: Linux only (prebuilt); four published cross assets
+  (`x86_64`, `aarch64`, `armv7`, `riscv64` musl/gnu) built by CI. Windows and
+  macOS use an explicit unsupported-platform message in the updater; no
+  prebuilt assets are provided.
 - Minimal Docker image (distroless/static base).
 - Hardware targets: cheap Linux SBCs down to 64 MB RAM; see
-  [`HARDWARE.md`](HARDWARE.md). Demonstration on a 64 MB RISC-V board is
-  unscheduled.
+  [`HARDWARE.md`](HARDWARE.md). A 64 MiB QEMU demo is verified; physical board
+  demonstration is still pending.
+- Safe opt-in upgrades: `picochili update --check|--apply|--rollback` with
+  checksum verification, staged atomic replace, previous-binary backup and
+  rollback; no automatic privileged upgrade.
+- Regression gates: `scripts/regression-gates.sh` + `.github/workflows/regression.yml`
+  enforce size and QEMU idle-RSS budgets and label compiled vs emulated vs
+  host/live evidence.
 - Docs + Rust SDK (library crates callable directly: `picochili::run_turn`).
-- Import/migration: `import-hermes` (done) and OpenClaw importer (planned).
+- Import/migration: `import-hermes` and `import-openclaw` implemented (dry-run by default, `--apply`, `--rollback`).
 
 ## Milestones
 
@@ -66,10 +76,11 @@ Hermes Agent is the behavioural reference; Host monitoring is one optional exten
 - **M3 (P2)** — semantic memory, CDP, A2A, voice, web UI.
 - Packaging (M4): cargo install, CI cross-builds, Docker, SDK docs.
 
-## Current state (2026-12-22)
+## Current state (2026-12-23, v0.2.2 tree)
 
 Done and pushed on `main` (Rust code, standalone binary, TLS via `rustls` + `ring`
-default; 820 tests green at the v12/v13 merge; live reference-VM e2e 20/20):
+default; v0.2.2 baseline `879d3e2`; see `docs/STATUS.md` for current test counts
+and measurements):
 - P0: `rustls` + `ring` TLS default (`rustcrypto` opt-in experimental), web tools
   (`web_fetch`/`web_search`), sandboxed terminal with owner approval, MCP
   client/server (`pico-mcp`), TUI (`pico-tui`), OAuth device-code + token store.
@@ -82,16 +93,20 @@ default; 820 tests green at the v12/v13 merge; live reference-VM e2e 20/20):
 - Dependencies (v13): C/assembly allowed for well-maintained security-critical
   crates; native SSH via `russh` + `ring` in `pico-tools`.
 - Packaging: Dockerfile (verified build), GitHub Actions (fmt/clippy/test, release
-  x86_64, cross-smoke matrix), `docs/SDK.md`, `docs/HARDWARE.md` (cheap 64 MB
-  boards, measured memory budget, cross-compile/minimal-rootfs recipes).
-- v14 in progress: `[tools.ssh]` wiring with owner approval, voice custom CA,
-  loopback russh server tests.
+  cross-build matrix, regression gates), `docs/SDK.md`, `docs/HARDWARE.md`,
+  `docs/DISTRIBUTION.md` (profiles, upgrade lifecycle, budgets). v0.1.0/v0.2.0/
+  v0.2.1 release assets were built and published by the tag workflow.
+- v14–v18 delivered: `[tools.ssh]` approval wiring, custom voice CA, Codex PKCE
+  auth, setup wizard, persistent tasks, orchestration, browser automation,
+  documents, Bedrock provider, installer, rebrand to PicoChili.
+- PC-27/PC-28: TUI/Web UI dashboard views and `/debug local`; capability
+  profiles, `picochili update`, doctor capability report, regression gates.
 - Explicitly out of scope (external bridges/runtimes): WhatsApp bridge, Signal,
   Simplex, BlueBubbles, Buzz, Photon, Raft.
-- Not done: hardware-board validation; live tests against real Telegram/providers/MCP;
-  cross-compiled artifacts actually built and published.
+- Not done: physical-board validation; live tests against real Telegram/MCP;
+  splitting MCP/extensions/channels/browser/voice/A2A out of the umbrella crate.
 
-## Proposed roadmap v15–v17 (recommended 2026-12-22 — not yet validated/committed to milestones)
+## Proposed roadmap v15–v17 (historical plan — all items below shipped in v0.2.x)
 
 ### v15 — User experience
 - Web interface with all tools and approval management.

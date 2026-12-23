@@ -6,17 +6,23 @@
 //! `[tools.orchestra]`.
 
 use pico_agent::orchestrator::{
-    AgentRunner, FailurePolicy, OrchestratedAgent, OrchestrationPlan, Orchestrator,
-    OrchestratorMode, MAX_ORCHESTRATED_AGENTS,
+    admit_concurrency, AdmissionDecision, AgentRunner, ExecutionProfile, FailurePolicy,
+    OrchestratedAgent, OrchestrationPlan, OrchestrationResult, Orchestrator, OrchestratorMode,
+    CHILD_WALL_TIME_MS, MAX_ORCHESTRATED_AGENTS,
 };
-use pico_agent::subagent::{DelegationBudget, MAX_SUBAGENT_TURNS};
+use pico_agent::resources::{Reservation, ResourceLimits, ResourcePool, UNLIMITED};
+use pico_agent::subagent::{
+    DelegationBudget, DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES, MAX_SUBAGENT_TURNS,
+};
 use pico_agent::{ToolOutcome, ToolSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
+use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::paths::RuntimePaths;
-use crate::subagent_tool::{execute_subagent, subagent_spec_from_config};
+use crate::subagent_tool::{execute_subagent, subagent_spec_from_config, DelegateRequest};
 
 /// Maximum byte length of an orchestrated agent name.
 pub const MAX_AGENT_NAME_BYTES: usize = 32;
@@ -39,7 +45,14 @@ pub fn delegate_agents_spec() -> ToolSpec {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string", "description": "Agent name ([a-z0-9_-]{1,32})"},
-                            "prompt": {"type": "string", "description": "Task prompt (<= 2048 bytes)"}
+                            "prompt": {"type": "string", "description": "Task prompt (<= 2048 bytes)"},
+                            "profile": {"type": "string", "description": "Optional named, versioned agent profile"},
+                            "toolset": {"type": "string", "enum": ["read_only", "research", "reviewer", "engineering"]},
+                            "model": {"type": "string", "description": "Optional authorized model override"},
+                            "provider": {"type": "string", "description": "Optional authorized provider identity"},
+                            "workspace_subdir": {"type": "string", "description": "Optional confined workspace subdirectory"},
+                            "cwd": {"type": "string", "description": "Optional confined child working directory"},
+                            "session_id": {"type": "string", "description": "Optional isolated child session id"}
                         },
                         "required": ["name", "prompt"],
                         "additionalProperties": false
@@ -57,6 +70,20 @@ pub fn delegate_agents_spec() -> ToolSpec {
 struct AgentEntry {
     name: String,
     prompt: String,
+    #[serde(default)]
+    toolset: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    workspace_subdir: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,11 +100,25 @@ fn valid_agent_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Parse and validate `delegate_agents` arguments.
-pub fn parse_agents_args(
+fn validate_agent_prompt(index: usize, prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err(format!("agents[{index}].prompt must not be empty"));
+    }
+    if prompt.len() > MAX_AGENT_PROMPT_BYTES {
+        return Err(format!(
+            "agents[{index}].prompt is {} bytes, limit is {MAX_AGENT_PROMPT_BYTES}",
+            prompt.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Parse and validate `delegate_agents` arguments, including typed per-run
+/// toolset/provider/model/workspace fields.
+pub fn parse_agents_requests(
     arguments_json: &str,
     max_agents: usize,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<DelegateRequest>, String> {
     if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
         return Err(format!(
             "serialized arguments are {} bytes, limit is {}",
@@ -105,18 +146,38 @@ pub fn parse_agents_args(
                 agent.name
             ));
         }
-        if agent.prompt.trim().is_empty() {
-            return Err(format!("agents[{index}].prompt must not be empty"));
-        }
-        if agent.prompt.len() > MAX_AGENT_PROMPT_BYTES {
-            return Err(format!(
-                "agents[{index}].prompt is {} bytes, limit is {MAX_AGENT_PROMPT_BYTES}",
-                agent.prompt.len()
-            ));
-        }
-        parsed.push((agent.name, agent.prompt));
+        validate_agent_prompt(index, &agent.prompt)?;
+        let toolset = match agent.toolset.as_deref() {
+            Some(value) => pico_agent::subagent::AgentToolset::parse(value)
+                .ok_or_else(|| format!("agents[{index}].toolset `{value}` is not recognized"))?,
+            None => pico_agent::subagent::AgentToolset::ReadOnly,
+        };
+        parsed.push(DelegateRequest {
+            name: agent.name,
+            task: agent.prompt,
+            toolset,
+            explicit_toolset: agent.toolset.is_some(),
+            model: agent.model.filter(|value| !value.trim().is_empty()),
+            provider: agent.provider.filter(|value| !value.trim().is_empty()),
+            workspace_subdir: agent.workspace_subdir,
+            cwd_subdir: agent.cwd,
+            session_id: agent.session_id,
+            profile: agent.profile.filter(|value| !value.trim().is_empty()),
+        });
     }
     Ok(parsed)
+}
+
+/// Parse and validate `delegate_agents` arguments, returning `(name, prompt)`.
+pub fn parse_agents_args(
+    arguments_json: &str,
+    max_agents: usize,
+) -> Result<Vec<(String, String)>, String> {
+    let requests = parse_agents_requests(arguments_json, max_agents)?;
+    Ok(requests
+        .into_iter()
+        .map(|request| (request.name, request.task))
+        .collect())
 }
 
 fn mode_from_config(config: &Config) -> OrchestratorMode {
@@ -135,6 +196,84 @@ fn failure_policy_from_config(config: &Config) -> FailurePolicy {
 
 /// Build an orchestration plan from validated agents and configuration.
 pub fn build_plan(config: &Config, agents: Vec<(String, String)>) -> OrchestrationPlan {
+    let requests: Vec<DelegateRequest> = agents
+        .into_iter()
+        .map(|(name, task)| DelegateRequest {
+            name,
+            task,
+            toolset: pico_agent::subagent::AgentToolset::ReadOnly,
+            ..DelegateRequest::default()
+        })
+        .collect();
+    build_plan_from_requests(config, requests.clone()).unwrap_or_else(|_| {
+        let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
+        let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
+        let count = requests.len() as u32;
+        let entries = requests
+            .into_iter()
+            .map(|request| {
+                let spec = subagent_spec_from_config(config, &request.name);
+                OrchestratedAgent::new(request.name, request.task, spec)
+            })
+            .collect();
+        OrchestrationPlan::new(
+            entries,
+            mode_from_config(config),
+            failure_policy_from_config(config),
+            DelegationBudget::new(
+                max_turns.saturating_mul(count),
+                max_calls.saturating_mul(count),
+            ),
+        )
+    })
+}
+
+/// Build a validated plan from typed per-run requests. Authorization failures
+/// are returned before any child starts.
+pub fn build_plan_from_requests(
+    config: &Config,
+    agents: Vec<DelegateRequest>,
+) -> Result<OrchestrationPlan, String> {
+    if agents.iter().any(|agent| agent.profile.is_some()) {
+        return Err("profile-routed requests require runtime paths".to_string());
+    }
+    build_plan_resolved(
+        config,
+        agents.into_iter().map(|agent| (agent, None)).collect(),
+    )
+}
+
+/// Build a validated plan resolving named profiles through the persistent
+/// profile store. Disabled, unknown or invalid profiles fail closed before any
+/// child starts; explicit request fields that conflict or widen are refused.
+pub fn build_plan_from_requests_with_profiles(
+    config: &Config,
+    paths: &RuntimePaths,
+    agents: Vec<DelegateRequest>,
+) -> Result<OrchestrationPlan, String> {
+    let store = if agents.iter().any(|agent| agent.profile.is_some()) {
+        Some(crate::agent_profiles::ProfileStore::new(&paths.data_dir)?)
+    } else {
+        None
+    };
+    let mut resolved = Vec::with_capacity(agents.len());
+    for request in agents {
+        let (request, profile) = match &store {
+            Some(store) => store.apply_to_request(config, &request)?,
+            None => (request, None),
+        };
+        resolved.push((request, profile));
+    }
+    build_plan_resolved(config, resolved)
+}
+
+fn build_plan_resolved(
+    config: &Config,
+    agents: Vec<(
+        DelegateRequest,
+        Option<crate::agent_profiles::ResolvedProfile>,
+    )>,
+) -> Result<OrchestrationPlan, String> {
     let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
     let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
     let count = agents.len() as u32;
@@ -142,45 +281,145 @@ pub fn build_plan(config: &Config, agents: Vec<(String, String)>) -> Orchestrati
         max_turns.saturating_mul(count),
         max_calls.saturating_mul(count),
     );
-    let entries = agents
-        .into_iter()
-        .map(|(name, prompt)| {
-            let spec = subagent_spec_from_config(config, &name);
-            OrchestratedAgent::new(name, prompt, spec)
-        })
-        .collect();
-    OrchestrationPlan::new(
+    let mut entries = Vec::with_capacity(agents.len());
+    for (request, profile) in agents {
+        let spec = crate::subagent_tool::subagent_spec_from_resolved(
+            config,
+            &request,
+            None,
+            profile.as_ref(),
+        )?;
+        entries.push(OrchestratedAgent::new(request.name, request.task, spec));
+    }
+    Ok(OrchestrationPlan::new(
         entries,
         mode_from_config(config),
         failure_policy_from_config(config),
         budget,
-    )
+    ))
 }
 
 /// Execute a plan with an injected runner and map outcomes to the tool JSON.
+#[cfg(test)]
 pub(crate) fn execute_plan_with_runner(
     plan: OrchestrationPlan,
     runner: &dyn AgentRunner,
 ) -> ToolOutcome {
     let result = Orchestrator::run(plan, runner);
+    orchestration_result_to_outcome(&result, None, &[])
+}
+
+fn profile_for<'a>(profiles: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    profiles
+        .iter()
+        .find(|(agent, _)| agent == name)
+        .and_then(|(_, profile)| profile.as_deref())
+}
+
+fn orchestration_result_to_outcome(
+    result: &OrchestrationResult,
+    task_ref: Option<&str>,
+    profiles: &[(String, Option<String>)],
+) -> ToolOutcome {
     let outcomes: Vec<Value> = result
         .outcomes
         .iter()
         .map(|outcome| {
+            let profile = profile_for(profiles, &outcome.name);
+            let result_ref =
+                task_ref.map(|task| crate::agent_profiles::result_reference(task, &outcome.name));
             json!({
                 "name": outcome.name,
                 "ok": outcome.ok,
                 "summary": outcome.summary,
                 "error": outcome.error,
+                "profile": profile,
+                "result_ref": result_ref,
             })
         })
         .collect();
-    ToolOutcome::Ok(json!({"outcomes": outcomes}).to_string())
+    let skipped: Vec<Value> = result
+        .skipped
+        .iter()
+        .map(|skipped| {
+            let profile = profile_for(profiles, &skipped.name);
+            let result_ref =
+                task_ref.map(|task| crate::agent_profiles::result_reference(task, &skipped.name));
+            json!({
+                "name": skipped.name,
+                "skipped": true,
+                "reason": skipped.reason,
+                "profile": profile,
+                "result_ref": result_ref,
+            })
+        })
+        .collect();
+    ToolOutcome::Ok(
+        json!({
+            "outcomes": outcomes,
+            "skipped": skipped,
+            "running": result.running_at_end,
+            "task_ref": task_ref,
+        })
+        .to_string(),
+    )
+}
+
+/// Read available system RAM from `/proc/meminfo` (Linux). Returns `None` on
+/// platforms without it so admission falls back to the configured profile.
+pub fn available_ram_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+/// Build parent-wide resource limits from config for all delegate/child calls in
+/// one turn. The pool caps total turns/calls/bytes/tokens/wall-time/concurrency.
+pub fn pool_limits_from_config(config: &Config) -> ResourceLimits {
+    let max_agents = config
+        .tools
+        .orchestra
+        .max_agents
+        .clamp(1, MAX_ORCHESTRATED_AGENTS) as u64;
+    let per_child_turns = u64::from(config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS));
+    let per_child_calls = u64::from(config.tools.subagent.max_total_tool_calls.max(1));
+    let max_turns = per_child_turns.saturating_mul(max_agents).max(1);
+    ResourceLimits {
+        max_turns,
+        max_tool_calls: per_child_calls.saturating_mul(max_agents).max(1),
+        max_output_bytes: (DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES as u64).saturating_mul(max_agents),
+        max_estimated_tokens: max_turns.saturating_mul(512),
+        max_actual_tokens: max_turns.saturating_mul(512),
+        max_spend_micros: UNLIMITED,
+        max_wall_time_ms: max_agents.saturating_mul(CHILD_WALL_TIME_MS).max(1),
+        max_concurrency: config.tools.orchestra.max_parallel.max(1),
+    }
+}
+
+/// Dynamic admission for one plan using the configured profile and available
+/// RAM (injected for deterministic tests; production passes `/proc/meminfo`).
+pub fn admission_for_ram(
+    config: &Config,
+    requested_concurrency: usize,
+    available_ram: Option<u64>,
+) -> Result<AdmissionDecision, String> {
+    let profile = ExecutionProfile::from_max_parallel(config.tools.orchestra.max_parallel)?;
+    Ok(admit_concurrency(
+        profile,
+        requested_concurrency,
+        available_ram,
+    ))
 }
 
 struct SubagentRunnerAdapter {
     config: Config,
     paths: RuntimePaths,
+    gate: WriteGate,
 }
 
 impl AgentRunner for SubagentRunnerAdapter {
@@ -191,6 +430,24 @@ impl AgentRunner for SubagentRunnerAdapter {
             &agent.name,
             &agent.prompt,
             &agent.spec,
+            &self.gate,
+            None,
+        )
+    }
+
+    fn run_reserved(
+        &self,
+        agent: &OrchestratedAgent,
+        reservation: Option<Arc<Mutex<Reservation>>>,
+    ) -> Result<String, String> {
+        execute_subagent(
+            &self.config,
+            &self.paths,
+            &agent.name,
+            &agent.prompt,
+            &agent.spec,
+            &self.gate,
+            reservation,
         )
     }
 }
@@ -199,14 +456,28 @@ impl AgentRunner for SubagentRunnerAdapter {
 pub struct DelegateAgentsTool {
     config: Config,
     paths: RuntimePaths,
+    gate: WriteGate,
+    pool: Arc<ResourcePool>,
 }
 
 impl DelegateAgentsTool {
     pub fn new(config: &Config, paths: &RuntimePaths) -> Self {
+        Self::new_with_gate(config, paths, WriteGate::Denied)
+    }
+
+    pub fn new_with_gate(config: &Config, paths: &RuntimePaths, gate: WriteGate) -> Self {
+        let pool = Arc::new(ResourcePool::new(pool_limits_from_config(config)));
         Self {
             config: config.clone(),
             paths: paths.clone(),
+            gate,
+            pool,
         }
+    }
+
+    /// Shared parent-wide resource pool used across repeated delegate calls.
+    pub fn pool(&self) -> Arc<ResourcePool> {
+        Arc::clone(&self.pool)
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -220,23 +491,70 @@ impl DelegateAgentsTool {
         if !self.config.tools.orchestra.enabled {
             return ToolOutcome::Denied("delegate_agents tool is disabled".to_string());
         }
-        let agents = match parse_agents_args(arguments_json, self.config.tools.orchestra.max_agents)
+        let requests =
+            match parse_agents_requests(arguments_json, self.config.tools.orchestra.max_agents) {
+                Ok(requests) => requests,
+                Err(message) => return ToolOutcome::Err(message),
+            };
+        let plan = match build_plan_from_requests_with_profiles(&self.config, &self.paths, requests)
         {
-            Ok(agents) => agents,
-            Err(message) => return ToolOutcome::Err(message),
+            Ok(plan) => plan,
+            Err(message) => return ToolOutcome::Denied(message),
         };
-        let plan = build_plan(&self.config, agents);
+        if let Err(message) = plan.validate_for(self.config.tools.orchestra.max_agents) {
+            return ToolOutcome::Err(message);
+        }
+        let requested = match plan.mode {
+            OrchestratorMode::Sequential => 1,
+            OrchestratorMode::Parallel => self.config.tools.orchestra.max_parallel.max(1),
+        };
+        let admission = match admission_for_ram(&self.config, requested, available_ram_bytes()) {
+            Ok(admission) => admission,
+            Err(message) => return ToolOutcome::Denied(message),
+        };
         let runner = SubagentRunnerAdapter {
             config: self.config.clone(),
             paths: self.paths.clone(),
+            gate: self.gate.clone(),
         };
-        execute_plan_with_runner(plan, &runner)
+        let task_ref = crate::agent_profiles::new_task_ref("plan");
+        let profiles: Vec<(String, Option<String>)> = plan
+            .agents
+            .iter()
+            .map(|agent| (agent.name.clone(), agent.spec.profile.clone()))
+            .collect();
+        let result = Orchestrator::run_admitted(plan, &runner, Arc::clone(&self.pool), admission);
+        if let Ok(store) = crate::agent_profiles::ProfileStore::new(&self.paths.data_dir) {
+            for outcome in &result.outcomes {
+                if let Some(profile) = profile_for(&profiles, &outcome.name) {
+                    let result_ref =
+                        crate::agent_profiles::result_reference(&task_ref, &outcome.name);
+                    let _ = store.record_link(
+                        profile,
+                        &task_ref,
+                        "isolated",
+                        &result_ref,
+                        if outcome.ok { "completed" } else { "failed" },
+                    );
+                }
+            }
+            for skipped in &result.skipped {
+                if let Some(profile) = profile_for(&profiles, &skipped.name) {
+                    let result_ref =
+                        crate::agent_profiles::result_reference(&task_ref, &skipped.name);
+                    let _ =
+                        store.record_link(profile, &task_ref, "isolated", &result_ref, "skipped");
+                }
+            }
+        }
+        orchestration_result_to_outcome(&result, Some(&task_ref), &profiles)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pico_agent::orchestrator::{AgentOutcome, SkippedAgent};
     use pico_agent::subagent::SubAgentSpec;
     use std::collections::HashSet;
 
@@ -386,6 +704,7 @@ max_total_tool_calls = 5
         let cfg = config("");
         assert!(!cfg.tools.orchestra.enabled);
         assert_eq!(cfg.tools.orchestra.max_agents, 4);
+        assert_eq!(cfg.tools.orchestra.max_parallel, 1);
         assert_eq!(cfg.tools.orchestra.mode, "parallel");
         assert_eq!(cfg.tools.orchestra.failure_policy, "continue");
         let paths = RuntimePaths::from_config(&cfg);
@@ -400,5 +719,145 @@ max_total_tool_calls = 5
         assert_eq!(specs[0].name, "delegate_agents");
         assert_eq!(specs[0].parameters["required"], json!(["agents"]));
         assert_eq!(specs[0].parameters["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn pool_and_admission_follow_configured_profile_and_ram() {
+        let minimal = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 4
+max_parallel = 1
+mode = "parallel"
+"#,
+        );
+        let limits = pool_limits_from_config(&minimal);
+        assert_eq!(limits.max_concurrency, 1);
+        assert_eq!(limits.max_turns, 16); // 4 agents * 4 turns
+        assert_eq!(limits.max_tool_calls, 64);
+        let admission = admission_for_ram(&minimal, 4, Some(1024 * 1024 * 1024)).unwrap();
+        assert_eq!(admission.admitted_concurrency, 1);
+        assert!(admission.sequential_fallback);
+
+        let standard = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 8
+max_parallel = 4
+mode = "parallel"
+"#,
+        );
+        let limits = pool_limits_from_config(&standard);
+        assert_eq!(limits.max_concurrency, 4);
+        assert_eq!(limits.max_turns, 32);
+        let admitted = admission_for_ram(&standard, 4, Some(1024 * 1024 * 1024)).unwrap();
+        assert_eq!(admitted.admitted_concurrency, 4);
+        let fallback = admission_for_ram(&standard, 4, Some(20 * 1024 * 1024)).unwrap();
+        assert_eq!(fallback.admitted_concurrency, 1);
+        assert!(fallback.sequential_fallback);
+        let refused = admission_for_ram(&standard, 4, Some(4 * 1024 * 1024)).unwrap();
+        assert_eq!(refused.admitted_concurrency, 0);
+        assert!(refused.reason.as_deref().unwrap().contains("RAM"));
+    }
+
+    #[test]
+    fn oversized_plan_is_refused_before_runner_starts() {
+        let cfg = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 2
+max_parallel = 1
+mode = "sequential"
+"#,
+        );
+        let paths = RuntimePaths::from_config(&cfg);
+        let tool = DelegateAgentsTool::new(&cfg, &paths);
+        let outcome = tool.execute(
+            "delegate_agents",
+            r#"{"agents":[
+                {"name":"a","prompt":"x"},
+                {"name":"b","prompt":"y"},
+                {"name":"c","prompt":"z"}
+            ]}"#,
+        );
+        let ToolOutcome::Err(message) = outcome else {
+            panic!("expected oversized plan error, got {outcome:?}");
+        };
+        assert!(message.contains("at most 2"), "{message}");
+    }
+
+    #[test]
+    fn shared_pool_is_reused_across_delegate_calls() {
+        let cfg = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 2
+max_parallel = 2
+mode = "parallel"
+"#,
+        );
+        let paths = RuntimePaths::from_config(&cfg);
+        let tool = DelegateAgentsTool::new(&cfg, &paths);
+        let pool = tool.pool();
+        let reservation = pool
+            .reserve(&pico_agent::resources::ResourceRequest {
+                turns: 4,
+                concurrency: 1,
+                ..pico_agent::resources::ResourceRequest::default()
+            })
+            .unwrap();
+        // The tool's shared pool observes the reservation.
+        assert_eq!(pool.usage().turns, 4);
+        drop(reservation);
+        assert_eq!(pool.usage().turns, 0);
+        assert_eq!(pool.usage().concurrency, 0);
+    }
+
+    #[test]
+    fn profile_routed_outcomes_include_bounded_result_references() {
+        let result = OrchestrationResult {
+            outcomes: vec![
+                AgentOutcome {
+                    name: "r".to_string(),
+                    ok: true,
+                    summary: "short finding".to_string(),
+                    error: None,
+                },
+                AgentOutcome {
+                    name: "v".to_string(),
+                    ok: false,
+                    summary: String::new(),
+                    error: Some("boom".to_string()),
+                },
+            ],
+            skipped: vec![SkippedAgent {
+                name: "s".to_string(),
+                reason: "skipped after fail_fast failure at v".to_string(),
+            }],
+            running_at_end: 0,
+        };
+        let profiles = vec![
+            ("r".to_string(), Some("researcher".to_string())),
+            ("v".to_string(), Some("reviewer".to_string())),
+            ("s".to_string(), Some("researcher".to_string())),
+        ];
+        let ToolOutcome::Ok(text) =
+            orchestration_result_to_outcome(&result, Some("plan-1"), &profiles)
+        else {
+            panic!("expected Ok");
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["task_ref"], "plan-1");
+        assert_eq!(value["outcomes"][0]["profile"], "researcher");
+        assert_eq!(value["outcomes"][0]["result_ref"], "agent://plan-1/r");
+        assert_eq!(value["outcomes"][1]["profile"], "reviewer");
+        assert_eq!(value["skipped"][0]["name"], "s");
+        assert_eq!(
+            value["skipped"][0]["reason"],
+            "skipped after fail_fast failure at v"
+        );
+        // Result references avoid copying logs and stay bounded.
+        assert!(value["outcomes"][0]["result_ref"].as_str().unwrap().len() <= 160);
+        assert!(!text.contains("transcript"));
     }
 }

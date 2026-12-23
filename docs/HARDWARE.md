@@ -6,11 +6,21 @@ the cheapest single-board computers (SBCs) sit lower still, at 64 MB of RAM.
 This page lists realistic low-cost targets, states the measured memory budget
 honestly, and gives cross-compile and minimal-rootfs recipes.
 
-> **Status:** the memory numbers below were measured on the x86_64 reference
-> test VM. Cross-compilation for ARM and RISC-V is covered by CI smoke builds
-> (compile only, not executed). PicoChili has **not yet been validated on
-> physical 64 MB boards** — see [First boot checklist](#first-boot-checklist)
-> when you try one.
+> **Status:** the memory numbers below are historical measurements on the
+> x86_64 reference test VM (v11–v16 binaries); current release assets are
+> listed in the README and `docs/STATUS.md`. Cross-compilation for ARM and
+> RISC-V is covered by CI builds (compile only, not executed). PicoChili has
+> **not yet been validated on physical 64 MB boards** — see
+> [First boot checklist](#first-boot-checklist) when you try one.
+>
+> **Profiles (v0.2.2):** `minimal` (no TUI/SSH) stays a single Rust binary and
+> must fit the 64 MiB no-swap QEMU smoke (`scripts/vm-64mb-demo.sh`,
+> `scripts/regression-gates.sh`); `standard` adds TUI+SSH; `workstation` is
+> everything currently splittable. See [`DISTRIBUTION.md`](DISTRIBUTION.md).
+> Evidence levels are kept separate: **compiled** cross-builds, **emulated**
+> QEMU 64 MiB runs, **host/live-provider** runs, and **physical device** runs
+> (still pending). Idle memory/startup comparisons do not prove functional
+> parity; optional profiles and real workflows are measured separately.
 
 ## Cheapest boards
 
@@ -116,31 +126,30 @@ cross build --release --locked --target aarch64-unknown-linux-musl --bin picochi
 Confirm the result with `file target/<target>/release/picochili` (expect
 "statically linked" for musl) before copying it to the board.
 
-### Size-trimming feature flags (advanced)
+### Capability profiles and size-trimming features
 
-The default build already pulls in the features most users need:
+The umbrella crate now exposes documented profiles:
 
+```sh
+cargo build --release --locked --bin picochili                                  # standard (default): TUI + SSH
+cargo build --release --locked --no-default-features --features minimal --bin picochili
+cargo build --release --locked --features workstation --bin picochili
+```
+
+- `minimal` removes the TUI (`ratatui`/`crossterm`) and native SSH (`russh`);
+  the runtime `[profile] preset = "minimal"` reports optional surfaces disabled.
+- `standard` adds TUI + native SSH.
+- `workstation` currently equals `standard` at the Cargo level; MCP, extensions,
+  channels, browser, voice, A2A, documents, orchestra and semantic memory are
+  still linked into the umbrella crate (not yet feature-split) and are
+  config-gated. `doctor` reports this honestly per capability.
 - `pico-wire`: `default = ["ring"]` — the audited `rustls` + `ring` TLS
   provider. The optional `rustcrypto` provider is pure Rust, experimental,
   unaudited, pre-release, and mutually exclusive with `ring`; it is not
-  recommended for deployment.
-- `pico-tools`: `default = ["ssh"]` — enables the native `russh` SSH client.
+  recommended for deployment. Verification is never disabled.
 
-Disabling these can shave some binary size, but `--no-default-features` is
-**per crate** and does not propagate through a plain
-`cargo build -p picochili`: the umbrella binary still pulls each crate with its
-defaults unless the workspace dependency is edited. Treat this as an advanced
-size experiment only:
-
-```sh
-# Inspect crate-only builds without editing the workspace:
-cargo build --release -p pico-tools --no-default-features
-cargo build --release -p pico-wire --no-default-features --features rustcrypto
-```
-
-If you drop `ssh`, the SSH tool is unavailable; if you switch TLS providers,
-you lose the audited default. Check `cargo tree`/`cargo bloat` and re-run the
-memory/functional tests before shipping a custom feature set.
+Check `cargo tree`/`cargo bloat` and re-run `scripts/regression-gates.sh` and
+the functional tests before shipping a custom feature set.
 
 ## Minimal rootfs
 
@@ -301,11 +310,14 @@ instead. OpenWrt images without busybox init can use a procd script under
 9. **Storage:** watch `data_dir` growth against `storage_mib`; use a filesystem
    that survives power loss.
 
-## 64 MiB RAM VM demonstration (2026-12-22)
+## 64 MiB RAM VM demonstration (2026-12-22, v0.2.0 binary)
 
 A real 64 MiB QEMU guest (custom 2.0 MB Linux 6.12 kernel, BusyBox initramfs)
 runs the static v0.2.0 x86_64 binary end to end: `picochili --version`, `doctor`,
 one-shot `run --prompt` against a TLS LLM mock (`OK.`, exit 0), and the daemon
 at 4,624 kB idle VmRSS with ~38 MiB still free, clean SIGTERM. See
 `docs/reports/vm-64mb-demo.md`; reproduce with `scripts/vm-64mb-demo.sh`.
-This is a VM, not a physical SBC: board validation is still pending.
+`scripts/regression-gates.sh` enforces median/peak idle `<= 6 MiB` across `>= 3`
+runs and flags a `> 1 MiB` regression from the recorded baseline; the CI job
+publishes raw console logs. This is a VM, not a physical SBC: board validation
+is still pending.
