@@ -708,6 +708,7 @@ mod tests {
             tools,
             max_tokens,
             user_content: None,
+            reasoning_effort: None,
         }
     }
 

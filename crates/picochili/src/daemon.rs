@@ -50,6 +50,10 @@ use crate::paths::{
 };
 use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_streaming, TurnExtras};
+use crate::session_controls::{
+    apply_model_override, apply_think_override, estimate_cost_micros, handle_model_command,
+    handle_think_command, handle_usage_command, SessionControls,
+};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
 use crate::webui_web::build_webui_with_broker;
@@ -312,6 +316,8 @@ struct DaemonTelegramHandler {
     broker: Arc<ApprovalBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
+    config: Config,
+    controls: Arc<Mutex<SessionControls>>,
 }
 
 impl DaemonTelegramHandler {
@@ -396,6 +402,8 @@ impl TelegramHandler for DaemonTelegramHandler {
         let cancel_handle = self.active_cancel.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let config = self.config.clone();
+        let controls = self.controls.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -465,6 +473,42 @@ impl TelegramHandler for DaemonTelegramHandler {
                     "control:version",
                     format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
                 ),
+                Command::Model { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(mut guard) => handle_model_command(
+                            &config,
+                            &mut guard,
+                            &current,
+                            arg.as_deref(),
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:model", reply)
+                }
+                Command::Think { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(mut guard) => handle_think_command(
+                            &config,
+                            &mut guard,
+                            &current,
+                            arg.as_deref(),
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:think", reply)
+                }
+                Command::Usage { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(guard) => handle_usage_command(
+                            &guard,
+                            &current,
+                            arg.as_deref(),
+                            now_unix() / 86_400,
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:usage", reply)
+                }
                 Command::Unknown(name) => (
                     "control:unknown",
                     format!("unknown command /{name}; try /help"),
@@ -634,6 +678,8 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    config: Config,
+    controls: Arc<Mutex<SessionControls>>,
 }
 
 impl DaemonChatHandler {
@@ -712,6 +758,8 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let config = self.config.clone();
+        let controls = self.controls.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -768,6 +816,24 @@ impl ChatHandler for DaemonChatHandler {
                     env!("CARGO_PKG_VERSION")
                 ),
                 Command::Version => format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
+                Command::Model { arg } => match controls.lock() {
+                    Ok(mut guard) => {
+                        handle_model_command(&config, &mut guard, &current, arg.as_deref())
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
+                Command::Think { arg } => match controls.lock() {
+                    Ok(mut guard) => {
+                        handle_think_command(&config, &mut guard, &current, arg.as_deref())
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
+                Command::Usage { arg } => match controls.lock() {
+                    Ok(guard) => {
+                        handle_usage_command(&guard, &current, arg.as_deref(), now_unix() / 86_400)
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))
@@ -816,6 +882,7 @@ struct TelegramTaskArgs {
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    controls: Arc<Mutex<SessionControls>>,
     stop: StopToken,
 }
 
@@ -830,6 +897,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         active_cancel,
         status,
         broker,
+        controls,
         stop,
     } = args;
     let mut stop = stop;
@@ -866,6 +934,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         broker,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
+        config: config.clone(),
+        controls,
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1332,6 +1402,7 @@ async fn run_turn_worker(
     mcp: Option<McpRuntime>,
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
     telegram_bot: Option<Bot>,
+    controls: Arc<Mutex<SessionControls>>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1359,17 +1430,49 @@ async fn run_turn_worker(
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
         };
+        // Per-session overrides apply only to this turn's effective config;
+        // other sessions keep the configured defaults.
+        let mut turn_config = config.clone();
+        if let Some(session) = request.session.as_deref() {
+            if let Ok(guard) = controls.lock() {
+                if let Some(ov) = guard.model_override(session) {
+                    if let Some(effective) = apply_model_override(&turn_config, &ov) {
+                        turn_config = effective;
+                    }
+                }
+                if let Some(level) = guard.think_level(session) {
+                    apply_think_override(&mut turn_config, &level);
+                }
+            }
+        }
+        let mut turn_usage: Option<(u64, u64)> = None;
+        let mut on_event = |event: pico_agent::StreamEvent| {
+            if let pico_agent::StreamEvent::Usage(usage) = event {
+                let totals = turn_usage.get_or_insert((0, 0));
+                totals.0 = totals.0.saturating_add(usage.input_tokens);
+                totals.1 = totals.1.saturating_add(usage.output_tokens);
+            }
+        };
         let result = execute_turn_streaming(
-            &config,
+            &turn_config,
             &paths,
             request.session.as_deref(),
             &request.prompt,
             Some(cancel),
             WriteGate::Broker(broker.clone()),
             extras,
-            &mut |_| {},
+            &mut on_event,
         )
         .await;
+        drop(on_event);
+        if let Some(session) = request.session.as_deref() {
+            let cost = turn_usage.and_then(|(input, output)| {
+                estimate_cost_micros(&turn_config.provider, input, output)
+            });
+            if let Ok(mut guard) = controls.lock() {
+                let _ = guard.record_turn_usage(session, now_unix() / 86_400, turn_usage, cost);
+            }
+        }
         if let Ok(mut guard) = active_cancel.lock() {
             *guard = None;
         }
@@ -1571,6 +1674,7 @@ fn make_chat_handler(
     active_cancel: &Arc<Mutex<Option<CancelToken>>>,
     status: &Arc<Mutex<StatusSnapshot>>,
     broker: &Arc<ApprovalBroker>,
+    controls: &Arc<Mutex<SessionControls>>,
 ) -> DaemonChatHandler {
     DaemonChatHandler {
         turn_tx: turn_tx.clone(),
@@ -1580,6 +1684,8 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        config: config.clone(),
+        controls: controls.clone(),
     }
 }
 
@@ -1590,6 +1696,7 @@ struct ChannelRuntime<'a> {
     turn_tx: &'a mpsc::Sender<TurnRequest>,
     active_cancel: &'a Arc<Mutex<Option<CancelToken>>>,
     broker: &'a Arc<ApprovalBroker>,
+    controls: &'a Arc<Mutex<SessionControls>>,
     stop: &'a StopToken,
     webhook_stop: &'a Arc<AtomicBool>,
 }
@@ -1729,6 +1836,7 @@ fn start_webhook_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
     );
     let (tx, rx) = mpsc::channel::<Vec<ChatMessage>>(WEBHOOK_MESSAGE_QUEUE);
     let webhook_handler: Arc<dyn WebhookHandler + Send + Sync> =
@@ -1787,6 +1895,7 @@ fn start_polling_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
     );
     let service = ChatService::new(
         name.to_string(),
@@ -1998,6 +2107,7 @@ fn start_irc_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
     );
     let stop = ctx.stop.clone();
     let status = ctx.status.clone();
@@ -2196,6 +2306,9 @@ async fn run_daemon_async(
     let (turn_tx, turn_rx) = mpsc::channel::<TurnRequest>(config.limits.queue_depth);
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+    let controls = Arc::new(Mutex::new(SessionControls::open(
+        paths.data_dir.join("session-controls.json"),
+    )));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
     let refresher =
         crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
@@ -2246,6 +2359,7 @@ async fn run_daemon_async(
             mcp,
             refresher.clone(),
             bot.clone(),
+            controls.clone(),
         )));
     }
     {
@@ -2285,6 +2399,7 @@ async fn run_daemon_async(
                 active_cancel,
                 status,
                 broker: telegram_broker,
+                controls: controls.clone(),
                 stop,
             },
         )));
@@ -2336,6 +2451,8 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            config: config.clone(),
+            controls: controls.clone(),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2357,6 +2474,7 @@ async fn run_daemon_async(
             turn_tx: &turn_tx,
             active_cancel: &active_cancel,
             broker: &broker,
+            controls: &controls,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
         };
@@ -2582,6 +2700,9 @@ successes_to_close = 4
         )));
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            tmp.path().join("session-controls.json"),
+        )));
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));
         let (_stop_handle, stop_token) = StopToken::new();
         let webhook_stop = Arc::new(AtomicBool::new(false));
@@ -2592,6 +2713,7 @@ successes_to_close = 4
             turn_tx: &turn_tx,
             active_cancel: &active_cancel,
             broker: &broker,
+            controls: &controls,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
         };
@@ -2726,6 +2848,10 @@ successes_to_close = 4
             broker: broker.clone(),
             voice: config.voice.clone(),
             voice_replies: false,
+            config: config.clone(),
+            controls: Arc::new(Mutex::new(SessionControls::open(
+                paths.data_dir.join("session-controls.json"),
+            ))),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();
@@ -2757,6 +2883,90 @@ successes_to_close = 4
         assert!(!tmp.path().join("work/denied-via-telegram.txt").exists());
         // Nonces are single-use through the broker.
         assert!(broker.approve("42", &nonce_ok, now_unix()).is_err());
+    }
+
+    #[tokio::test]
+    async fn telegram_handler_model_think_usage_controls_are_per_session() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("session-a".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            config: config.clone(),
+            controls: controls.clone(),
+        };
+        let reply = |rx: &mut mpsc::Receiver<OutboxCommand>| match rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+
+        handler
+            .on_command(Command::Model {
+                arg: Some("openai-compatible:switched-model".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("model set"));
+        assert_eq!(
+            controls
+                .lock()
+                .unwrap()
+                .model_override("session-a")
+                .unwrap()
+                .model,
+            "switched-model"
+        );
+
+        handler
+            .on_command(Command::Think {
+                arg: Some("high".to_string()),
+            })
+            .await
+            .unwrap();
+        let think = reply(&mut outbox_rx);
+        assert!(think.contains("unsupported"), "{think}");
+        assert!(controls.lock().unwrap().think_level("session-a").is_none());
+
+        handler
+            .on_command(Command::Usage {
+                arg: Some("session".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("missing"));
+
+        // Switching sessions does not leak the previous session's override.
+        handler.on_command(Command::New).await.unwrap();
+        assert!(reply(&mut outbox_rx).contains("new session:"));
+        let new_session = handler.current_session();
+        assert!(controls
+            .lock()
+            .unwrap()
+            .model_override(&new_session)
+            .is_none());
+        handler
+            .on_command(Command::Model { arg: None })
+            .await
+            .unwrap();
+        let current = reply(&mut outbox_rx);
+        assert!(current.contains("qwen3-8b-instruct"), "{current}");
+        assert!(current.contains("config default"), "{current}");
     }
 }
 

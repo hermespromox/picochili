@@ -417,6 +417,7 @@ pub struct OpenAiModelClient {
     max_tokens: Option<u32>,
     max_text_bytes: usize,
     user_content: Option<UserContent>,
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiModelClient {
@@ -427,11 +428,17 @@ impl OpenAiModelClient {
             max_tokens,
             max_text_bytes: pico_agent::stream::MAX_ASSEMBLED_TEXT_BYTES,
             user_content: None,
+            reasoning_effort: None,
         }
     }
 
     pub fn with_user_content(mut self, user_content: Option<UserContent>) -> Self {
         self.user_content = user_content;
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort;
         self
     }
 }
@@ -495,6 +502,7 @@ impl ModelClient for OpenAiModelClient {
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
                 user_content: self.user_content.clone(),
+                reasoning_effort: self.reasoning_effort.clone(),
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -554,6 +562,7 @@ impl ModelClient for AnthropicModelClient {
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
                 user_content: self.user_content.clone(),
+                reasoning_effort: None,
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -613,6 +622,7 @@ impl ModelClient for GeminiModelClient {
                 tools: tools.to_vec(),
                 max_tokens: self.max_tokens,
                 user_content: self.user_content.clone(),
+                reasoning_effort: None,
             };
             let mut buffer = String::new();
             let mut bridge = |event: ProviderEvent| {
@@ -861,7 +871,8 @@ fn build_model_client_single(
                 model,
                 max_tokens,
             )
-            .with_user_content(user_content),
+            .with_user_content(user_content)
+            .with_reasoning_effort(provider.reasoning_effort.clone()),
         )),
         "anthropic" => Ok(Box::new(
             AnthropicModelClient::new(
@@ -1734,6 +1745,7 @@ mod tests {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            ..ProviderConfig::default()
         };
         assert!(build_model_client(&http, &provider, None).is_err());
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_ok());

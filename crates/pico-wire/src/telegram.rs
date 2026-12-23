@@ -17,6 +17,12 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ("help", "Show available commands or help for one topic"),
     ("start", "Show the bot introduction and commands"),
     ("version", "Show the PicoChili version"),
+    ("model", "Show or switch the model for this session"),
+    ("think", "Show or set the reasoning level for this session"),
+    (
+        "usage",
+        "Show provider-reported token usage and estimated cost",
+    ),
 ];
 
 /// Telegram Bot API client bound to one bot token.

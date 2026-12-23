@@ -30,6 +30,7 @@ pub mod redact;
 pub mod run;
 pub mod semantic_cli;
 pub mod semantic_refresh;
+pub mod session_controls;
 pub mod sessions;
 pub mod setup;
 pub mod skill_tool;

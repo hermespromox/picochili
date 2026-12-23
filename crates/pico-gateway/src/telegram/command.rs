@@ -25,6 +25,9 @@ pub enum Command {
     Help,
     HelpTopic(String),
     Version,
+    Model { arg: Option<String> },
+    Think { arg: Option<String> },
+    Usage { arg: Option<String> },
     Unknown(String),
 }
 
@@ -103,6 +106,9 @@ pub enum CommandHandler {
     Resume,
     Help,
     Version,
+    Model,
+    Think,
+    Usage,
 }
 
 /// Static description of one Telegram command.
@@ -183,6 +189,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "Show the PicoChili version",
         capability: CommandCapability::Core,
         handler: CommandHandler::Version,
+    },
+    CommandSpec {
+        name: "model",
+        aliases: &[],
+        usage: "[provider:model|reset|list]",
+        help: "Show or switch the model for this session",
+        capability: CommandCapability::Provider,
+        handler: CommandHandler::Model,
+    },
+    CommandSpec {
+        name: "think",
+        aliases: &[],
+        usage: "[off|low|medium|high|reset]",
+        help: "Show or set the reasoning level for this session",
+        capability: CommandCapability::Provider,
+        handler: CommandHandler::Think,
+    },
+    CommandSpec {
+        name: "usage",
+        aliases: &[],
+        usage: "[session|today]",
+        help: "Show provider-reported token usage and estimated cost",
+        capability: CommandCapability::Core,
+        handler: CommandHandler::Usage,
     },
 ];
 
@@ -342,6 +372,27 @@ pub fn parse_command(text: &str) -> Option<Command> {
         }
         CommandHandler::Start => Command::Start,
         CommandHandler::Version => Command::Version,
+        CommandHandler::Model => Command::Model {
+            arg: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
+        CommandHandler::Think => Command::Think {
+            arg: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
+        CommandHandler::Usage => Command::Usage {
+            arg: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
     };
     Some(cmd)
 }
@@ -418,7 +469,8 @@ mod tests {
             assert!(!matches!(parsed, Command::Unknown(_)));
         }
         for required in [
-            "status", "new", "reset", "resume", "cancel", "help", "start", "version",
+            "status", "new", "reset", "resume", "cancel", "help", "start", "version", "model",
+            "think", "usage",
         ] {
             assert!(names.contains_key(required), "menu missing /{required}");
         }
