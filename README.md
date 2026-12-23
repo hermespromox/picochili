@@ -37,13 +37,13 @@ prebuilt binary from the latest GitHub release, verifies SHA-256 against
 `SHA256SUMS`, and installs to `${XDG_BIN_HOME:-$HOME/.local/bin}`. Flags, manual
 checksum verification and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
 
-### Prebuilt binaries (`v0.2.0`)
+### Prebuilt binaries (`v0.2.1`)
 
 | Asset | Size |
 |---|---|
-| `picochili-x86_64-unknown-linux-musl` | 6,019,392 B |
+| `picochili-x86_64-unknown-linux-musl` | 6,015,296 B |
 | `picochili-aarch64-unknown-linux-musl` | 4,798,184 B |
-| `picochili-armv7-unknown-linux-musleabihf` | 4,774,228 B |
+| `picochili-armv7-unknown-linux-musleabihf` | 4,770,132 B |
 | `picochili-riscv64gc-unknown-linux-gnu` | 4,567,592 B |
 
 Plus `SHA256SUMS` on the

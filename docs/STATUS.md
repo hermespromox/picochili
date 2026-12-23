@@ -364,3 +364,10 @@ plus usage) after the first finish chunk. `ToolCallAssembler` now records a
 trailing `Usage` event and ignores a repeated `Completion` event; any other event
 after completion stays a protocol error. Verified live: plain prompt, arithmetic,
 a tool-calling turn (`list_dir` on the workspace) and persisted sessions all exit 0.
+
+### Release v0.2.1 (2026-12-23)
+
+CI-built release published by the tag workflow (fmt/clippy/tests + 4 cross builds + publish all green):
+`picochili-x86_64-unknown-linux-musl` 6,015,296 B, `aarch64` 4,798,184 B, `armv7` 4,770,132 B,
+`riscv64` 4,567,592 B + `SHA256SUMS`. Verified: `install.sh` (default latest) installs 0.2.1;
+the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
