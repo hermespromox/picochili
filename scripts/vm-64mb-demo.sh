@@ -46,7 +46,9 @@ if [ ! -f "$KIMG" ]; then
        -e MEMFD_CREATE -e SECCOMP -e FHANDLE -e FSNOTIFY -e INOTIFY_USER
   "$S" -e X86_64 -e X86_TSC -e HPET -e ACPI -d DRM -d SOUND -d USB_SUPPORT -d WLAN -d WIRELESS -d MODULES
   make olddefconfig >/dev/null
-  if ! make -j"$(nproc)" bzImage >build.log 2>&1; then
+  # Force gnu11: newer host gcc (15+) defaults to C23, which breaks Linux
+  # 6.12's bool/false definitions in boot/compressed.
+  if ! make -j"$(nproc)" KCFLAGS="-std=gnu11" bzImage >build.log 2>&1; then
     echo "== tiny kernel build failed; build.log tail:" >&2
     tail -40 build.log >&2
     exit 1
