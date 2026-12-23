@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-02 / issue #2 (Telegram streaming replies and bounded tool progress)
+
+- `pico-wire::telegram::Bot::edit_message_text` (`editMessageText`, plain text without `parse_mode`); bot menu now advertises `/verbose` and `/streaming`.
+- `pico-gateway::telegram::progress`: bounded in-memory `ProgressState` (tail of visible answer text capped at 3000 UTF-16 units, at most 8 compact sanitized tool summary lines, never persisted/queued per token) + throttled coalescing `progress_loop` over one editable status message. 429 honors `Retry-After`; repeated edit failures or a missing `message_id` degrade to final-only without duplicate finals; the final status is a compact honest marker (`complete` / `cancelled` / `failed`) so durable outbox replies stay the single complete copy.
+- `picochili::run::execute_turn_events`: forwards visible `TextDelta` and tool lifecycle (`ToolStarted` / `ToolSucceeded` / `ToolFailed`) names only — never arguments, hidden prompts or chain-of-thought fields. `daemon.rs` turn worker now feeds these compact events into the Telegram progress task; cancelled replies with partial text get an explicit `[cancelled]` suffix.
+- `/verbose [off|summary|tools]` and `/streaming [on|off]` runtime toggles; `[channels.telegram]` gains `streaming` (default `true`) and `progress` (default `summary`) with serde validation.
+- Tests: progress throttle/coalesce, 429 retry, edit-failure and missing-`message_id` final-only fallback, empty chunks, Unicode/markup bounds, tool sanitization, command toggles, cancelled final text, dedupe/offset persistence across restart, and `editMessageText` wire mapping. Footprint: no new crates; per-turn progress state is bounded (~3.6 KiB max) and written only to memory.

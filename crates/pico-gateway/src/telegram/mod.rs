@@ -5,6 +5,7 @@ pub mod activity;
 pub mod api;
 pub mod chunk;
 pub mod command;
+pub mod progress;
 pub mod service;
 
 pub use api::{DedupeStore, TelegramApi, TelegramHandler};
@@ -12,6 +13,11 @@ pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
     parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
     MAX_APPROVAL_NONCE_BYTES,
+};
+pub use progress::{
+    progress_loop, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
+    ProgressVerbosity, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT, MAX_PROGRESS_BODY_UTF16,
+    MAX_TOOL_SUMMARY_LINES,
 };
 pub use service::{DeliveryReport, PollReport, TelegramService};
 

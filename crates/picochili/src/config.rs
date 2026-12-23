@@ -760,13 +760,29 @@ pub struct ChannelsConfig {
 }
 
 /// `[channels.telegram]`: optional Telegram response behavior.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelegramChannelConfig {
     /// Reply to voice notes with synthesized speech (`sendVoice`) when voice
     /// is configured. Defaults to text replies.
     #[serde(default)]
     pub voice_replies: bool,
+    /// Stream incremental progress edits while a Telegram turn runs.
+    #[serde(default = "default_true")]
+    pub streaming: bool,
+    /// Streaming verbosity: `off`, `summary` (default) or `tools`.
+    #[serde(default)]
+    pub progress: pico_gateway::telegram::ProgressVerbosity,
+}
+
+impl Default for TelegramChannelConfig {
+    fn default() -> Self {
+        Self {
+            voice_replies: false,
+            streaming: true,
+            progress: pico_gateway::telegram::ProgressVerbosity::Summary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3708,14 +3724,24 @@ max_text_bytes = 4096\n",
         assert!(!base.tasks.auto_resume);
         assert_eq!(base.tasks.max_attempts, 2);
         assert!(!base.channels.telegram.voice_replies);
+        assert!(base.channels.telegram.streaming);
+        assert_eq!(
+            base.channels.telegram.progress,
+            pico_gateway::telegram::ProgressVerbosity::Summary
+        );
 
         let parsed = Config::parse_str(&format!(
-            "{VALID_EXAMPLE}\n[tasks]\nauto_resume = true\nmax_attempts = 4\n\n[channels.telegram]\nvoice_replies = true\n"
+            "{VALID_EXAMPLE}\n[tasks]\nauto_resume = true\nmax_attempts = 4\n\n[channels.telegram]\nvoice_replies = true\nstreaming = false\nprogress = \"tools\"\n"
         ))
         .unwrap();
         assert!(parsed.tasks.auto_resume);
         assert_eq!(parsed.tasks.max_attempts, 4);
         assert!(parsed.channels.telegram.voice_replies);
+        assert!(!parsed.channels.telegram.streaming);
+        assert_eq!(
+            parsed.channels.telegram.progress,
+            pico_gateway::telegram::ProgressVerbosity::Tools
+        );
         assert!(parsed.channels.enabled_names().is_empty());
 
         let err = Config::parse_str(&format!("{VALID_EXAMPLE}\n[tasks]\nmax_attempts = 0\n"))

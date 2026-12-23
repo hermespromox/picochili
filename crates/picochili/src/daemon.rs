@@ -11,10 +11,12 @@ use pico_agent::CancelToken;
 use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
-    chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
-    DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
-    Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
-    StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens,
+    chunk_text, parse_retry_after, progress_loop, AlertPayload, AlertSink, BoxFuture, Clock,
+    Command, DedupeStore, DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe,
+    ProbeOutcome, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
+    ProgressVerbosity, RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService,
+    SchedulerState, SpendCap, StopHandle, StopToken, TelegramApi, TelegramHandler, TelegramService,
+    Tokens, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -48,7 +50,7 @@ use crate::paths::{
     generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
 };
 use crate::probe_cli::{gateway_outcome, run_host_probe};
-use crate::run::{execute_turn_streaming, TurnExtras};
+use crate::run::{execute_turn_events, TurnEvent, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
 use crate::webui_web::build_webui_with_broker;
@@ -260,6 +262,21 @@ impl TelegramApi for BotApi {
         })
     }
 
+    fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        Box::pin(async move {
+            bot.edit_message_text(chat_id, message_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     fn send_chat_action(&self, chat_id: i64, action: &str) -> BoxFuture<'_, Result<(), String>> {
         let bot = self.bot.clone();
         let action = action.to_string();
@@ -308,6 +325,7 @@ struct DaemonTelegramHandler {
     broker: Arc<ApprovalBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
+    progress_settings: Arc<Mutex<ProgressSettings>>,
 }
 
 impl DaemonTelegramHandler {
@@ -390,6 +408,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let chat_id = self.chat_id;
         let session_handle = self.session.clone();
         let cancel_handle = self.active_cancel.clone();
+        let progress_settings = self.progress_settings.clone();
         let summary = self.status_summary();
         let current = self.current_session();
         Box::pin(async move {
@@ -435,9 +454,47 @@ impl TelegramHandler for DaemonTelegramHandler {
                     },
                     None => ("control:resume", format!("current session: {current}")),
                 },
+                Command::Verbose { mode } => {
+                    let reply = match progress_settings.lock() {
+                        Ok(mut settings) => match mode {
+                            None => format!("progress verbosity: {}", settings.verbosity.as_str()),
+                            Some(mode) => match ProgressVerbosity::parse(&mode) {
+                                Some(verbosity) => {
+                                    settings.verbosity = verbosity;
+                                    format!("progress verbosity set to {}", verbosity.as_str())
+                                }
+                                None => "usage: /verbose off|summary|tools".to_string(),
+                            },
+                        },
+                        Err(_) => "progress settings unavailable".to_string(),
+                    };
+                    ("control:verbose", reply)
+                }
+                Command::Streaming { mode } => {
+                    let reply = match progress_settings.lock() {
+                        Ok(mut settings) => match mode.as_deref() {
+                            None => format!(
+                                "streaming progress: {}",
+                                if settings.streaming { "on" } else { "off" }
+                            ),
+                            Some("on" | "true" | "1") => {
+                                settings.streaming = true;
+                                "streaming progress set to on".to_string()
+                            }
+                            Some("off" | "false" | "0") => {
+                                settings.streaming = false;
+                                "streaming progress set to off".to_string()
+                            }
+                            Some(_) => "usage: /streaming on|off".to_string(),
+                        },
+                        Err(_) => "progress settings unavailable".to_string(),
+                    };
+                    ("control:streaming", reply)
+                }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                        .to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -727,7 +784,14 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                        .to_string()
+                }
+                Command::Verbose { .. } => {
+                    "progress verbosity is configured per Telegram chat".to_string()
+                }
+                Command::Streaming { .. } => {
+                    "streaming progress is configured per Telegram chat".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
@@ -777,6 +841,7 @@ struct TelegramTaskArgs {
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    progress_settings: Arc<Mutex<ProgressSettings>>,
     stop: StopToken,
 }
 
@@ -791,6 +856,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         active_cancel,
         status,
         broker,
+        progress_settings,
         stop,
     } = args;
     let mut stop = stop;
@@ -827,6 +893,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         broker,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
+        progress_settings,
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1257,6 +1324,94 @@ impl TelegramApi for ActivityApi {
     }
 }
 
+/// Minimal transport adapter for streaming progress: only message create/edit.
+struct ProgressApi(Bot);
+
+impl TelegramApi for ProgressApi {
+    fn get_updates(
+        &self,
+        _offset: Option<i64>,
+        _timeout_secs: u64,
+        _limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Err("progress transport does not poll".to_string()) })
+    }
+
+    fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>> {
+        let bot = self.0.clone();
+        let text = text.to_string();
+        Box::pin(async move {
+            bot.send_message(chat_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        let bot = self.0.clone();
+        let text = text.to_string();
+        Box::pin(async move {
+            bot.edit_message_text(chat_id, message_id, &text)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// Stops the transient progress task when the turn ends.
+struct ProgressGuard {
+    handle: ProgressHandle,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ProgressGuard {
+    fn push(&self, event: ProgressEvent) {
+        self.handle.push(event);
+    }
+
+    async fn finalize(&mut self, outcome: ProgressOutcome) {
+        self.handle.set_outcome(outcome);
+        self.handle.wait_done(DEFAULT_FINALIZE_TIMEOUT).await;
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Spawn the bounded, throttled progress edit loop for one active Telegram turn.
+fn spawn_telegram_progress(bot: Bot, chat_id: i64, settings: ProgressSettings) -> ProgressGuard {
+    let handle = ProgressHandle::new(settings);
+    let task_handle = handle.clone();
+    let task = tokio::task::spawn_local(async move {
+        let api = ProgressApi(bot);
+        progress_loop(
+            &api,
+            chat_id,
+            task_handle,
+            DEFAULT_EDIT_INTERVAL,
+            &mut |err| eprintln!("telegram progress failed: {err}"),
+        )
+        .await;
+    });
+    ProgressGuard {
+        handle,
+        task: Some(task),
+    }
+}
+
 /// Spawn a best-effort `sendChatAction` heartbeat for one active Telegram turn.
 fn spawn_telegram_activity(bot: Bot, chat_id: i64) -> ActivityGuard {
     let stop = Arc::new(tokio::sync::Notify::new());
@@ -1279,6 +1434,25 @@ fn spawn_telegram_activity(bot: Bot, chat_id: i64) -> ActivityGuard {
     }
 }
 
+/// Complete final reply for Telegram. Cancelled turns are marked honestly even
+/// when partial streamed text exists, so they never look like successes.
+fn telegram_reply_text(result: Result<crate::run::RunReport, crate::run::RunError>) -> String {
+    match result {
+        Ok(report) => report.final_text,
+        Err(err) => {
+            let cancelled = err.kind == "cancelled";
+            let base = err
+                .final_text
+                .unwrap_or_else(|| format!("error: {}", err.message));
+            if cancelled && !base.to_ascii_lowercase().contains("cancel") {
+                format!("{base}\n\n[cancelled]")
+            } else {
+                base
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_worker(
     config: Config,
@@ -1291,6 +1465,7 @@ async fn run_turn_worker(
     mcp: Option<McpRuntime>,
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
     telegram_bot: Option<Bot>,
+    progress_settings: Arc<Mutex<ProgressSettings>>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1311,6 +1486,20 @@ async fn run_turn_worker(
             (Some(bot), Some(chat_id)) => Some(spawn_telegram_activity(bot.clone(), chat_id)),
             _ => None,
         };
+        let progress = match (&telegram_bot, telegram_chat) {
+            (Some(bot), Some(chat_id)) => {
+                let settings = progress_settings
+                    .lock()
+                    .map(|settings| *settings)
+                    .unwrap_or_default();
+                if settings.enabled() {
+                    Some(spawn_telegram_progress(bot.clone(), chat_id, settings))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let extras = TurnExtras {
             attachments: None,
             mcp: mcp.clone(),
@@ -1318,22 +1507,45 @@ async fn run_turn_worker(
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
         };
-        let result = execute_turn_streaming(
-            &config,
-            &paths,
-            request.session.as_deref(),
-            &request.prompt,
-            Some(cancel),
-            WriteGate::Broker(broker.clone()),
-            extras,
-            &mut |_| {},
-        )
-        .await;
+        let result = {
+            let mut on_event = |event: TurnEvent| {
+                if let Some(progress) = &progress {
+                    let compact = match event {
+                        TurnEvent::TextDelta(delta) => ProgressEvent::TextDelta(delta),
+                        TurnEvent::ToolStarted { name } => ProgressEvent::ToolStarted(name),
+                        TurnEvent::ToolSucceeded { name } => ProgressEvent::ToolSucceeded(name),
+                        TurnEvent::ToolFailed { name } => ProgressEvent::ToolFailed(name),
+                    };
+                    progress.push(compact);
+                }
+            };
+            execute_turn_events(
+                &config,
+                &paths,
+                request.session.as_deref(),
+                &request.prompt,
+                Some(cancel),
+                WriteGate::Broker(broker.clone()),
+                extras,
+                &mut on_event,
+            )
+            .await
+        };
         if let Ok(mut guard) = active_cancel.lock() {
             *guard = None;
         }
         // Stop the typing indicator before reporting the result.
         drop(activity);
+        // Finalize the transient progress status (honest terminal marker; the
+        // durable outbox remains the only delivery path for the final reply).
+        let outcome = match &result {
+            Ok(_) => ProgressOutcome::Completed,
+            Err(err) if err.kind == "cancelled" => ProgressOutcome::Cancelled,
+            Err(_) => ProgressOutcome::Failed,
+        };
+        if let Some(mut progress) = progress {
+            progress.finalize(outcome).await;
+        }
         for (chat_id, notice) in broker.drain_notices() {
             let _ = enqueue_outbox(
                 &outbox_tx,
@@ -1380,12 +1592,7 @@ async fn run_turn_worker(
                         .await;
                     }
                 }
-                let text = match result {
-                    Ok(report) => report.final_text,
-                    Err(err) => err
-                        .final_text
-                        .unwrap_or_else(|| format!("error: {}", err.message)),
-                };
+                let text = telegram_reply_text(result);
                 let mut sent_voice = false;
                 if voice_reply {
                     match crate::telegram_voice::send_voice_reply(&config, chat_id, &text).await {
@@ -2155,6 +2362,10 @@ async fn run_daemon_async(
     let (turn_tx, turn_rx) = mpsc::channel::<TurnRequest>(config.limits.queue_depth);
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+    let progress_settings = Arc::new(Mutex::new(ProgressSettings {
+        verbosity: config.channels.telegram.progress,
+        streaming: config.channels.telegram.streaming,
+    }));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
     let refresher =
         crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
@@ -2188,6 +2399,7 @@ async fn run_daemon_async(
         let status = status.clone();
         let active_cancel = active_cancel.clone();
         let worker_broker = broker.clone();
+        let worker_progress = progress_settings.clone();
         let mcp = crate::mcp::McpRuntime::connect(&config);
         if let Some(runtime) = &mcp {
             for error in runtime.errors() {
@@ -2205,6 +2417,7 @@ async fn run_daemon_async(
             mcp,
             refresher.clone(),
             bot.clone(),
+            worker_progress,
         )));
     }
     {
@@ -2233,6 +2446,7 @@ async fn run_daemon_async(
         let session = session.clone();
         let active_cancel = active_cancel.clone();
         let telegram_broker = broker.clone();
+        let telegram_progress = progress_settings.clone();
         handles.push(tokio::task::spawn_local(run_telegram_task(
             TelegramTaskArgs {
                 config: cfg,
@@ -2244,6 +2458,7 @@ async fn run_daemon_async(
                 active_cancel,
                 status,
                 broker: telegram_broker,
+                progress_settings: telegram_progress,
                 stop,
             },
         )));
@@ -2685,6 +2900,7 @@ successes_to_close = 4
             broker: broker.clone(),
             voice: config.voice.clone(),
             voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();
@@ -2716,6 +2932,133 @@ successes_to_close = 4
         assert!(!tmp.path().join("work/denied-via-telegram.txt").exists());
         // Nonces are single-use through the broker.
         assert!(broker.approve("42", &nonce_ok, now_unix()).is_err());
+    }
+
+    #[tokio::test]
+    async fn telegram_verbose_and_streaming_commands_toggle_settings() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let settings = Arc::new(Mutex::new(ProgressSettings::default()));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("telegram".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker,
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: settings.clone(),
+        };
+        let next_text = |rx: &mut mpsc::Receiver<OutboxCommand>| -> String {
+            match rx.try_recv().unwrap() {
+                OutboxCommand::Enqueue { text, .. } => text,
+            }
+        };
+
+        handler
+            .on_command(Command::Verbose {
+                mode: Some("tools".into()),
+            })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("set to tools"));
+        assert_eq!(settings.lock().unwrap().verbosity, ProgressVerbosity::Tools);
+
+        handler
+            .on_command(Command::Verbose {
+                mode: Some("loud".into()),
+            })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("usage: /verbose off|summary|tools"));
+        assert_eq!(settings.lock().unwrap().verbosity, ProgressVerbosity::Tools);
+
+        handler
+            .on_command(Command::Verbose { mode: None })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("progress verbosity: tools"));
+
+        handler
+            .on_command(Command::Streaming {
+                mode: Some("off".into()),
+            })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("set to off"));
+        assert!(!settings.lock().unwrap().streaming);
+        assert!(!settings.lock().unwrap().enabled());
+
+        handler
+            .on_command(Command::Streaming { mode: None })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("streaming progress: off"));
+        handler
+            .on_command(Command::Streaming {
+                mode: Some("on".into()),
+            })
+            .await
+            .unwrap();
+        assert!(next_text(&mut outbox_rx).contains("set to on"));
+        assert!(settings.lock().unwrap().enabled());
+    }
+
+    #[tokio::test]
+    async fn telegram_dedupe_and_offset_survive_restart() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("telegram-state.json");
+        let mut first = FileDedupe::open(path.clone()).unwrap();
+        first.record_seen(42).await.unwrap();
+        first.set_offset(43).await.unwrap();
+        first
+            .record_rejection(44, RejectionKind::Unauthorized)
+            .await
+            .unwrap();
+        drop(first);
+
+        // Simulated restart: a replayed update id is still recognized durably.
+        let reopened = FileDedupe::open(path).unwrap();
+        assert!(reopened.has_seen(42).await.unwrap());
+        assert!(!reopened.has_seen(45).await.unwrap());
+        assert_eq!(reopened.offset().await.unwrap(), Some(43));
+        assert!(reopened.state.rejected.contains(&44));
+    }
+
+    #[test]
+    fn cancellation_final_reply_is_honest() {
+        let partial = crate::run::RunError::new(ExitCode::Policy, "cancelled", "turn cancelled")
+            .with_final_text("partial streamed answer");
+        let text = telegram_reply_text(Err(partial));
+        assert!(text.contains("partial streamed answer"));
+        assert!(text.contains("[cancelled]"), "{text}");
+
+        let empty = crate::run::RunError::new(ExitCode::Policy, "cancelled", "turn cancelled")
+            .with_final_text("turn cancelled");
+        let text = telegram_reply_text(Err(empty));
+        assert_eq!(text, "turn cancelled");
+
+        let report = crate::run::RunReport {
+            session: "telegram".to_string(),
+            turn: 1,
+            terminal: "completed".to_string(),
+            final_text: "final answer".to_string(),
+            limit_explanation: None,
+            summary_used: false,
+            omitted_turns: 0,
+            notices: Vec::new(),
+        };
+        assert_eq!(telegram_reply_text(Ok(report)), "final answer");
     }
 }
 

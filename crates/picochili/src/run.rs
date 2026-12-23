@@ -9,8 +9,10 @@ use pico_agent::context::{
     plan_window, summarize_turns, ApprovedMemory, ContextLimits, ContextPlanner, ContextRequest,
     Message, Role, StableIdentity, ToolSchema, Turn,
 };
-use pico_agent::ToolSpec;
-use pico_agent::{run_turn, CancelToken, StreamEvent, TurnConfig, TurnInput, TurnOutcome};
+use pico_agent::{
+    run_turn, CancelToken, StreamEvent, ToolExecutor, ToolOutcome, ToolSpec, TurnConfig, TurnInput,
+    TurnOutcome,
+};
 use pico_ext::{HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_store::memory::MemoryFile;
 use pico_store::{
@@ -24,7 +26,7 @@ use pico_wire::attach::UserContent;
 use serde_json::{json, Value};
 
 use crate::adapters::{build_model_client_for, http_client_with_ca, StoreSearch};
-use crate::agent_tools::{build_agent_tools, build_agent_tools_with_mcp};
+use crate::agent_tools::{build_agent_tools, build_agent_tools_with_mcp, AgentTools};
 use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::exit::ExitCode;
@@ -518,6 +520,7 @@ pub async fn execute_turn_with(
             refresh: None,
         },
         &mut |_| {},
+        None,
     )
     .await
 }
@@ -545,6 +548,98 @@ impl TurnExtras {
     }
 }
 
+/// Compact progress events forwarded to interactive surfaces (Telegram).
+/// Only visible answer text and tool lifecycle names are emitted: never hidden
+/// prompts, chain-of-thought fields or raw tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEvent {
+    TextDelta(String),
+    ToolStarted { name: String },
+    ToolSucceeded { name: String },
+    ToolFailed { name: String },
+}
+
+/// Wraps the concrete tool executor to report tool lifecycle around dispatch.
+struct ObservedTools<'a, 'b> {
+    inner: &'a mut AgentTools,
+    observer: Option<&'b mut dyn FnMut(TurnEvent)>,
+}
+
+impl ToolExecutor for ObservedTools<'_, '_> {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer(TurnEvent::ToolStarted {
+                name: name.to_string(),
+            });
+        }
+        let outcome = self.inner.execute(name, arguments_json);
+        if let Some(observer) = self.observer.as_deref_mut() {
+            let event = match &outcome {
+                ToolOutcome::Ok(_) => TurnEvent::ToolSucceeded {
+                    name: name.to_string(),
+                },
+                ToolOutcome::Err(_) | ToolOutcome::Denied(_) => TurnEvent::ToolFailed {
+                    name: name.to_string(),
+                },
+            };
+            observer(event);
+        }
+        outcome
+    }
+}
+
+struct EventBridge<'a> {
+    on_event: std::cell::RefCell<&'a mut dyn FnMut(TurnEvent)>,
+}
+
+impl EventBridge<'_> {
+    fn emit(&self, event: TurnEvent) {
+        (self.on_event.borrow_mut())(event);
+    }
+}
+
+/// Execute a turn with compact progress events (visible text deltas and tool
+/// lifecycle start/success/failure). Used by the daemon's Telegram worker.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_turn_events(
+    config: &Config,
+    paths: &RuntimePaths,
+    session: Option<&str>,
+    prompt: &str,
+    cancel: Option<CancelToken>,
+    write_gate: WriteGate,
+    extras: TurnExtras,
+    on_event: &mut dyn FnMut(TurnEvent),
+) -> Result<RunReport, RunError> {
+    let bridge = EventBridge {
+        on_event: std::cell::RefCell::new(on_event),
+    };
+    let mut stream_event = |event: StreamEvent| {
+        if let StreamEvent::TextDelta(delta) = event {
+            if !delta.is_empty() {
+                bridge.emit(TurnEvent::TextDelta(delta));
+            }
+        }
+    };
+    let mut tool_event = |event: TurnEvent| bridge.emit(event);
+    execute_turn_core(
+        config,
+        paths,
+        session,
+        prompt,
+        cancel,
+        write_gate,
+        extras,
+        &mut stream_event,
+        Some(&mut tool_event),
+    )
+    .await
+}
+
 /// Execute a turn with streaming events, attachments and a preconnected MCP
 /// runtime (used by the TUI and one-shot CLI).
 #[allow(clippy::too_many_arguments)]
@@ -559,7 +654,7 @@ pub async fn execute_turn_streaming(
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<RunReport, RunError> {
     execute_turn_core(
-        config, paths, session, prompt, cancel, write_gate, extras, on_event,
+        config, paths, session, prompt, cancel, write_gate, extras, on_event, None,
     )
     .await
 }
@@ -574,6 +669,7 @@ async fn execute_turn_core(
     write_gate: WriteGate,
     extras: TurnExtras,
     on_event: &mut dyn FnMut(StreamEvent),
+    tool_observer: Option<&mut dyn FnMut(TurnEvent)>,
 ) -> Result<RunReport, RunError> {
     if prompt.len() > pico_agent::context::MAX_USER_INPUT_BYTES {
         return Err(RunError::resource(format!(
@@ -692,7 +788,13 @@ async fn execute_turn_core(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(model.as_ref(), &mut tools, input, on_event).await;
+    let outcome = {
+        let mut observed = ObservedTools {
+            inner: &mut tools,
+            observer: tool_observer,
+        };
+        run_turn(model.as_ref(), &mut observed, input, on_event).await
+    };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnEnd {
             channel: extras.channel.clone(),
@@ -877,6 +979,71 @@ storage_mib = 4
                 "missing tool {expected} in {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn observed_tools_emit_lifecycle_without_arguments() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        std::fs::write(tmp.path().join("work/hello.txt"), "hello").unwrap();
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let mut events = Vec::new();
+        {
+            let mut observer = |event: TurnEvent| events.push(event);
+            let mut observed = ObservedTools {
+                inner: &mut tools,
+                observer: Some(&mut observer),
+            };
+            let ok = observed.execute("read_file", r#"{"path":"hello.txt"}"#);
+            assert!(matches!(ok, ToolOutcome::Ok(_)), "{ok:?}");
+            let missing = observed.execute("read_file", r#"{"path":"nope.txt"}"#);
+            assert!(!matches!(missing, ToolOutcome::Ok(_)), "{missing:?}");
+            let denied = observed.execute(
+                "write_file",
+                r#"{"path":"x.txt","content":"TOPSECRET-ARG"}"#,
+            );
+            assert!(matches!(denied, ToolOutcome::Denied(_)), "{denied:?}");
+        }
+        assert_eq!(
+            events[0],
+            TurnEvent::ToolStarted {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[1],
+            TurnEvent::ToolSucceeded {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[2],
+            TurnEvent::ToolStarted {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[3],
+            TurnEvent::ToolFailed {
+                name: "read_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[4],
+            TurnEvent::ToolStarted {
+                name: "write_file".to_string()
+            }
+        );
+        assert_eq!(
+            events[5],
+            TurnEvent::ToolFailed {
+                name: "write_file".to_string()
+            }
+        );
+        let debug = format!("{events:?}");
+        assert!(!debug.contains("TOPSECRET-ARG"));
+        assert!(!debug.contains("hello.txt"));
     }
 
     #[test]
