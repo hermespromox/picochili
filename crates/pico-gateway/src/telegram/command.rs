@@ -30,6 +30,11 @@ pub enum Command {
     Usage { arg: Option<String> },
     Queue(QueueCommand),
     Steer { message: Option<String> },
+    Sessions { arg: Option<String> },
+    Rename { name: Option<String> },
+    Retry,
+    Undo,
+    Compact,
     Unknown(String),
 }
 
@@ -124,6 +129,11 @@ pub enum CommandHandler {
     Usage,
     Queue,
     Steer,
+    Sessions,
+    Rename,
+    Retry,
+    Undo,
+    Compact,
 }
 
 /// Static description of one Telegram command.
@@ -244,6 +254,46 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "Inject guidance at the next safe tool/model boundary",
         capability: CommandCapability::Queue,
         handler: CommandHandler::Steer,
+    },
+    CommandSpec {
+        name: "sessions",
+        aliases: &[],
+        usage: "[page|search <text> [cursor]]",
+        help: "List or search sessions (metadata only, paged)",
+        capability: CommandCapability::History,
+        handler: CommandHandler::Sessions,
+    },
+    CommandSpec {
+        name: "rename",
+        aliases: &[],
+        usage: "[name]",
+        help: "Set or show the display name for the current session",
+        capability: CommandCapability::History,
+        handler: CommandHandler::Rename,
+    },
+    CommandSpec {
+        name: "retry",
+        aliases: &[],
+        usage: "",
+        help: "Retry the last prompt read-only (no duplicate side effects)",
+        capability: CommandCapability::History,
+        handler: CommandHandler::Retry,
+    },
+    CommandSpec {
+        name: "undo",
+        aliases: &[],
+        usage: "",
+        help: "Undo the last turn in context (external actions are not reverted)",
+        capability: CommandCapability::History,
+        handler: CommandHandler::Undo,
+    },
+    CommandSpec {
+        name: "compact",
+        aliases: &[],
+        usage: "",
+        help: "Compact session history (requires PC-21 compaction)",
+        capability: CommandCapability::Compaction,
+        handler: CommandHandler::Compact,
     },
 ];
 
@@ -432,6 +482,23 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(rest.to_string())
             },
         },
+        CommandHandler::Sessions => Command::Sessions {
+            arg: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
+        CommandHandler::Rename => Command::Rename {
+            name: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
+        CommandHandler::Retry => Command::Retry,
+        CommandHandler::Undo => Command::Undo,
+        CommandHandler::Compact => Command::Compact,
     };
     Some(cmd)
 }
@@ -552,7 +619,7 @@ mod tests {
         }
         for required in [
             "status", "new", "reset", "resume", "cancel", "help", "start", "version", "model",
-            "think", "usage", "queue", "steer",
+            "think", "usage", "queue", "steer", "sessions", "rename", "retry", "undo",
         ] {
             assert!(names.contains_key(required), "menu missing /{required}");
         }
@@ -580,12 +647,22 @@ mod tests {
 
     #[test]
     fn disabled_capability_is_hidden_from_menu_and_help() {
-        let features = CommandFeatures {
+        let features = CommandFeatures::default();
+        let menu = menu_entries(&features);
+        assert!(menu.iter().any(|(name, _)| name == "status"));
+        assert!(
+            !menu.iter().any(|(name, _)| name == "compact"),
+            "compact is gated until PC-21 is compiled/configured"
+        );
+        let enabled = CommandFeatures {
             compaction: true,
             ..CommandFeatures::default()
         };
-        let menu = menu_entries(&features);
-        assert!(menu.iter().any(|(name, _)| name == "status"));
+        assert!(menu_entries(&enabled)
+            .iter()
+            .any(|(name, _)| name == "compact"));
+        // Hidden commands still parse and dispatch to a disabled explanation.
+        assert_eq!(parse_command("/compact"), Some(Command::Compact));
     }
 
     #[test]

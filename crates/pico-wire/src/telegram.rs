@@ -31,6 +31,19 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "steer",
         "Inject guidance at the next safe tool/model boundary",
     ),
+    ("sessions", "List or search sessions (metadata only, paged)"),
+    (
+        "rename",
+        "Set or show the display name for the current session",
+    ),
+    (
+        "retry",
+        "Retry the last prompt read-only (no duplicate side effects)",
+    ),
+    (
+        "undo",
+        "Undo the last turn in context (external actions are not reverted)",
+    ),
 ];
 
 /// Telegram Bot API client bound to one bot token.

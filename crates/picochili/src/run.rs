@@ -336,6 +336,8 @@ fn read_history(
             Ok(())
         })
         .map_err(|e| RunError::storage(e.to_string()))?;
+    let undone = crate::sessions::undone_turns(&store, session)
+        .map_err(|e| RunError::storage(e.to_string()))?;
     // Bounded scan: enough recent complete turns to find an older prefix that
     // needs summarizing without unbounded store reads.
     let recent = store
@@ -343,7 +345,7 @@ fn read_history(
         .map_err(|e| RunError::storage(e.to_string()))?;
     let filtered: Vec<CompleteTurn> = recent
         .into_iter()
-        .filter(|turn| turn.session == session)
+        .filter(|turn| turn.session == session && !undone.contains(&turn.turn))
         .collect();
     let history = history_from_complete(&filtered);
     Ok((max_turn + 1, history))

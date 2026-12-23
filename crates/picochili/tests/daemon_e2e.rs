@@ -608,7 +608,7 @@ async fn daemon_commands_respond_status_new_resume_help() {
         &telegram,
         "/resume reply",
         Duration::from_secs(12),
-        |text| text.contains("resumed session: sess-command-1"),
+        |text| text.contains("session not found: sess-command-1"),
     )
     .await;
     let help = wait_for_send(&telegram, "/help reply", Duration::from_secs(12), |text| {
