@@ -831,7 +831,10 @@ fn write_report(
     invocation: &str,
     verdict_line: &str,
 ) -> Result<PathBuf, String> {
-    let path = root.join("docs").join("reports").join("memory-reference-host.md");
+    let path = root
+        .join("docs")
+        .join("reports")
+        .join("memory-reference-host.md");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }

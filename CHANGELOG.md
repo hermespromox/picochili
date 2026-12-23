@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1 — 2026-12-23
+
+- **Fix OpenRouter streaming**: OpenRouter repeats the terminal chunk
+  (`finish_reason: "stop"` again, plus usage) after the first finish chunk; the
+  stream assembler now records trailing usage and ignores the repeated
+  completion instead of failing the turn with `stream event received after
+  completion` (exit 4). Verified live against `api.openrouter.ai`
+  (`openai/gpt-4o-mini`): plain prompt, arithmetic, tool-calling turn and
+  persisted sessions all exit 0.
+- Docs/site: benchmark numbers unified on the head-to-head harness, 64 MiB VM
+  badge on the landing page hero, README reordered (install & quick start first),
+  real terminal capture, stale statements removed.
+- Repository hygiene: private host paths and internal host aliases removed from
+  the working tree and from git history.
+
 ## 0.2.0 — PicoChili (2026-12-22)
 
 **The project is now PicoChili** — *Small size. Serious heat.*
