@@ -12,11 +12,11 @@ use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
     chunk_text, parse_retry_after, progress_loop, AlertPayload, AlertSink, BoxFuture, Clock,
-    Command, DedupeStore, DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe,
-    ProbeOutcome, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
+    Command, DedupeStore, DurableOutbox, DurableRecord, GoalAction, Job, JobKind, MonitorService,
+    Probe, ProbeOutcome, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
     ProgressVerbosity, RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService,
-    SchedulerState, SpendCap, StopHandle, StopToken, TelegramApi, TelegramHandler, TelegramService,
-    Tokens, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT,
+    SchedulerState, SpendCap, StopHandle, StopToken, TaskAction, TelegramApi, TelegramHandler,
+    TelegramService, Tokens, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -106,6 +106,11 @@ struct TurnRequest {
     prompt: String,
     session: Option<String>,
     notify: TurnNotify,
+    /// True for timer-triggered or manual `/cron run` executions: the turn
+    /// worker strips consequential tools and uses the read-only gate.
+    scheduled: bool,
+    schedule_id: Option<String>,
+    budget_tokens: u64,
 }
 
 #[derive(Debug)]
@@ -315,9 +320,71 @@ impl TelegramApi for BotApi {
     }
 }
 
+/// Shared `/cron` command runner for Telegram and generic chat handlers.
+/// `run <id>` enqueues a restricted scheduled turn through the single turn
+/// worker; all other subcommands operate directly on the bounded schedule
+/// store.
+async fn run_cron_command(
+    config: &Config,
+    paths: &RuntimePaths,
+    args: &str,
+    turn_tx: &mpsc::Sender<TurnRequest>,
+) -> Result<Vec<String>, String> {
+    let tokens = crate::cron_cli::split_args(args).map_err(|e| format!("error: {e}"))?;
+    if tokens.first().map(String::as_str) == Some("run") {
+        let Some(id) = tokens.get(1) else {
+            return Err("error: usage: /cron run <id>".to_string());
+        };
+        let run =
+            crate::cron_cli::manual_run(config, paths, id).map_err(|e| format!("error: {e}"))?;
+        let request = TurnRequest {
+            prompt: run.prompt,
+            session: Some(run.session),
+            notify: TurnNotify::TelegramOutbox {
+                chat_id: run.chat_id,
+                voice_reply: false,
+            },
+            scheduled: true,
+            schedule_id: Some(run.schedule_id.clone()),
+            budget_tokens: run.budget_tokens,
+        };
+        return match turn_tx.try_send(request) {
+            Ok(()) => Ok(vec![format!("manual run queued for {}", run.schedule_id)]),
+            Err(TrySendError::Full(_)) => {
+                Err("error: PicoChili is busy: the turn queue is full".to_string())
+            }
+            Err(TrySendError::Closed(_)) => Err("error: turn worker is unavailable".to_string()),
+        };
+    }
+    crate::cron_cli::execute_text(config, paths, args).map_err(|e| format!("error: {e}"))
+}
+
+/// Shared `/tasks` command runner (paged board and workflow actions).
+async fn run_tasks_command(
+    config: &Config,
+    paths: &RuntimePaths,
+    args: &str,
+    turn_tx: &mpsc::Sender<TurnRequest>,
+) -> Result<Vec<String>, String> {
+    let _ = turn_tx;
+    let action = crate::workflow_cli::parse_tasks_command(config, paths, args)?;
+    match action {
+        crate::workflow_cli::TasksAction::Reply(lines) => Ok(lines),
+        other => {
+            crate::workflow_cli::spawn_run_and_wait(config.clone(), paths.clone(), other).await
+        }
+    }
+}
+
 struct DaemonTelegramHandler {
     turn_tx: mpsc::Sender<TurnRequest>,
     outbox_tx: mpsc::Sender<OutboxCommand>,
+    background_tx: mpsc::Sender<String>,
+    background_cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    goal_tx: mpsc::Sender<String>,
+    config: Config,
+    paths: RuntimePaths,
+    btw_runner: Option<Arc<dyn ReadOnlyTurnRunner>>,
     chat_id: i64,
     session: Arc<Mutex<String>>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
@@ -378,6 +445,9 @@ impl TelegramHandler for DaemonTelegramHandler {
                 chat_id: self.chat_id,
                 voice_reply: false,
             },
+            scheduled: false,
+            schedule_id: None,
+            budget_tokens: 0,
         };
         let turn_tx = self.turn_tx.clone();
         let outbox_tx = self.outbox_tx.clone();
@@ -415,9 +485,24 @@ impl TelegramHandler for DaemonTelegramHandler {
         let current = self.current_session();
         let agents = self.agents.clone();
         let owner = self.owner.clone();
+        let background_tx = self.background_tx.clone();
+        let background_cancels = self.background_cancels.clone();
+        let goal_tx = self.goal_tx.clone();
+        let data_dir = self.config.data_dir.clone();
+        let background_timeout_secs = self.config.tasks.background_timeout_secs;
+        let btw_runner: Arc<dyn ReadOnlyTurnRunner> =
+            self.btw_runner.clone().unwrap_or_else(|| {
+                Arc::new(DaemonTurnRunner::new(&self.config, &self.paths, "btw", 30))
+            });
+        let cron_config = self.config.clone();
+        let cron_paths = self.paths.clone();
+        let cron_turn_tx = self.turn_tx.clone();
+        let tasks_config = self.config.clone();
+        let tasks_paths = self.paths.clone();
+        let tasks_turn_tx = self.turn_tx.clone();
         Box::pin(async move {
-            let (incident, reply) = match command {
-                Command::Status => ("control:status", summary),
+            let (incident, reply): (String, String) = match command {
+                Command::Status => ("control:status".to_string(), summary),
                 Command::Agents(cmd) => {
                     let reply = match &agents {
                         Some(manager) => {
@@ -427,7 +512,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                         }
                         None => "agents registry is unavailable".to_string(),
                     };
-                    ("control:agents", reply)
+                    ("control:agents".to_string(), reply)
                 }
                 Command::Cancel => {
                     let cancelled = match cancel_handle.lock() {
@@ -442,7 +527,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                         Err(_) => false,
                     };
                     (
-                        "control:cancel",
+                        "control:cancel".to_string(),
                         if cancelled {
                             "cancel requested for the active turn".to_string()
                         } else {
@@ -455,7 +540,10 @@ impl TelegramHandler for DaemonTelegramHandler {
                     if let Ok(mut guard) = session_handle.lock() {
                         *guard = fresh.clone();
                     }
-                    ("control:new", format!("new session: {fresh}"))
+                    (
+                        "control:new".to_string(),
+                        format!("new session: {fresh}"),
+                    )
                 }
                 Command::Resume { session } => match session {
                     Some(id) => match validate_session_id(&id) {
@@ -463,11 +551,20 @@ impl TelegramHandler for DaemonTelegramHandler {
                             if let Ok(mut guard) = session_handle.lock() {
                                 *guard = id.clone();
                             }
-                            ("control:resume", format!("resumed session: {id}"))
+                            (
+                                "control:resume".to_string(),
+                                format!("resumed session: {id}"),
+                            )
                         }
-                        Err((_, _, message)) => ("control:resume", format!("error: {message}")),
+                        Err((_, _, message)) => (
+                            "control:resume".to_string(),
+                            format!("error: {message}"),
+                        ),
                     },
-                    None => ("control:resume", format!("current session: {current}")),
+                    None => (
+                        "control:resume".to_string(),
+                        format!("current session: {current}"),
+                    ),
                 },
                 Command::Verbose { mode } => {
                     let reply = match progress_settings.lock() {
@@ -483,7 +580,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                         },
                         Err(_) => "progress settings unavailable".to_string(),
                     };
-                    ("control:verbose", reply)
+                    ("control:verbose".to_string(), reply)
                 }
                 Command::Streaming { mode } => {
                     let reply = match progress_settings.lock() {
@@ -504,15 +601,248 @@ impl TelegramHandler for DaemonTelegramHandler {
                         },
                         Err(_) => "progress settings unavailable".to_string(),
                     };
-                    ("control:streaming", reply)
+                    ("control:streaming".to_string(), reply)
+                }
+                Command::Background { prompt } => {
+                    let now = now_unix();
+                    match crate::tasks_cli::add_background_task(
+                        &data_dir,
+                        &prompt,
+                        chat_id,
+                        now,
+                        background_timeout_secs,
+                    ) {
+                        Ok(task) => match background_tx.try_send(task.id.clone()) {
+                            Ok(()) => (
+                                format!("task:{}", task.id),
+                                format!(
+                                    "background task {} started; /task status {}",
+                                    task.id, task.id
+                                ),
+                            ),
+                            Err(_) => {
+                                if let Ok(store) = crate::tasks_cli::open_store(&data_dir) {
+                                    let _ = store.remove(&task.id);
+                                }
+                                (
+                                    "control:busy".to_string(),
+                                    "background task queue is full (sequential minimal profile); try again later".to_string(),
+                                )
+                            }
+                        },
+                        Err(err) => (
+                            "control:background".to_string(),
+                            format!("error: {err}"),
+                        ),
+                    }
+                }
+                Command::Btw { question } => {
+                    let question = question.trim().to_string();
+                    if question.is_empty() {
+                        (
+                            "control:btw".to_string(),
+                            "usage: /btw <question>".to_string(),
+                        )
+                    } else {
+                        let runner = btw_runner.clone();
+                        let btw_outbox = outbox_tx.clone();
+                        let prompt = format!(
+                            "Side question (do not perform side effects or change active tasks): {question}"
+                        );
+                        std::thread::spawn(move || {
+                            let answer = match runner.run(&prompt) {
+                                Ok(answer) => answer,
+                                Err(err) => format!("error: {err}"),
+                            };
+                            let mut text = format!("btw: {answer}");
+                            let mut end = text.len().min(4000);
+                            while end > 0 && !text.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            text.truncate(end);
+                            for chunk in chunk_text(&text, pico_gateway::TELEGRAM_MAX_UTF16) {
+                                let _ = btw_outbox.blocking_send(OutboxCommand::Enqueue {
+                                    chat_id,
+                                    incident_id: format!("btw:{}", now_unix()),
+                                    text: chunk,
+                                    now: now_unix(),
+                                    coalesce: false,
+                                });
+                            }
+                        });
+                        // Reply arrives through the outbox without blocking polling.
+                        return Ok(None);
+                    }
+                }
+                Command::Task { action } => {
+                    let now = now_unix();
+                    let text = match action {
+                        TaskAction::Status { id: Some(id) } => {
+                            match crate::tasks_cli::open_store(&data_dir)
+                                .and_then(|store| store.get(&id))
+                            {
+                                Ok(task) => crate::tasks_cli::task_status_text(&task),
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                        TaskAction::Status { id: None } => {
+                            match crate::tasks_cli::open_store(&data_dir) {
+                                Ok(store) => {
+                                    let tasks: Vec<_> = store
+                                        .list()
+                                        .into_iter()
+                                        .filter(|t| t.notify_chat_id.is_some())
+                                        .take(5)
+                                        .collect();
+                                    if tasks.is_empty() {
+                                        "no background tasks".to_string()
+                                    } else {
+                                        tasks
+                                            .iter()
+                                            .map(crate::tasks_cli::task_status_text)
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    }
+                                }
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                        TaskAction::Stop { id } => {
+                            if let Ok(guard) = background_cancels.lock() {
+                                if let Some(token) = guard.get(&id) {
+                                    token.cancel();
+                                }
+                            }
+                            match crate::tasks_cli::stop_task(&data_dir, &id, now) {
+                                Ok(lines) => lines.join("\n"),
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                        TaskAction::Resume { id } => {
+                            let previous = crate::tasks_cli::open_store(&data_dir)
+                                .and_then(|store| store.get(&id))
+                                .map(|t| t.status);
+                            match crate::tasks_cli::prepare_resume_task(&data_dir, &id, now) {
+                                Ok(task) => match background_tx.try_send(task.id.clone()) {
+                                    Ok(()) => format!("resumed {}; queued in background", task.id),
+                                    Err(_) => {
+                                        if let Ok(previous) = previous {
+                                            let _ = crate::tasks_cli::restore_task_status(
+                                                &data_dir, &id, previous, now,
+                                            );
+                                        }
+                                        "background task queue is full; not resumed".to_string()
+                                    }
+                                },
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                    };
+                    ("control:task".to_string(), text)
+                }
+                Command::Goal { action } => {
+                    let now = now_unix();
+                    let text = match action {
+                        GoalAction::Set {
+                            objective,
+                            criteria,
+                        } => {
+                            let budget = pico_store::goals::GoalBudget::new(
+                                pico_store::goals::DEFAULT_GOAL_MAX_TURNS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_SECONDS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_TOKENS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_RETRIES,
+                                now,
+                            );
+                            match crate::goals_cli::set_goal(
+                                &data_dir,
+                                &objective,
+                                &criteria,
+                                budget,
+                                Some(chat_id),
+                                now,
+                            ) {
+                                Ok(goal) => match goal_tx.try_send(goal.id.clone()) {
+                                    Ok(()) => {
+                                        format!(
+                                            "goal {} started with {} criteria; /goal status",
+                                            goal.id,
+                                            goal.criteria.len()
+                                        )
+                                    }
+                                    Err(_) => {
+                                        if let Ok(store) =
+                                            crate::goals_cli::open_store(&data_dir)
+                                        {
+                                            let _ = store.remove(&goal.id);
+                                        }
+                                        "goal worker is busy; try again later".to_string()
+                                    }
+                                },
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                        GoalAction::Status => match crate::goals_cli::status(&data_dir, now) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Pause => match crate::goals_cli::pause(&data_dir, now) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Resume => match crate::goals_cli::resume(&data_dir, now) {
+                            Ok(lines) => {
+                                let goal_id = crate::goals_cli::open_store(&data_dir)
+                                    .ok()
+                                    .and_then(|store| store.current())
+                                    .filter(|g| g.status == pico_store::goals::GoalStatus::Active)
+                                    .map(|g| g.id);
+                                match goal_id {
+                                    Some(id) => match goal_tx.try_send(id) {
+                                        Ok(()) => lines.join("\n"),
+                                        Err(_) => {
+                                            let _ = crate::goals_cli::pause(&data_dir, now);
+                                            "goal worker is busy; goal paused again".to_string()
+                                        }
+                                    },
+                                    None => lines.join("\n"),
+                                }
+                            }
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Clear => match crate::goals_cli::clear(&data_dir) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                    };
+                    ("control:goal".to_string(), text)
+                }
+                Command::Cron { args } => {
+                    let reply =
+                        match run_cron_command(&cron_config, &cron_paths, &args, &cron_turn_tx)
+                            .await
+                        {
+                            Ok(lines) => lines.join("\n"),
+                            Err(message) => message,
+                        };
+                    ("cron:command".to_string(), reply)
+                }
+                Command::Tasks { args } => {
+                    let reply =
+                        match run_tasks_command(&tasks_config, &tasks_paths, &args, &tasks_turn_tx)
+                            .await
+                        {
+                            Ok(lines) => lines.join("\n"),
+                            Err(message) => message,
+                        };
+                    ("tasks:command".to_string(), reply)
                 }
                 Command::Help => (
-                    "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume]"
-                        .to_string(),
+                    "control:help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume] (also /background <prompt> /btw <question> /task status|stop|resume [id] /goal set|status|pause|resume|clear /cron list|add|update|pause|resume|run|remove /tasks board|show|run|block|unblock|approve|deny)".to_string(),
                 ),
                 Command::Unknown(name) => (
-                    "control:unknown",
+                    "control:unknown".to_string(),
                     format!("unknown command /{name}; try /help"),
                 ),
             };
@@ -624,6 +954,9 @@ impl TelegramHandler for DaemonTelegramHandler {
                     chat_id,
                     voice_reply: voice_replies,
                 },
+                scheduled: false,
+                schedule_id: None,
+                budget_tokens: 0,
             };
             match turn_tx.try_send(request) {
                 Ok(()) => {}
@@ -682,6 +1015,8 @@ struct DaemonChatHandler {
     reply_timeout_secs: u64,
     agents: Option<Arc<crate::agent_runs::AgentRunManager>>,
     owner: String,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonChatHandler {
@@ -728,6 +1063,9 @@ impl ChatHandler for DaemonChatHandler {
             prompt: text.to_string(),
             session: Some(self.current_session()),
             notify: TurnNotify::ChatReply { reply: reply_tx },
+            scheduled: false,
+            schedule_id: None,
+            budget_tokens: 0,
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
@@ -762,6 +1100,9 @@ impl ChatHandler for DaemonChatHandler {
         let channel_name = self.channel_name.clone();
         let agents = self.agents.clone();
         let owner = self.owner.clone();
+        let cron_config = self.config.clone();
+        let cron_paths = self.paths.clone();
+        let cron_turn_tx = self.turn_tx.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -808,15 +1149,32 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::Cron { args } => {
+                    match run_cron_command(&cron_config, &cron_paths, &args, &cron_turn_tx).await {
+                        Ok(lines) => lines.join("\n"),
+                        Err(message) => message,
+                    }
+                }
+                Command::Tasks { args } => {
+                    match run_tasks_command(&cron_config, &cron_paths, &args, &cron_turn_tx).await {
+                        Ok(lines) => lines.join("\n"),
+                        Err(message) => message,
+                    }
+                }
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume]"
-                        .to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume] /cron /tasks".to_string()
                 }
                 Command::Verbose { .. } => {
                     "progress verbosity is configured per Telegram chat".to_string()
                 }
                 Command::Streaming { .. } => {
                     "streaming progress is configured per Telegram chat".to_string()
+                }
+                Command::Background { .. }
+                | Command::Btw { .. }
+                | Command::Task { .. }
+                | Command::Goal { .. } => {
+                    "background tasks, side questions and goals are available in the Telegram private chat".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
@@ -862,6 +1220,9 @@ struct TelegramTaskArgs {
     paths: RuntimePaths,
     turn_tx: mpsc::Sender<TurnRequest>,
     outbox_tx: mpsc::Sender<OutboxCommand>,
+    background_tx: mpsc::Sender<String>,
+    background_cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    goal_tx: mpsc::Sender<String>,
     session: Arc<Mutex<String>>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
@@ -878,6 +1239,9 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         paths,
         turn_tx,
         outbox_tx,
+        background_tx,
+        background_cancels,
+        goal_tx,
         session,
         active_cancel,
         status,
@@ -913,6 +1277,12 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
     let mut handler = DaemonTelegramHandler {
         turn_tx,
         outbox_tx,
+        background_tx,
+        background_cancels,
+        goal_tx,
+        config: config.clone(),
+        paths: paths.clone(),
+        btw_runner: None,
         chat_id: config.telegram.chat_id,
         session,
         active_cancel,
@@ -1154,6 +1524,8 @@ struct DaemonSchedulerHandler {
     turn_tx: mpsc::Sender<TurnRequest>,
     daily_prompt: Option<String>,
     status: Arc<Mutex<StatusSnapshot>>,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl SchedulerHandler for DaemonSchedulerHandler {
@@ -1165,6 +1537,8 @@ impl SchedulerHandler for DaemonSchedulerHandler {
             turn_tx,
             daily_prompt,
             status,
+            config,
+            paths,
         } = self;
         Box::pin(async move {
             match run.kind {
@@ -1188,6 +1562,38 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                     Ok(())
                 }
                 JobKind::Model => {
+                    if let Some(schedule_id) = run.job_id.strip_prefix("user:") {
+                        let store = crate::cron_cli::ScheduleStore::open(&paths.schedules_path)
+                            .map_err(|e| format!("schedule store: {e}"))?;
+                        let schedule = store
+                            .get(schedule_id)
+                            .map_err(|e| format!("schedule {schedule_id:?}: {e}"))?
+                            .clone();
+                        if !schedule.runnable() {
+                            return Ok(());
+                        }
+                        if schedule.notify_chat_id != config.telegram.chat_id {
+                            return Err(
+                                "schedule notification destination is not the authorized owner chat"
+                                    .to_string(),
+                            );
+                        }
+                        let request = TurnRequest {
+                            prompt: schedule.effective_prompt(),
+                            session: Some(schedule.session.clone()),
+                            notify: TurnNotify::TelegramOutbox {
+                                chat_id: schedule.notify_chat_id,
+                                voice_reply: false,
+                            },
+                            scheduled: true,
+                            schedule_id: Some(schedule.id.clone()),
+                            budget_tokens: schedule.budget_tokens,
+                        };
+                        return turn_tx.try_send(request).map_err(|e| match e {
+                            TrySendError::Full(_) => "turn queue is full".to_string(),
+                            TrySendError::Closed(_) => "turn worker is closed".to_string(),
+                        });
+                    }
                     let Some(prompt) = daily_prompt.clone() else {
                         return Ok(());
                     };
@@ -1195,6 +1601,9 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                         prompt,
                         session: Some("scheduler".to_string()),
                         notify: TurnNotify::None,
+                        scheduled: true,
+                        schedule_id: None,
+                        budget_tokens: crate::cron_cli::DEFAULT_BUDGET_TOKENS,
                     };
                     turn_tx.try_send(request).map_err(|e| match e {
                         TrySendError::Full(_) => "turn queue is full".to_string(),
@@ -1273,6 +1682,7 @@ async fn run_scheduler_task(
         daily_job = daily_job.enabled();
     }
     jobs.push(daily_job);
+    let base_jobs = jobs.clone();
     let state = load_scheduler_state(&paths.scheduler_state_path);
     let scheduler = Scheduler::new(jobs, state, SpendCap::new(8, 100_000));
     let mut service = SchedulerService::new(scheduler, 1, clock.clone());
@@ -1288,10 +1698,40 @@ async fn run_scheduler_task(
         turn_tx,
         daily_prompt,
         status: status.clone(),
+        config: config.clone(),
+        paths: paths.clone(),
     };
+    let mut cached_sig: Option<String> = None;
+    let mut prev_schedules: BTreeMap<String, Schedule> = BTreeMap::new();
     loop {
         if stop.is_stopped() {
             break;
+        }
+        // Reload user schedules from the bounded store; rebuild the single
+        // scheduler job list only when the stored schedules changed.
+        let user_schedules = crate::cron_cli::ScheduleStore::open(&paths.schedules_path)
+            .map(|store| store.schedules().to_vec())
+            .unwrap_or_default();
+        let sig = serde_json::to_string(&user_schedules).unwrap_or_default();
+        if cached_sig.as_deref() != Some(sig.as_str()) {
+            let new_map: BTreeMap<String, Schedule> = user_schedules
+                .iter()
+                .map(|s| (s.id.clone(), s.schedule.clone()))
+                .collect();
+            for (id, sched) in &new_map {
+                if let Some(old) = prev_schedules.get(id) {
+                    if old != sched {
+                        service
+                            .scheduler_mut()
+                            .clear_job_state(&format!("user:{id}"));
+                    }
+                }
+            }
+            let mut all_jobs = base_jobs.clone();
+            all_jobs.extend(crate::cron_cli::jobs_for_schedules(&user_schedules));
+            service.scheduler_mut().set_jobs(all_jobs);
+            prev_schedules = new_map;
+            cached_sig = Some(sig);
         }
         let _report = service.tick_once(&mut handler).await;
         if let Err(err) = save_scheduler_state(&paths.scheduler_state_path, service.state()) {
@@ -1516,6 +1956,9 @@ async fn run_turn_worker(
             (Some(bot), Some(chat_id)) => Some(spawn_telegram_activity(bot.clone(), chat_id)),
             _ => None,
         };
+        let scheduled = request.scheduled;
+        let budget_tokens = request.budget_tokens;
+        let schedule_id = request.schedule_id.clone();
         let progress = match (&telegram_bot, telegram_chat) {
             (Some(bot), Some(chat_id)) => {
                 let settings = progress_settings
@@ -1530,13 +1973,35 @@ async fn run_turn_worker(
             }
             _ => None,
         };
-        let extras = TurnExtras {
-            attachments: None,
-            mcp: mcp.clone(),
-            preconnected_mcp: true,
-            channel: "daemon".to_string(),
-            refresh: refresh.clone(),
-            agent_runs: Some(Arc::clone(&agent_runs)),
+        let extras = if scheduled {
+            // Scheduled/manual runs never inherit consequential tools, MCP,
+            // hooks or approval-free write access.
+            TurnExtras {
+                attachments: None,
+                mcp: None,
+                preconnected_mcp: true,
+                channel: "cron".to_string(),
+                refresh: None,
+                step_hooks: None,
+                agent_runs: None,
+            }
+        } else {
+            TurnExtras {
+                attachments: None,
+                mcp: mcp.clone(),
+                preconnected_mcp: true,
+                channel: "daemon".to_string(),
+                refresh: refresh.clone(),
+                step_hooks: None,
+                agent_runs: Some(Arc::clone(&agent_runs)),
+            }
+        };
+        let scoped_config;
+        let (turn_config, write_gate) = if scheduled {
+            scoped_config = crate::cron_cli::scheduled_config(&config, budget_tokens);
+            (&scoped_config, WriteGate::Denied)
+        } else {
+            (&config, WriteGate::Broker(broker.clone()))
         };
         let result = {
             let mut on_event = |event: TurnEvent| {
@@ -1551,12 +2016,12 @@ async fn run_turn_worker(
                 }
             };
             execute_turn_events(
-                &config,
+                turn_config,
                 &paths,
                 request.session.as_deref(),
                 &request.prompt,
                 Some(cancel),
-                WriteGate::Broker(broker.clone()),
+                write_gate,
                 extras,
                 &mut on_event,
             )
@@ -1591,6 +2056,14 @@ async fn run_turn_worker(
             Ok(report) => report.notices.clone(),
             Err(err) => err.notices.clone(),
         };
+        let run_ok = result.is_ok();
+        let run_detail = match &result {
+            Ok(report) => report.final_text.clone(),
+            Err(err) => format!("{}: {}", err.kind, err.message),
+        };
+        if let Some(id) = &schedule_id {
+            crate::cron_cli::record_run_result(&config, &paths, id, run_ok, &run_detail);
+        }
         for notice in &notices {
             eprintln!("notice: {notice}");
         }
@@ -1765,6 +2238,7 @@ fn channel_state_path(paths: &RuntimePaths, name: &str) -> PathBuf {
 fn make_chat_handler(
     channel_name: &str,
     config: &Config,
+    paths: &RuntimePaths,
     turn_tx: &mpsc::Sender<TurnRequest>,
     active_cancel: &Arc<Mutex<Option<CancelToken>>>,
     status: &Arc<Mutex<StatusSnapshot>>,
@@ -1782,6 +2256,8 @@ fn make_chat_handler(
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
         agents: Some(Arc::clone(agents)),
         owner: owner.to_string(),
+        config: config.clone(),
+        paths: paths.clone(),
     }
 }
 
@@ -1936,6 +2412,7 @@ fn start_webhook_channel(
     let handler = make_chat_handler(
         name,
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -1996,6 +2473,7 @@ fn start_polling_channel(
     let handler = make_chat_handler(
         name,
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -2209,6 +2687,7 @@ fn start_irc_channel(
     let handler = make_chat_handler(
         "irc",
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -2350,12 +2829,214 @@ async fn wait_for_shutdown() {
     }
 }
 
+/// Enqueue a task's terminal notification once per dedupe policy.
+async fn notify_task_if_pending(
+    config: &Config,
+    id: &str,
+    outbox_tx: &mpsc::Sender<OutboxCommand>,
+) {
+    let Ok(store) = crate::tasks_cli::open_store(&config.data_dir) else {
+        return;
+    };
+    let Ok(task) = store.get(id) else {
+        return;
+    };
+    if let Some(notice) = crate::tasks_cli::pending_notification(&task) {
+        let incident = format!("task:{}", notice.task_id);
+        if enqueue_outbox(outbox_tx, notice.chat_id, incident, notice.text, false)
+            .await
+            .is_ok()
+        {
+            let _ = crate::tasks_cli::mark_notified(
+                &config.data_dir,
+                &notice.task_id,
+                false,
+                now_unix(),
+            );
+        }
+    }
+}
+
+/// One-shot restart notices for tasks interrupted by a previous process.
+async fn notify_recovered_tasks(config: &Config, outbox_tx: &mpsc::Sender<OutboxCommand>) {
+    let Ok(store) = crate::tasks_cli::open_store(&config.data_dir) else {
+        return;
+    };
+    for task in store.list() {
+        if let Some(notice) = crate::tasks_cli::pending_restart_notice(&task) {
+            let incident = format!("task-restart:{}", notice.task_id);
+            if enqueue_outbox(outbox_tx, notice.chat_id, incident, notice.text, false)
+                .await
+                .is_ok()
+            {
+                let _ = crate::tasks_cli::mark_notified(
+                    &config.data_dir,
+                    &notice.task_id,
+                    true,
+                    now_unix(),
+                );
+            }
+        }
+    }
+}
+
+/// Sequential background task worker. Minimal profile runs one task at a
+/// time; side-effecting tools stay behind the owner approval broker.
+async fn run_background_task_worker(
+    config: Config,
+    paths: RuntimePaths,
+    mut rx: mpsc::Receiver<String>,
+    outbox_tx: mpsc::Sender<OutboxCommand>,
+    broker: Arc<ApprovalBroker>,
+    cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    mut stop: StopToken,
+) {
+    loop {
+        let id = tokio::select! {
+            maybe = rx.recv() => match maybe {
+                Some(id) => id,
+                None => break,
+            },
+            _ = stop.stopped() => break,
+        };
+        let cancel = CancelToken::new();
+        if let Ok(mut guard) = cancels.lock() {
+            guard.insert(id.clone(), cancel.clone());
+        }
+        let result = crate::tasks_cli::run_task_with_cancel(
+            &config,
+            &paths,
+            &id,
+            false,
+            WriteGate::Broker(broker.clone()),
+            Some(cancel),
+        )
+        .await;
+        if let Ok(mut guard) = cancels.lock() {
+            guard.remove(&id);
+        }
+        match result {
+            Ok(_) => eprintln!("tasks: background done id={id}"),
+            Err(err) => eprintln!("tasks: background stopped id={id}: {err}"),
+        }
+        notify_task_if_pending(&config, &id, &outbox_tx).await;
+    }
+}
+
+/// Enqueue the one-shot terminal goal notification (Completed/Failed).
+async fn notify_goal_if_pending(
+    config: &Config,
+    id: &str,
+    outbox_tx: &mpsc::Sender<OutboxCommand>,
+) {
+    let Ok(store) = crate::goals_cli::open_store(&config.data_dir) else {
+        return;
+    };
+    let Ok(goal) = store.get(id) else {
+        return;
+    };
+    if goal.notified {
+        return;
+    }
+    let status = match goal.status {
+        pico_store::goals::GoalStatus::Completed => "completed",
+        pico_store::goals::GoalStatus::Failed => "failed",
+        _ => return,
+    };
+    let Some(chat_id) = goal.notify_chat_id else {
+        return;
+    };
+    let mut text = format!(
+        "goal {} {}: {}",
+        goal.id,
+        status,
+        goal.objective.chars().take(160).collect::<String>()
+    );
+    if let Some(reason) = &goal.failure_reason {
+        text.push_str(&format!(
+            " ({})",
+            reason.chars().take(160).collect::<String>()
+        ));
+    }
+    let incident = format!("goal:{}", goal.id);
+    if enqueue_outbox(outbox_tx, chat_id, incident, text, false)
+        .await
+        .is_ok()
+    {
+        let _ = store.update(id, |g| {
+            g.notified = true;
+            g.updated_at = g.updated_at.max(now_unix());
+        });
+    }
+}
+
+/// Sequential goal worker: advances one bounded criterion turn at a time on
+/// a blocking thread so Telegram polling stays responsive. Side effects stay
+/// denied by the read-only goal runner; the worker cannot change budgets.
+async fn run_goal_worker(
+    config: Config,
+    paths: RuntimePaths,
+    mut rx: mpsc::Receiver<String>,
+    outbox_tx: mpsc::Sender<OutboxCommand>,
+    mut stop: StopToken,
+) {
+    loop {
+        let id = tokio::select! {
+            maybe = rx.recv() => match maybe {
+                Some(id) => id,
+                None => break,
+            },
+            _ = stop.stopped() => break,
+        };
+        loop {
+            if stop.is_stopped() {
+                break;
+            }
+            let cfg = config.clone();
+            let paths_for_turn = paths.clone();
+            let goal_id = id.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let store = crate::goals_cli::open_store(&cfg.data_dir)?;
+                let mut runner = crate::goals_cli::DaemonGoalRunner::new(&cfg, &paths_for_turn);
+                crate::goals_cli::advance_goal(&store, &goal_id, &mut runner, now_unix())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(report)) => {
+                    if report.status == pico_store::goals::GoalStatus::Active {
+                        continue;
+                    }
+                    break;
+                }
+                Ok(Err(err)) => {
+                    eprintln!("goals: worker error id={id}: {err}");
+                    break;
+                }
+                Err(err) => {
+                    eprintln!("goals: worker task failed id={id}: {err}");
+                    break;
+                }
+            }
+        }
+        notify_goal_if_pending(&config, &id, &outbox_tx).await;
+    }
+}
+
 /// Recover tasks left `running` by a previous process before serving starts.
 ///
 /// Logs `tasks: recovered=N` (ids and titles are never printed).
 pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonError> {
     let store = crate::tasks_cli::open_store(&config.data_dir)
         .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
+    let migration = store
+        .migrate_to_current()
+        .map_err(|err| DaemonError::storage(format!("tasks migrate: {err}")))?;
+    if migration.migrated > 0 {
+        eprintln!(
+            "tasks: migrated={} backed_up={}",
+            migration.migrated, migration.backed_up
+        );
+    }
     let recovered = store
         .recover_interrupted()
         .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
@@ -2374,6 +3055,14 @@ pub(crate) fn recover_agents_on_start(config: &Config) -> Result<usize, DaemonEr
         .map_err(|err| DaemonError::storage(format!("agents: {err}")))?;
     let count = recovered.len();
     eprintln!("agents: recovered={count}");
+    Ok(count)
+}
+
+/// Recover workflow nodes left `running` by a previous process.
+pub(crate) fn recover_workflows_on_start(config: &Config) -> Result<usize, DaemonError> {
+    let count = crate::workflow_cli::recover_on_start(config)
+        .map_err(|err| DaemonError::storage(format!("workflows: {err}")))?;
+    eprintln!("workflows: recovered={count}");
     Ok(count)
 }
 
@@ -2413,6 +3102,7 @@ async fn run_daemon_async(
         .map_err(|e| DaemonError::storage(e.to_string()))?;
     recover_tasks_on_start(&config)?;
     recover_agents_on_start(&config)?;
+    recover_workflows_on_start(&config)?;
     let status = Arc::new(Mutex::new(StatusSnapshot::new(&config, &config_path)));
     if let Err(err) = write_status(&paths.status_path, &status.lock().unwrap()) {
         return Err(DaemonError::storage(err));
@@ -2446,6 +3136,11 @@ async fn run_daemon_async(
                 })
             }),
     );
+
+    // Minimal profile: sequential background work, bounded queue depth 1.
+    let (background_tx, background_rx) = mpsc::channel::<String>(1);
+    let background_cancels = Arc::new(Mutex::new(BTreeMap::new()));
+    let (goal_tx, goal_rx) = mpsc::channel::<String>(1);
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
     let progress_settings = Arc::new(Mutex::new(ProgressSettings {
@@ -2458,11 +3153,15 @@ async fn run_daemon_async(
 
     let mut handles = Vec::new();
 
+    // Explicit one-shot notices for background tasks interrupted by a restart.
+    notify_recovered_tasks(&config, &outbox_tx).await;
+
     if config.tasks.auto_resume {
         let cfg = config.clone();
         let task_paths = paths.clone();
         handles.push(tokio::task::spawn_local(async move {
             auto_resume_tasks(&cfg, &task_paths).await;
+            crate::workflow_cli::auto_resume(&cfg, &task_paths).await;
         }));
     }
 
@@ -2476,6 +3175,36 @@ async fn run_daemon_async(
             bot_for_outbox,
             outbox_rx,
             status,
+            stop,
+        )));
+    }
+    {
+        let cfg = config.clone();
+        let paths_for_background = paths.clone();
+        let tx = outbox_tx.clone();
+        let worker_broker = broker.clone();
+        let cancels = background_cancels.clone();
+        let stop = stop_token.clone();
+        handles.push(tokio::task::spawn_local(run_background_task_worker(
+            cfg,
+            paths_for_background,
+            background_rx,
+            tx,
+            worker_broker,
+            cancels,
+            stop,
+        )));
+    }
+    {
+        let cfg = config.clone();
+        let paths_for_goal = paths.clone();
+        let tx = outbox_tx.clone();
+        let stop = stop_token.clone();
+        handles.push(tokio::task::spawn_local(run_goal_worker(
+            cfg,
+            paths_for_goal,
+            goal_rx,
+            tx,
             stop,
         )));
     }
@@ -2534,6 +3263,9 @@ async fn run_daemon_async(
         let active_cancel = active_cancel.clone();
         let telegram_broker = broker.clone();
         let telegram_progress = progress_settings.clone();
+        let background_tx = background_tx.clone();
+        let background_cancels = background_cancels.clone();
+        let goal_tx = goal_tx.clone();
         handles.push(tokio::task::spawn_local(run_telegram_task(
             TelegramTaskArgs {
                 config: cfg,
@@ -2541,6 +3273,9 @@ async fn run_daemon_async(
                 paths: paths_for_tg,
                 turn_tx: turn,
                 outbox_tx: outbox,
+                background_tx,
+                background_cancels,
+                goal_tx,
                 session,
                 active_cancel,
                 status,
@@ -2600,6 +3335,8 @@ async fn run_daemon_async(
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
             agents: Some(agent_runs.clone()),
             owner: channel_cfg.owner_id.clone(),
+            config: config.clone(),
+            paths: paths.clone(),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2903,15 +3640,11 @@ successes_to_close = 4
         let tmp = TempDir::new().unwrap();
         let config = test_config(tmp.path());
         let store = TaskStore::new(crate::tasks_cli::tasks_dir(&config.data_dir)).unwrap();
-        let make = |id: &str, status: TaskStatus, attempts: u32| Task {
-            id: id.to_string(),
-            title: format!("Task {id}"),
-            status,
-            steps: Vec::new(),
-            checkpoint: None,
-            attempts,
-            created_at: 100,
-            updated_at: 100,
+        let make = |id: &str, status: TaskStatus, attempts: u32| {
+            let mut t = Task::new(id, format!("Task {id}"), 100);
+            t.status = status;
+            t.attempts = attempts;
+            t
         };
         store.put(&make("run", TaskStatus::Running, 1)).unwrap();
         store.put(&make("pend", TaskStatus::Pending, 0)).unwrap();
@@ -3035,6 +3768,8 @@ successes_to_close = 4
 
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(4);
+        let (background_tx, _background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, _goal_rx) = mpsc::channel::<String>(1);
         let status = Arc::new(Mutex::new(StatusSnapshot::new(
             &config,
             Path::new("/tmp/config.toml"),
@@ -3042,6 +3777,12 @@ successes_to_close = 4
         let mut handler = DaemonTelegramHandler {
             turn_tx,
             outbox_tx,
+            background_tx,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
+            config: config.clone(),
+            paths: paths.clone(),
+            btw_runner: None,
             chat_id: config.telegram.chat_id,
             session: Arc::new(Mutex::new("telegram".to_string())),
             active_cancel: Arc::new(Mutex::new(None)),
@@ -3093,6 +3834,8 @@ successes_to_close = 4
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let (background_tx, _background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, _goal_rx) = mpsc::channel::<String>(1);
         let status = Arc::new(Mutex::new(StatusSnapshot::new(
             &config,
             Path::new("/tmp/config.toml"),
@@ -3101,6 +3844,12 @@ successes_to_close = 4
         let mut handler = DaemonTelegramHandler {
             turn_tx,
             outbox_tx,
+            background_tx,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
+            config: config.clone(),
+            paths: paths.clone(),
+            btw_runner: None,
             chat_id: config.telegram.chat_id,
             session: Arc::new(Mutex::new("telegram".to_string())),
             active_cancel: Arc::new(Mutex::new(None)),
@@ -3167,6 +3916,211 @@ successes_to_close = 4
         assert!(settings.lock().unwrap().enabled());
     }
 
+    struct FakeSideRunner;
+
+    impl crate::turn_runner::ReadOnlyTurnRunner for FakeSideRunner {
+        fn run(&self, prompt: &str) -> Result<String, String> {
+            assert!(
+                prompt.to_ascii_lowercase().contains("side question"),
+                "{prompt}"
+            );
+            Ok("side answer 42".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_handler_background_task_lifecycle_and_btw() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let (turn_tx, mut turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let (background_tx, mut background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, mut goal_rx) = mpsc::channel::<String>(1);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            background_tx,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
+            config: config.clone(),
+            paths: paths.clone(),
+            btw_runner: Some(Arc::new(FakeSideRunner)),
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("telegram".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker,
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            agents: None,
+            owner: config.telegram.owner_id.to_string(),
+        };
+
+        // /background creates a task bound to the authorized chat and queues it.
+        handler
+            .on_command(Command::Background {
+                prompt: "Summarize disk".to_string(),
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, chat_id, .. } => {
+                assert_eq!(chat_id, 77);
+                text
+            }
+        };
+        assert!(reply.contains("background task"), "{reply}");
+        let task_id = background_rx.try_recv().unwrap();
+        assert!(reply.contains(&task_id), "{reply}");
+        let store = crate::tasks_cli::open_store(&config.data_dir).unwrap();
+        let task = store.get(&task_id).unwrap();
+        assert_eq!(task.notify_chat_id, Some(77));
+        assert_eq!(task.status, pico_store::tasks::TaskStatus::Pending);
+
+        // /task status reports it.
+        handler
+            .on_command(Command::Task {
+                action: TaskAction::Status {
+                    id: Some(task_id.clone()),
+                },
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("status=pending"), "{reply}");
+
+        // /task stop marks paused; /task resume re-queues it.
+        handler
+            .on_command(Command::Task {
+                action: TaskAction::Stop {
+                    id: task_id.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("stopped"), "{reply}");
+        assert_eq!(
+            store.get(&task_id).unwrap().status,
+            pico_store::tasks::TaskStatus::Paused
+        );
+        handler
+            .on_command(Command::Task {
+                action: TaskAction::Resume {
+                    id: task_id.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("resumed"), "{reply}");
+        assert_eq!(background_rx.try_recv().unwrap(), task_id);
+
+        // /btw does not touch the active turn queue and replies via outbox.
+        assert!(turn_rx.try_recv().is_err());
+        handler
+            .on_command(Command::Btw {
+                question: "what is 6*7?".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(turn_rx.try_recv().is_err());
+        let reply = tokio::time::timeout(Duration::from_secs(5), outbox_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match reply {
+            OutboxCommand::Enqueue { text, chat_id, .. } => {
+                assert_eq!(chat_id, 77);
+                assert!(text.contains("btw: side answer 42"), "{text}");
+            }
+        }
+
+        // /goal set|status|pause|resume|clear with explicit criteria.
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Set {
+                    objective: "Ship docs".to_string(),
+                    criteria: vec!["tests pass".to_string(), "README updated".to_string()],
+                },
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("goal "), "{reply}");
+        let goal_id = goal_rx.try_recv().unwrap();
+        let goal_store = crate::goals_cli::open_store(&config.data_dir).unwrap();
+        let goal = goal_store.get(&goal_id).unwrap();
+        assert_eq!(goal.criteria.len(), 2);
+        assert_eq!(goal.notify_chat_id, Some(77));
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Status,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("status=active"), "{reply}");
+        assert!(reply.contains("missing: tests pass"), "{reply}");
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Pause,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("paused"), "{reply}");
+        assert_eq!(
+            goal_store.get(&goal_id).unwrap().status,
+            pico_store::goals::GoalStatus::Paused
+        );
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Resume,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("resumed"), "{reply}");
+        assert_eq!(goal_rx.try_recv().unwrap(), goal_id);
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Clear,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("cleared goal"), "{reply}");
+        assert!(goal_store.current().is_none());
+    }
+
     #[tokio::test]
     async fn telegram_agents_command_lists_shows_and_scopes_same_registry() {
         use crate::agent_runs::{AgentRunRecord, AgentRunStatus};
@@ -3205,6 +4159,8 @@ successes_to_close = 4
 
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let (background_tx, _background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, _goal_rx) = mpsc::channel::<String>(1);
         let status = Arc::new(Mutex::new(StatusSnapshot::new(
             &config,
             Path::new("/tmp/config.toml"),
@@ -3212,6 +4168,12 @@ successes_to_close = 4
         let mut handler = DaemonTelegramHandler {
             turn_tx,
             outbox_tx,
+            background_tx,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
+            config: config.clone(),
+            paths: paths.clone(),
+            btw_runner: None,
             chat_id: config.telegram.chat_id,
             session: Arc::new(Mutex::new("telegram".to_string())),
             active_cancel: Arc::new(Mutex::new(None)),

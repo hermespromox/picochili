@@ -34,16 +34,18 @@ pub use outbox::{
 };
 pub use runtime::{parse_retry_after, BoxFuture, StopHandle, StopToken};
 pub use scheduler::{
-    DueBatch, DueRun, Job, JobKind, Requests, Schedule, Scheduler, SchedulerState, SpendCap, Tokens,
+    format_utc, CronExpr, DueBatch, DueRun, Job, JobKind, MissedPolicy, Requests, Schedule,
+    Scheduler, SchedulerState, SpendCap, TimeZone, Tokens, MAX_CRON_EXPR_BYTES,
 };
 pub use scheduler_service::{ScheduledRun, SchedulerHandler, SchedulerService, TickReport};
 pub use telegram::{
     chunk_text, parse_approval_command, parse_command, progress_loop, utf16_len, AgentsCommand,
     ApprovalCommand, ApprovalParse, BatchOutcome, Chat, ChatKind, Command, DedupeStore,
-    DeliveryReport, IgnoreReason, Message, PollReport, ProgressEvent, ProgressHandle,
+    DeliveryReport, GoalAction, IgnoreReason, Message, PollReport, ProgressEvent, ProgressHandle,
     ProgressOutcome, ProgressSettings, ProgressVerbosity, RawUpdate, RejectionKind, StoreError,
-    TelegramApi, TelegramHandler, TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus,
-    UpdateStore, User, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT, DEFAULT_MAX_UPDATE_BYTES,
-    MAX_AGENTS_STEER_BYTES, MAX_AGENT_RUN_ID_BYTES, MAX_APPROVAL_NONCE_BYTES,
-    MAX_PROGRESS_BODY_UTF16, MAX_TOOL_SUMMARY_LINES, TELEGRAM_MAX_UTF16,
+    TaskAction, TelegramApi, TelegramHandler, TelegramProcessor, TelegramService, UpdateHandler,
+    UpdateStatus, UpdateStore, User, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT,
+    DEFAULT_MAX_UPDATE_BYTES, MAX_AGENTS_STEER_BYTES, MAX_AGENT_RUN_ID_BYTES,
+    MAX_APPROVAL_NONCE_BYTES, MAX_COMMAND_ARGUMENT_BYTES, MAX_PROGRESS_BODY_UTF16,
+    MAX_TOOL_SUMMARY_LINES, TELEGRAM_MAX_UTF16,
 };

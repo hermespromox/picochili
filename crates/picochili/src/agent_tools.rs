@@ -131,6 +131,9 @@ impl AgentTools {
     }
 
     fn execute_inner(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        if name == "schedule_manage" {
+            return self.execute_schedule_manage(arguments_json);
+        }
         if name == "delegate" {
             if !self.subagent_enabled {
                 return ToolOutcome::Denied("sub-agent tool is disabled".to_string());
@@ -222,6 +225,218 @@ fn outcome_json(outcome: &ToolOutcome) -> serde_json::Value {
     }
 }
 
+/// Schema for the policy-filtered scheduler management tool.
+fn schedule_manage_spec() -> ToolSpec {
+    ToolSpec::new(
+        "schedule_manage",
+        "Manage bounded user schedules (list/add/update/pause/resume/confirm/remove). \
+Notifications are always delivered to the configured owner chat; schedules that request \
+consequential external actions must be confirmed and still run with read-only tools.",
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "show", "add", "update", "pause", "resume", "confirm", "remove"]},
+                "id": {"type": "string"},
+                "prompt": {"type": "string"},
+                "every": {"type": "integer"},
+                "daily": {"type": "string"},
+                "cron": {"type": "string"},
+                "tz": {"type": "string"},
+                "session": {"type": "string"},
+                "skills": {"type": "array", "items": {"type": "string"}},
+                "budget_tokens": {"type": "integer"},
+                "missed": {"type": "string", "enum": ["catchup", "skip"]},
+                "external": {"type": "boolean"},
+                "confirm": {"type": "boolean"},
+                "disabled": {"type": "boolean"}
+            },
+            "required": ["action"]
+        }),
+    )
+}
+
+fn json_string_list(value: Option<&serde_json::Value>) -> Result<Option<Vec<String>>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str() else {
+                    return Err("skills must be an array of strings".to_string());
+                };
+                out.push(text.to_string());
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err("skills must be an array of strings".to_string()),
+    }
+}
+
+impl AgentTools {
+    /// Policy-filtered scheduler management tool. It can only touch the
+    /// bounded schedule store, only targets the authorized owner chat, forces
+    /// confirmation for external actions and never grants tools/permissions.
+    fn execute_schedule_manage(&self, arguments_json: &str) -> ToolOutcome {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return ToolOutcome::Denied("scheduler management is unavailable".to_string());
+        };
+        let value: serde_json::Value = match serde_json::from_str(arguments_json) {
+            Ok(value) => value,
+            Err(_) => return ToolOutcome::Err("invalid JSON arguments".to_string()),
+        };
+        let action = value.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(requested) = value.get("notify_chat_id").and_then(|v| v.as_i64()) {
+            if requested != config.telegram.chat_id {
+                return ToolOutcome::Denied(
+                    "notification destination must be the configured owner chat".to_string(),
+                );
+            }
+        }
+        let result = match action {
+            "list" => crate::cron_cli::list(config, paths),
+            "show" => match value.get("id").and_then(|v| v.as_str()) {
+                Some(id) => crate::cron_cli::show(config, paths, id),
+                None => Err(crate::cron_cli::CronError::Invalid(
+                    "show requires id".to_string(),
+                )),
+            },
+            "add" => {
+                let external = value
+                    .get("external")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let confirm = value
+                    .get("confirm")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let skills = match json_string_list(value.get("skills")) {
+                    Ok(skills) => skills.unwrap_or_default(),
+                    Err(message) => return ToolOutcome::Err(message),
+                };
+                let missed = match value.get("missed").and_then(|v| v.as_str()) {
+                    Some(text) => match crate::cron_cli::parse_missed(text) {
+                        Ok(policy) => Some(policy),
+                        Err(message) => return ToolOutcome::Err(message),
+                    },
+                    None => None,
+                };
+                let spec = crate::cron_cli::AddSpec {
+                    id: value.get("id").and_then(|v| v.as_str()).map(str::to_string),
+                    prompt: value
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    every: value.get("every").and_then(|v| v.as_u64()),
+                    daily: value
+                        .get("daily")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    cron: value
+                        .get("cron")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    tz: value.get("tz").and_then(|v| v.as_str()).map(str::to_string),
+                    session: value
+                        .get("session")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    skills,
+                    notify_chat_id: None,
+                    budget_tokens: value.get("budget_tokens").and_then(|v| v.as_u64()),
+                    missed,
+                    external,
+                    confirm,
+                    disabled: value
+                        .get("disabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                };
+                crate::cron_cli::add_from_spec(config, paths, &spec)
+            }
+            "update" => {
+                let Some(id) = value.get("id").and_then(|v| v.as_str()) else {
+                    return ToolOutcome::Err("update requires id".to_string());
+                };
+                let skills = match json_string_list(value.get("skills")) {
+                    Ok(skills) => skills,
+                    Err(message) => return ToolOutcome::Err(message),
+                };
+                let missed = match value.get("missed").and_then(|v| v.as_str()) {
+                    Some(text) => match crate::cron_cli::parse_missed(text) {
+                        Ok(policy) => Some(policy),
+                        Err(message) => return ToolOutcome::Err(message),
+                    },
+                    None => None,
+                };
+                let spec = crate::cron_cli::UpdateSpec {
+                    prompt: value
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    every: value.get("every").and_then(|v| v.as_u64()),
+                    daily: value
+                        .get("daily")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    cron: value
+                        .get("cron")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    tz: value.get("tz").and_then(|v| v.as_str()).map(str::to_string),
+                    session: value
+                        .get("session")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    skills,
+                    notify_chat_id: None,
+                    budget_tokens: value.get("budget_tokens").and_then(|v| v.as_u64()),
+                    missed,
+                    external: value.get("external").and_then(|v| v.as_bool()),
+                    confirm: value
+                        .get("confirm")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    disabled: value.get("disabled").and_then(|v| v.as_bool()),
+                };
+                crate::cron_cli::update_from_spec(config, paths, id, &spec)
+            }
+            "pause" => match value.get("id").and_then(|v| v.as_str()) {
+                Some(id) => crate::cron_cli::pause(config, paths, id),
+                None => Err(crate::cron_cli::CronError::Invalid(
+                    "pause requires id".to_string(),
+                )),
+            },
+            "resume" => match value.get("id").and_then(|v| v.as_str()) {
+                Some(id) => crate::cron_cli::resume(config, paths, id),
+                None => Err(crate::cron_cli::CronError::Invalid(
+                    "resume requires id".to_string(),
+                )),
+            },
+            "confirm" => match value.get("id").and_then(|v| v.as_str()) {
+                Some(id) => crate::cron_cli::confirm(config, paths, id),
+                None => Err(crate::cron_cli::CronError::Invalid(
+                    "confirm requires id".to_string(),
+                )),
+            },
+            "remove" => match value.get("id").and_then(|v| v.as_str()) {
+                Some(id) => crate::cron_cli::remove(config, paths, id),
+                None => Err(crate::cron_cli::CronError::Invalid(
+                    "remove requires id".to_string(),
+                )),
+            },
+            other => Err(crate::cron_cli::CronError::Invalid(format!(
+                "unsupported schedule_manage action {other:?}"
+            ))),
+        };
+        match result {
+            Ok(lines) => ToolOutcome::Ok(lines.join("\n")),
+            Err(crate::cron_cli::CronError::Invalid(message)) => ToolOutcome::Err(message),
+            Err(other) => ToolOutcome::Err(other.to_string()),
+        }
+    }
+}
+
 impl ToolExecutor for AgentTools {
     fn specs(&self) -> Vec<ToolSpec> {
         let mut specs = self.workspace.specs();
@@ -254,6 +469,9 @@ impl ToolExecutor for AgentTools {
         if self.subagent_enabled {
             specs.push(delegate_spec());
             specs.push(crate::agent_runs::agents_tool_spec());
+        }
+        if self.config.is_some() && self.paths.is_some() {
+            specs.push(schedule_manage_spec());
         }
         specs
     }
@@ -761,6 +979,62 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
         // Invalid arguments are tool errors, not network activity.
         assert!(matches!(
             enabled.execute("delegate_agents", r#"{"agents":[]}"#),
+            ToolOutcome::Err(_)
+        ));
+    }
+
+    #[test]
+    fn schedule_manage_tool_is_policy_filtered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&tools)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "schedule_manage"), "{names:?}");
+
+        // Owner chat add succeeds and lists next run + timezone.
+        let outcome = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"s1","prompt":"check disk","every":60,"budget_tokens":64}"#,
+        );
+        match outcome {
+            ToolOutcome::Ok(text) => {
+                assert!(text.contains("added schedule s1"), "{text}");
+                assert!(text.contains("next run:"), "{text}");
+                assert!(text.contains("UTC"), "{text}");
+            }
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        // Unauthorized notification destination is denied by policy.
+        let denied = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"s2","prompt":"x","every":60,"notify_chat_id":999}"#,
+        );
+        assert!(matches!(denied, ToolOutcome::Denied(_)), "{denied:?}");
+        // Consequential external-action schedules are paused until confirmed.
+        let outcome = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"ext","prompt":"restart service","every":60,"external":true}"#,
+        );
+        match outcome {
+            ToolOutcome::Ok(text) => assert!(text.contains("confirmation required"), "{text}"),
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        assert!(matches!(
+            tools.execute("schedule_manage", r#"{"action":"resume","id":"ext"}"#,),
+            ToolOutcome::Err(_)
+        ));
+        let confirmed = tools.execute("schedule_manage", r#"{"action":"confirm","id":"ext"}"#);
+        match confirmed {
+            ToolOutcome::Ok(text) => assert!(text.contains("enabled"), "{text}"),
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        // Tool cannot grant arbitrary actions.
+        assert!(matches!(
+            tools.execute("schedule_manage", r#"{"action":"grant_admin"}"#),
             ToolOutcome::Err(_)
         ));
     }

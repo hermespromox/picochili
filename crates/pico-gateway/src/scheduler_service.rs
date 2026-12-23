@@ -57,6 +57,10 @@ impl SchedulerService {
         self.scheduler.spend()
     }
 
+    pub fn scheduler_mut(&mut self) -> &mut Scheduler {
+        &mut self.scheduler
+    }
+
     pub fn state(&self) -> &crate::scheduler::SchedulerState {
         self.scheduler.state()
     }

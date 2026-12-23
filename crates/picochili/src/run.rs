@@ -26,7 +26,7 @@ use pico_wire::attach::UserContent;
 use serde_json::{json, Value};
 
 use crate::adapters::{build_model_client_for, http_client_with_ca, StoreSearch};
-use crate::agent_tools::{build_agent_tools, build_agent_tools_with_mcp, AgentTools};
+use crate::agent_tools::{build_agent_tools, build_agent_tools_with_mcp};
 use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::exit::ExitCode;
@@ -519,6 +519,7 @@ pub async fn execute_turn_with(
             channel: "cli".to_string(),
             refresh: None,
             agent_runs: None,
+            step_hooks: None,
         },
         &mut |_| {},
         None,
@@ -526,46 +527,18 @@ pub async fn execute_turn_with(
     .await
 }
 
-/// Extra per-turn wiring shared by `run`, `tui` and the daemon.
-pub struct TurnExtras {
-    pub attachments: Option<UserContent>,
-    pub mcp: Option<McpRuntime>,
-    /// When true, use `mcp` as-is (even `None`) instead of connecting now.
-    pub preconnected_mcp: bool,
-    pub channel: String,
-    /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
-    pub refresh: Option<Arc<SemanticRefresher>>,
-    /// Shared child agent-run registry (daemon/TUI).
-    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
+/// Observer invoked around every tool dispatch so task runs can write durable
+/// step checkpoints before the side effect and after the result.
+pub trait ToolStepHooks {
+    /// Called before dispatch; returns an opaque step token.
+    fn before_tool(&mut self, name: &str, arguments_json: &str) -> Option<usize>;
+    /// Called after dispatch with the bounded outcome text.
+    fn after_tool(&mut self, token: Option<usize>, name: &str, ok: bool, outcome_text: &str);
 }
 
-impl TurnExtras {
-    pub fn for_channel(channel: &str) -> Self {
-        Self {
-            attachments: None,
-            mcp: None,
-            preconnected_mcp: false,
-            channel: channel.to_string(),
-            refresh: None,
-            agent_runs: None,
-        }
-    }
-}
-
-/// Compact progress events forwarded to interactive surfaces (Telegram).
-/// Only visible answer text and tool lifecycle names are emitted: never hidden
-/// prompts, chain-of-thought fields or raw tool arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TurnEvent {
-    TextDelta(String),
-    ToolStarted { name: String },
-    ToolSucceeded { name: String },
-    ToolFailed { name: String },
-}
-
-/// Wraps the concrete tool executor to report tool lifecycle around dispatch.
 struct ObservedTools<'a, 'b> {
-    inner: &'a mut AgentTools,
+    inner: &'a mut dyn ToolExecutor,
+    hooks: Option<Box<dyn ToolStepHooks>>,
     observer: Option<&'b mut dyn FnMut(TurnEvent)>,
 }
 
@@ -575,6 +548,10 @@ impl ToolExecutor for ObservedTools<'_, '_> {
     }
 
     fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        let token = self
+            .hooks
+            .as_deref_mut()
+            .and_then(|h| h.before_tool(name, arguments_json));
         if let Some(observer) = self.observer.as_deref_mut() {
             observer(TurnEvent::ToolStarted {
                 name: name.to_string(),
@@ -592,8 +569,51 @@ impl ToolExecutor for ObservedTools<'_, '_> {
             };
             observer(event);
         }
+        if let Some(hooks) = self.hooks.as_deref_mut() {
+            hooks.after_tool(token, name, !outcome.is_denied(), outcome.text());
+        }
         outcome
     }
+}
+
+/// Extra per-turn wiring shared by `run`, `tui` and the daemon.
+pub struct TurnExtras {
+    pub attachments: Option<UserContent>,
+    pub mcp: Option<McpRuntime>,
+    /// When true, use `mcp` as-is (even `None`) instead of connecting now.
+    pub preconnected_mcp: bool,
+    pub channel: String,
+    /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
+    pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional durable step-checkpoint observer around tool dispatch.
+    pub step_hooks: Option<Box<dyn ToolStepHooks>>,
+    /// Shared child agent-run registry (daemon/TUI/CLI).
+    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
+}
+
+impl TurnExtras {
+    pub fn for_channel(channel: &str) -> Self {
+        Self {
+            attachments: None,
+            mcp: None,
+            preconnected_mcp: false,
+            channel: channel.to_string(),
+            refresh: None,
+            step_hooks: None,
+            agent_runs: None,
+        }
+    }
+}
+
+/// Compact progress events forwarded to interactive surfaces (Telegram).
+/// Only visible answer text and tool lifecycle names are emitted: never hidden
+/// prompts, chain-of-thought fields or raw tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEvent {
+    TextDelta(String),
+    ToolStarted { name: String },
+    ToolSucceeded { name: String },
+    ToolFailed { name: String },
 }
 
 struct EventBridge<'a> {
@@ -682,6 +702,15 @@ async fn execute_turn_core(
             pico_agent::context::MAX_USER_INPUT_BYTES
         )));
     }
+    let TurnExtras {
+        attachments,
+        mcp,
+        preconnected_mcp,
+        channel,
+        refresh,
+        mut step_hooks,
+        agent_runs,
+    } = extras;
     let session = match session {
         Some(id) => {
             if let Err((exit, kind, message)) = validate_session_id(id) {
@@ -689,7 +718,7 @@ async fn execute_turn_core(
             }
             id.to_string()
         }
-        None => generate_session_id(&extras.channel),
+        None => generate_session_id(&channel),
     };
     bundle_paths(paths).map_err(|e| RunError::storage(e.to_string()))?;
 
@@ -713,13 +742,13 @@ async fn execute_turn_core(
     );
     let window = prepare_context_window(config, paths, &session, history, &limits)?;
 
-    let mut tools = if extras.preconnected_mcp {
-        build_agent_tools_with_mcp(config, paths, write_gate, extras.mcp)?
+    let mut tools = if preconnected_mcp {
+        build_agent_tools_with_mcp(config, paths, write_gate, mcp)?
     } else {
         build_agent_tools(config, paths, write_gate)?
     };
     tools.set_session(session.clone());
-    if let Some(manager) = &extras.agent_runs {
+    if let Some(manager) = &agent_runs {
         tools.set_agent_runs(Arc::clone(manager));
     }
     let hooks = if config.hooks.hooks.is_empty() {
@@ -733,7 +762,7 @@ async fn execute_turn_core(
     };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnStart {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
         });
     }
@@ -781,7 +810,7 @@ async fn execute_turn_core(
 
     let http =
         http_client_with_ca(config.provider.ca_file.as_deref()).map_err(RunError::upstream)?;
-    let model = build_model_client_for(config, &http, extras.attachments)
+    let model = build_model_client_for(config, &http, attachments)
         .await
         .map_err(RunError::upstream)?;
 
@@ -800,12 +829,13 @@ async fn execute_turn_core(
         let mut observed = ObservedTools {
             inner: &mut tools,
             observer: tool_observer,
+            hooks: step_hooks.take(),
         };
         run_turn(model.as_ref(), &mut observed, input, on_event).await
     };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnEnd {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
             ok: outcome.terminal == pico_agent::terminal::COMPLETED,
         });
@@ -833,7 +863,7 @@ async fn execute_turn_core(
     if outcome.terminal == pico_agent::terminal::COMPLETED {
         // Schedule a debounced background semantic re-index; never block the
         // reply path on embeddings or disk I/O.
-        match &extras.refresh {
+        match &refresh {
             Some(refresher) => refresher.schedule(),
             None => {
                 if let Some(refresher) = SemanticRefresher::from_config(config, paths) {
@@ -1002,6 +1032,7 @@ storage_mib = 4
             let mut observed = ObservedTools {
                 inner: &mut tools,
                 observer: Some(&mut observer),
+                hooks: None,
             };
             let ok = observed.execute("read_file", r#"{"path":"hello.txt"}"#);
             assert!(matches!(ok, ToolOutcome::Ok(_)), "{ok:?}");

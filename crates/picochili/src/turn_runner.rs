@@ -96,6 +96,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             channel,
                             refresh,
                             agent_runs: None,
+                            step_hooks: None,
                         },
                         &mut on_event,
                     );

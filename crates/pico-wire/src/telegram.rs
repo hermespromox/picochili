@@ -21,6 +21,22 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "agents",
         "Child agents: /agents list|show|stop|steer|resume",
     ),
+    (
+        "background",
+        "Run a task in the background: /background <prompt>",
+    ),
+    (
+        "btw",
+        "Ask a side question without interrupting active work",
+    ),
+    (
+        "task",
+        "Background task status/stop/resume: /task status|stop|resume [id]",
+    ),
+    (
+        "goal",
+        "Standing goal: /goal set <objective> | <criteria> | status|pause|resume|clear",
+    ),
     ("help", "Show available commands"),
 ];
 

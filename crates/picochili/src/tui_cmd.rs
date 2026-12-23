@@ -183,6 +183,7 @@ impl ChatBackend for TuiBackend {
             channel: "tui".to_string(),
             refresh: self.refresh.clone(),
             agent_runs: Some(Arc::clone(&self.agent_runs)),
+            step_hooks: None,
         };
         let result = self.runtime.block_on(execute_turn_streaming(
             &self.config,

@@ -9,6 +9,7 @@
 pub mod attachments;
 pub mod error;
 pub mod fsutil;
+pub mod goals;
 pub mod import;
 mod import_apply;
 mod import_scan;
@@ -25,6 +26,7 @@ pub mod store;
 pub mod summary;
 pub mod tasks;
 pub mod time;
+pub mod workflow;
 
 pub use attachments::{AttachmentMeta, AttachmentStore, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_LIST};
 pub use error::StoreError;
