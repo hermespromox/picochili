@@ -138,11 +138,17 @@ fn chunk_text(text: &str, max_bytes: usize) -> Vec<String> {
     chunks
 }
 
-fn push_markdown_docs(docs: &mut Vec<SemanticDoc>, prefix: &str, content: &str, source: &str) {
+fn push_markdown_docs(
+    docs: &mut Vec<SemanticDoc>,
+    prefix: &str,
+    content: &str,
+    source: &str,
+    tombstones: &[crate::memory_cli::Tombstone],
+) {
     let mut index = 0usize;
     for paragraph in content.split("\n\n") {
         let trimmed = paragraph.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || crate::memory_cli::is_tombstoned(tombstones, trimmed) {
             continue;
         }
         for chunk in chunk_text(trimmed, MAX_TEXT_BYTES) {
@@ -165,6 +171,7 @@ pub fn collect_documents(
     paths: &RuntimePaths,
 ) -> Result<Vec<SemanticDoc>, String> {
     let mut docs = Vec::new();
+    let tombstones = crate::memory_cli::load_tombstones(paths).map_err(|e| e.to_string())?;
     for (prefix, path, source) in [
         ("memory:MEMORY", &paths.memory_md, "memory"),
         ("memory:USER", &paths.user_md, "user"),
@@ -174,7 +181,7 @@ pub fn collect_documents(
         }
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        push_markdown_docs(&mut docs, prefix, &content, source);
+        push_markdown_docs(&mut docs, prefix, &content, source, &tombstones);
     }
 
     if paths.sessions_dir.is_dir() && docs.len() < MAX_DOCS {
@@ -199,7 +206,8 @@ pub fn collect_documents(
                 .into_iter()
                 .enumerate()
             {
-                if chunk.trim().is_empty() {
+                if chunk.trim().is_empty() || crate::memory_cli::is_tombstoned(&tombstones, &chunk)
+                {
                     continue;
                 }
                 if docs.len() >= MAX_DOCS {

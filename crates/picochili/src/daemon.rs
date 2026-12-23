@@ -326,6 +326,8 @@ struct DaemonTelegramHandler {
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonTelegramHandler {
@@ -411,6 +413,9 @@ impl TelegramHandler for DaemonTelegramHandler {
         let progress_settings = self.progress_settings.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
+        let owner = self.config.telegram.owner_id.to_string();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -493,9 +498,39 @@ impl TelegramHandler for DaemonTelegramHandler {
                 }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills"
                         .to_string(),
                 ),
+                Command::Compact => {
+                    let text = match crate::run::compact_session(
+                        &compact_config,
+                        &compact_paths,
+                        &current,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    };
+                    ("control:compact", text)
+                }
+                Command::Memory { args } => {
+                    let text = match crate::memory_cli::handle_command(
+                        &compact_config,
+                        &compact_paths,
+                        &owner,
+                        &args,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("memory failed: {err}"),
+                    };
+                    ("control:memory", text)
+                }
+                Command::Skills { args } => {
+                    let text = match crate::skills_cli::handle_command(&compact_paths, &args) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("skills failed: {err}"),
+                    };
+                    ("control:skills", text)
+                }
                 Command::Unknown(name) => (
                     "control:unknown",
                     format!("unknown command /{name}; try /help"),
@@ -665,6 +700,8 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonChatHandler {
@@ -743,6 +780,9 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
+        let owner = self.config.telegram.owner_id.to_string();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -784,7 +824,7 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills"
                         .to_string()
                 }
                 Command::Verbose { .. } => {
@@ -793,6 +833,25 @@ impl ChatHandler for DaemonChatHandler {
                 Command::Streaming { .. } => {
                     "streaming progress is configured per Telegram chat".to_string()
                 }
+                Command::Compact => {
+                    match crate::run::compact_session(&compact_config, &compact_paths, &current) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    }
+                }
+                Command::Memory { args } => match crate::memory_cli::handle_command(
+                    &compact_config,
+                    &compact_paths,
+                    &owner,
+                    &args,
+                ) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("memory failed: {err}"),
+                },
+                Command::Skills { args } => match crate::skills_cli::handle_command(&compact_paths, &args) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("skills failed: {err}"),
+                },
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))
@@ -894,6 +953,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
         progress_settings,
+        config: config.clone(),
+        paths: paths.clone(),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1746,6 +1807,8 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        config: config.clone(),
+        paths: RuntimePaths::from_config(config),
     }
 }
 
@@ -2510,6 +2573,8 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            config: config.clone(),
+            paths: RuntimePaths::from_config(&config),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2901,6 +2966,8 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            paths: paths.clone(),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();
@@ -2958,6 +3025,8 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: settings.clone(),
+            config: config.clone(),
+            paths: paths.clone(),
         };
         let next_text = |rx: &mut mpsc::Receiver<OutboxCommand>| -> String {
             match rx.try_recv().unwrap() {

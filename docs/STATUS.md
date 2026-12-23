@@ -386,3 +386,37 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `picochili::run::execute_turn_events`: forwards visible `TextDelta` and tool lifecycle (`ToolStarted` / `ToolSucceeded` / `ToolFailed`) names only — never arguments, hidden prompts or chain-of-thought fields. `daemon.rs` turn worker now feeds these compact events into the Telegram progress task; cancelled replies with partial text get an explicit `[cancelled]` suffix.
 - `/verbose [off|summary|tools]` and `/streaming [on|off]` runtime toggles; `[channels.telegram]` gains `streaming` (default `true`) and `progress` (default `summary`) with serde validation.
 - Tests: progress throttle/coalesce, 429 retry, edit-failure and missing-`message_id` final-only fallback, empty chunks, Unicode/markup bounds, tool sanitization, command toggles, cancelled final text, dedupe/offset persistence across restart, and `editMessageText` wire mapping. Footprint: no new crates; per-turn progress state is bounded (~3.6 KiB max) and written only to memory.
+
+### Parity backlog — PC-21 / issue #21 (automatic bounded context compaction)
+
+- `pico-agent::context`: `extract_pinned_facts` (lines starting with `PIN:`, `PINNED:` or `!` in MEMORY.md, capped at 2 KiB) and `compact_turns` (recent complete, pairing-valid turns kept whole with tool call/result pairs; older/incomplete/invalid turns summarized; pinned facts preserved at the head of the bounded summary).
+- `run.rs`: automatic summary generation now includes pinned facts; summary persistence failures fall back to the deterministic summary with a visible `warning:` notice instead of failing the turn; existing versioned summaries are reused so repeated compaction stays bounded. Original durable transcript is never deleted.
+- `/compact`: explicit bounded compaction in Telegram/generic channel commands (`pico-gateway::telegram::Command::Compact`), reporting kept/dropped turns, summary version and source sequence range.
+- Live history replay now reconstructs assistant tool calls and tool-role results from persisted events; turns with invalid/incomplete pairing are marked incomplete and omitted visibly instead of splitting pairs.
+- Tests: pinned-fact compaction preserving tool pairs and repeated-compaction bounds, live history tool-pair reconstruction/invalid-pair omission, summary failure fallback + warning, explicit `/compact` report/reuse, command parsing.
+
+### Parity backlog — PC-22 / issue #22 (`/memory` recall, corrections, tombstones)
+
+- `/memory show|search|add|edit|forget|pending|confirm|reject` wired in Telegram + generic chat commands (`Command::Memory`); writes are explicit owner commands with revision-checked atomic updates, and model proposals still require `confirm`.
+- `memory_cli::search`: bounded local lexical recall over `MEMORY.md`, `USER.md` and session events with source (`MEMORY.md`/`USER.md`/`session:<id> turn=<n>`), date, capped excerpts (240 chars), capped results (10) and capped output (4 KiB). Cross-owner searches are refused. Works with no embedding provider; optional semantic search remains the existing `memory search` CLI/tool.
+- Corrections (`edit`/`replace`) update visible memory immediately. `forget` removes the fact and writes an atomic bounded tombstone list (`memories/tombstones.json`, 500 max) that filters both lexical recall and semantic indexing (`semantic_cli::collect_documents`); a corrupt tombstone file fails closed.
+- CLI: `memory edit`, `memory forget`, `memory recall`; `pico-store::SearchMatch` now exposes event timestamps for dated source results.
+- Known gap: normal session lookup still uses the existing bounded streaming keyword search (`Store::search`), not a separate full-text index; the semantic index remains atomic/opt-in.
+- Tests: add/edit/forget/search with sources and dates, cross-owner refusal, tombstone filtering across memory + sessions, output caps, corrupt tombstone fail-closed.
+
+### Parity backlog — PC-20 / issue #20 (`/skills`, workflow proposals, review and rollback)
+
+- `/skills list|show|diff|approve|rollback|run` wired in Telegram + generic chat commands (`Command::Skills`) and CLI (`skills show`, `skills run`); `show`/`run` load one `SKILL.md` on demand (32 KiB cap), refuse inactive skills and skills requiring unavailable runtimes; `list` reports conflicts and active/inactive state.
+- Verified completed turns with tool evidence automatically create a pending Markdown-only skill proposal (`propose_verified_workflow`, deterministic `workflow-<hash>` name, body capped at 4 KiB with scope/evidence/procedure, no executable assets). Failed tool turns referenced against an active skill create a bounded correction candidate (`propose_failure_correction`) instead of auto-running anything. Bootstrapped via `run.rs` owner notices; approval/rejection/rollback remain owner-controlled.
+- Duplicate skill names are reported by `list` and refused for `show`/`run`; versioned approve creates vN and `rollback` restores the parent; imported skills stay inactive until reviewed.
+- Footprint: lazy Markdown loading only, pending proposal body <= 4 KiB, catalog paging unchanged (8 KiB excerpt cap); no embeddings/always-on worker.
+- Tests: workflow proposal review/approve/reuse/rollback, inactive skill refusal, duplicate/conflict detection, failure correction candidate stays pending, unavailable runtime dependency refusal.
+
+### Parity backlog — PC-23 / issue #23 (post-task feedback, rate-limited reflection, evaluation)
+
+- New `[learning]` config (`reflection_enabled = false` by default, `reflection_min_interval_secs = 300`, `reflection_max_per_day = 8`, `memory_opt_out = false`), validated at config load.
+- `learning.rs`: every finished turn records a compact bounded `TaskFeedback` (success/failure, correction cue, reusable flag, 240-char observation/prompt excerpt, <= 8 tool names, atomic JSON ring of 200 records). No model call and no always-on worker.
+- Optional reflection runs only when `reflection_enabled = true`, is rate-limited by interval and per-day count, and only on eligible tasks (user correction, failed task, reusable tool success). It creates pending memory/skill proposals for owner approval only; it never edits executable code, policy or permissions, and `memory_opt_out` suppresses memory proposals. Wired into `run.rs` post-task path; pending notices flow to Telegram/channel replies.
+- Evaluation helper `learning::evaluate_responses` over `REPEATABLE_TASK_SET` reports before/after success, estimated extra tokens and negatives/regressions honestly. Known gap: the evaluation suite is exercised in unit tests with fixture responses; no live-model CLI eval runner is wired.
+- Tests: disabled-by-default reflection + bounded feedback ring, approved correction changes visible memory (rejected stays inactive), rate-limit/daily cap/disable/memory opt-out, failed-task skill correction proposal, evaluation report with a negative regression.
+- Footprint: feedback/reflection JSON files are small and bounded; reflection is deterministic and local; no local training, embeddings or extra worker.
