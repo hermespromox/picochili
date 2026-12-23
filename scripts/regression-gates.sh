@@ -4,12 +4,15 @@
 # Budgets (documented in docs/DISTRIBUTION.md):
 #   * stripped minimal release binary: <= 7 MiB x86-64, <= 6 MiB ARMv7
 #     (measured in actual bytes; other targets are reported without a budget)
+#   * distributed default-profile release asset: <= 8 MiB x86-64, <= 7 MiB ARMv7
+#     (--profile standard; full runtime surface, larger than minimal)
 #   * minimal idle daemon RSS in the 64 MiB no-swap QEMU harness:
-#     median and peak <= 6 MiB across >= 3 runs
+#     median and peak <= 6 MiB across >= 3 runs; each log must show run_rc=0,
+#     a live daemon sample and a clean SIGTERM exit
 #   * flag/fail an idle regression > 1 MiB above the recorded baseline median
 #
 # Usage:
-#   scripts/regression-gates.sh size --binary BIN --target TRIPLE
+#   scripts/regression-gates.sh size --binary BIN --target TRIPLE [--profile minimal|standard]
 #   scripts/regression-gates.sh idle-rss --log R1.log --log R2.log --log R3.log
 #   scripts/regression-gates.sh qemu-idle --binary BIN [--runs 3]
 #
@@ -19,6 +22,8 @@ set -euo pipefail
 
 X86_64_MAX_BYTES=$((7 * 1024 * 1024))
 ARMV7_MAX_BYTES=$((6 * 1024 * 1024))
+STANDARD_X86_64_MAX_BYTES=$((8 * 1024 * 1024))
+STANDARD_ARMV7_MAX_BYTES=$((7 * 1024 * 1024))
 IDLE_RSS_MAX_KIB=$((6 * 1024))
 IDLE_REGRESSION_KIB=$((1024))
 MIN_RUNS=3
@@ -36,31 +41,44 @@ usage() {
 }
 
 cmd_size() {
-  local binary="" target=""
+  local binary="" target="" profile="minimal"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --binary) binary="${2:-}"; shift 2 ;;
       --target) target="${2:-}"; shift 2 ;;
+      --profile) profile="${2:-}"; shift 2 ;;
       *) die "size: unknown argument $1" ;;
     esac
   done
   [[ -f "$binary" ]] || die "binary not found: $binary"
   [[ -n "$target" ]] || die "size: --target is required"
+  case "$profile" in
+    minimal|standard) ;;
+    *) die "size: unknown profile $profile (expected minimal or standard)" ;;
+  esac
   local bytes
   bytes="$(stat -c %s "$binary")"
   local budget="" label=""
-  case "$target" in
-    x86_64-*) budget="$X86_64_MAX_BYTES"; label="x86-64" ;;
-    armv7-*|arm-*) budget="$ARMV7_MAX_BYTES"; label="ARMv7" ;;
-    *) label="unbudgeted target" ;;
-  esac
+  if [[ "$profile" == "minimal" ]]; then
+    case "$target" in
+      x86_64-*) budget="$X86_64_MAX_BYTES"; label="x86-64 minimal" ;;
+      armv7-*|arm-*) budget="$ARMV7_MAX_BYTES"; label="ARMv7 minimal" ;;
+      *) label="unbudgeted minimal target" ;;
+    esac
+  else
+    case "$target" in
+      x86_64-*) budget="$STANDARD_X86_64_MAX_BYTES"; label="x86-64 standard" ;;
+      armv7-*|arm-*) budget="$STANDARD_ARMV7_MAX_BYTES"; label="ARMv7 standard" ;;
+      *) label="unbudgeted standard target" ;;
+    esac
+  fi
   local sha
   sha="$(sha256sum "$binary" | awk '{print $1}')"
-  printf 'size: target=%s bytes=%s sha256=%s' "$target" "$bytes" "$sha"
+  printf 'size: profile=%s target=%s bytes=%s sha256=%s' "$profile" "$target" "$bytes" "$sha"
   if [[ -n "$budget" ]]; then
     printf ' budget_bytes=%s (%s MiB)\n' "$budget" "$label"
     if (( bytes > budget )); then
-      die "release size regression: $target is $bytes bytes > $budget bytes ($label budget)"
+      die "release size regression: $profile $target is $bytes bytes > $budget bytes ($label budget)"
     fi
   else
     printf ' budget_bytes=none (documented exception; measured only)\n'
@@ -77,6 +95,23 @@ baseline_median() {
   sed -n 's/.*"idle_rss_median_kib"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$BASELINE" | head -n1
 }
 
+validate_run_log() {
+  local log="$1" run_rc gate rc daemon_ok clean_ok
+  if grep -Eq 'daemon exited early|daemon still running' "$log"; then
+    die "run log reports daemon failure: $log"
+  fi
+  gate="$(sed -n 's/.*gate: run_rc=\([0-9][0-9]*\) daemon=\([01]\) clean_sigterm=\([01]\).*/\1 \2 \3/p' "$log" | tail -n1)"
+  if [[ -n "$gate" ]]; then
+    read -r rc daemon_ok clean_ok <<<"$gate"
+    [[ "$rc" == 0 ]] || die "agent run failed: run_rc=$rc in $log"
+    [[ "$daemon_ok" == 1 ]] || die "daemon was not alive for the RSS sample in $log"
+    [[ "$clean_ok" == 1 ]] || die "daemon did not exit cleanly on SIGTERM in $log"
+  else
+    run_rc="$(sed -n 's/.*run_rc=\([0-9][0-9]*\).*/\1/p' "$log" | tail -n1)"
+    [[ -z "$run_rc" || "$run_rc" == 0 ]] || die "agent run failed: run_rc=$run_rc in $log"
+  fi
+}
+
 cmd_idle_rss() {
   local -a logs=()
   while [[ $# -gt 0 ]]; do
@@ -91,6 +126,7 @@ cmd_idle_rss() {
   local log value
   for log in "${logs[@]}"; do
     [[ -f "$log" ]] || die "missing log: $log"
+    validate_run_log "$log"
     value="$(extract_idle_rss "$log")"
     [[ -n "$value" ]] || die "no VmRSS idle sample found in $log"
     values+=("$value")
@@ -119,6 +155,8 @@ cmd_idle_rss() {
     if (( median > baseline + IDLE_REGRESSION_KIB )); then
       die "idle RSS regression: median $median KiB is > ${IDLE_REGRESSION_KIB} KiB above baseline $baseline KiB"
     fi
+  elif [[ -f "$BASELINE" ]]; then
+    printf 'idle-rss: baseline not recorded (idle_rss_median_kib is null) at %s (budget-only check)\n' "$BASELINE"
   else
     printf 'idle-rss: no baseline file at %s (budget-only check)\n' "$BASELINE"
   fi

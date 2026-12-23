@@ -383,7 +383,40 @@ fn read_history(
         .filter(|turn| turn.session == session && !undone.contains(&turn.turn))
         .collect();
     let history = history_from_complete(&filtered);
+    let history = scrub_history_for_tombstones(paths, history);
     Ok((max_turn + 1, history))
+}
+
+/// Drop historical turns containing a forgotten (`memory forget`) fact so the
+/// next model turn cannot replay it from the session transcript. Dropping the
+/// whole turn keeps assistant tool calls and tool results paired.
+fn scrub_history_for_tombstones(paths: &RuntimePaths, history: SessionHistory) -> SessionHistory {
+    let Ok(tombstones) = crate::memory_cli::load_tombstones(paths) else {
+        return history;
+    };
+    if tombstones.is_empty() {
+        return history;
+    }
+    let SessionHistory { turns, sequences } = history;
+    let mut kept_turns = Vec::new();
+    let mut kept_sequences = Vec::new();
+    for (turn, seq) in turns.into_iter().zip(sequences) {
+        let tainted = turn.messages.iter().any(|message| {
+            crate::memory_cli::is_tombstoned(&tombstones, &message.content)
+                || message
+                    .tool_calls
+                    .iter()
+                    .any(|call| crate::memory_cli::is_tombstoned(&tombstones, &call.arguments))
+        });
+        if !tainted {
+            kept_turns.push(turn);
+            kept_sequences.push(seq);
+        }
+    }
+    SessionHistory {
+        turns: kept_turns,
+        sequences: kept_sequences,
+    }
 }
 
 struct ContextWindow {
@@ -496,7 +529,9 @@ fn prepare_context_window(
     let dropped_end = sequences[keep_from - 1].1;
     let mut notices = Vec::new();
     let covers_dropped = latest.as_ref().is_some_and(|latest| {
-        latest.source_seq_start <= sequences[0].0 && latest.source_seq_end >= dropped_end
+        latest.source_seq_start <= sequences[0].0
+            && latest.source_seq_end >= dropped_end
+            && !crate::memory_cli::is_text_tombstoned(paths, &latest.text).unwrap_or(true)
     });
     let summary = if let (true, Some(latest)) = (covers_dropped, latest) {
         // Stored summary already covers the dropped prefix; skip turns it
@@ -666,9 +701,7 @@ pub fn build_tool_workspace(config: &Config, paths: &RuntimePaths) -> Result<Wor
     .with_policy(Policy::allow_tools(ToolName::ALL))
     .with_owner(config.telegram.owner_id.to_string())
     .with_search(std::sync::Arc::new(search))
-    .with_status(|| {
-        "picochili: local status available; monitoring state is in status.json".to_string()
-    });
+    .with_status(|| crate::monitoring::self_report().to_string());
     Ok(workspace)
 }
 
@@ -1260,6 +1293,37 @@ storage_mib = 4
             .filter(|turn| turn.session == session)
             .collect();
         history_from_complete(&filtered)
+    }
+
+    #[test]
+    fn tombstoned_fact_is_scrubbed_from_replayed_history() {
+        let tmp = TempDir::new().unwrap();
+        let config = summary_config(tmp.path(), 4096);
+        let paths = RuntimePaths::from_config(&config);
+        std::fs::create_dir_all(&paths.memory_dir).unwrap();
+        crate::memory_cli::add_tombstone(&paths, "the launch code is swordfish").unwrap();
+        let history = SessionHistory {
+            turns: vec![
+                Turn {
+                    id: "1".into(),
+                    messages: vec![Message::text(
+                        Role::User,
+                        "remember the launch code is swordfish",
+                    )],
+                    completed: true,
+                },
+                Turn {
+                    id: "2".into(),
+                    messages: vec![Message::text(Role::User, "unrelated weather question")],
+                    completed: true,
+                },
+            ],
+            sequences: vec![(1, 2), (3, 4)],
+        };
+        let scrubbed = scrub_history_for_tombstones(&paths, history);
+        assert_eq!(scrubbed.turns.len(), 1);
+        assert_eq!(scrubbed.turns[0].id, "2");
+        assert_eq!(scrubbed.sequences, vec![(3, 4)]);
     }
 
     #[test]

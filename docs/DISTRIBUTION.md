@@ -74,16 +74,23 @@ picochili update --check --version v0.2.2        # explicit release tag
 
 | Gate | Budget / rule |
 |---|---|
-| Stripped minimal release, x86-64 | `<= 7 MiB` (7,340,032 bytes), measured actual bytes |
-| Stripped minimal release, ARMv7 | `<= 6 MiB` (6,291,456 bytes), measured actual bytes |
+| Stripped **minimal** release (CI size gates), x86-64 | `<= 7 MiB` (7,340,032 bytes), measured actual bytes |
+| Stripped **minimal** release (CI size gates), ARMv7 | `<= 6 MiB` (6,291,456 bytes), measured actual bytes |
+| Default-profile release **asset** (what `install.sh`/updates download), x86-64 | `<= 8 MiB` (8,388,608 bytes), measured actual bytes (v0.3.0 asset: 7,362,976 bytes) |
+| Default-profile release **asset**, ARMv7 | `<= 7 MiB` (7,340,032 bytes), measured actual bytes |
 | Other cross targets (aarch64, riscv64) | reported and checksummed; no fixed budget (documented exception) |
-| Minimal idle daemon RSS on the 64 MiB no-swap QEMU harness | median and peak `<= 6 MiB` across `>= 3` runs |
-| Idle regression | fail/flag if median is `> 1 MiB` above the recorded baseline median (`docs/reports/regression-baseline.json`) |
+| Minimal idle daemon RSS on the 64 MiB no-swap QEMU harness | median and peak `<= 6 MiB` across `>= 3` runs; each run must show `run_rc=0`, a live daemon RSS sample and a clean SIGTERM exit |
+| Idle regression | fail/flag if median is `> 1 MiB` above the recorded baseline median (`docs/reports/regression-baseline.json`); the baseline is a recorded numeric median, not `null` |
+
+The minimal-profile budget and the default-profile published asset are separate
+measurements: the minimal profile omits TUI and native SSH, so it is smaller
+than the binary most users download.
 
 Commands:
 
 ```sh
-scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl
+scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl --profile minimal
+scripts/regression-gates.sh size --binary dist/picochili-x86_64-unknown-linux-musl --target x86_64-unknown-linux-musl --profile standard
 scripts/regression-gates.sh idle-rss --log run1.log --log run2.log --log run3.log
 scripts/regression-gates.sh qemu-idle --binary ./picochili-x86_64-unknown-linux-musl --runs 3
 ```

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 fn main() {
+    picochili::monitoring::mark_process_start();
     let code = picochili::run_with_args(std::env::args_os());
     std::process::exit(code);
 }

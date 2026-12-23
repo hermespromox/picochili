@@ -46,7 +46,15 @@ if [ ! -f "$KIMG" ]; then
        -e MEMFD_CREATE -e SECCOMP -e FHANDLE -e FSNOTIFY -e INOTIFY_USER
   "$S" -e X86_64 -e X86_TSC -e HPET -e ACPI -d DRM -d SOUND -d USB_SUPPORT -d WLAN -d WIRELESS -d MODULES
   make olddefconfig >/dev/null
-  make -j"$(nproc)" bzImage >build.log 2>&1
+  # boot/compressed overrides KBUILD_CFLAGS without -std=gnu11, so a host gcc
+  # whose default is C23 (gcc 15+) breaks Linux 6.12. Use KERNEL_CC (CI pins
+  # gcc-13) when provided.
+  KERNEL_CC="${KERNEL_CC:-gcc}"
+  if ! make -j"$(nproc)" CC="$KERNEL_CC" bzImage >build.log 2>&1; then
+    echo "== tiny kernel build failed; build.log tail:" >&2
+    tail -40 build.log >&2
+    exit 1
+  fi
   cp arch/x86/boot/bzImage "$KIMG"
 fi
 
@@ -121,17 +129,21 @@ echo "=== version:"; /picochili --version
 echo "=== doctor (head):"; /picochili doctor --config /cfg.toml 2>&1 | grep -E "^(picochili|config|data_dir|provider|channels|tools|memory)" | head -8
 echo "=== one-shot agent turn vs remote LLM mock (10.0.2.2):"
 /picochili run --prompt "Reply with OK" --config /cfg.toml 2>/tmp/run.err
-echo "run_rc=$?"
+RUN_RC=$?
+echo "run_rc=$RUN_RC"
 echo "=== daemon idle (3s):"
 /picochili daemon --config /cfg.toml >/tmp/d.out 2>/tmp/d.err &
 PID=$!
 sleep 3
-if [ -r /proc/$PID/status ]; then grep -E 'VmRSS|VmHWM' /proc/$PID/status; else echo "daemon exited early"; fi
+DAEMON_OK=0
+if [ -r /proc/$PID/status ]; then grep -E 'VmRSS|VmHWM' /proc/$PID/status; DAEMON_OK=1; else echo "daemon exited early"; fi
 grep -E 'MemFree|MemAvailable' /proc/meminfo
 kill -TERM $PID; sleep 6
-if [ -d /proc/$PID ]; then echo "daemon still running"; kill -9 $PID; else echo "clean SIGTERM exit"; fi
+CLEAN_OK=0
+if [ -d /proc/$PID ]; then echo "daemon still running"; kill -9 $PID; else echo "clean SIGTERM exit"; CLEAN_OK=1; fi
 echo "=== daemon stderr:"; head -2 /tmp/d.err
 echo "=== data dir:"; ls /data 2>/dev/null | tr '\n' ' '; echo
+echo "gate: run_rc=$RUN_RC daemon=$DAEMON_OK clean_sigterm=$CLEAN_OK"
 echo "=== DONE-64MB-DEMO"
 sleep 1
 exit 0
@@ -141,9 +153,15 @@ chmod 755 "$IR/init"
 
 # 6. Boot QEMU with exactly 64 MiB of RAM.
 log "booting QEMU -m 64"
-timeout 150 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu qemu64 \
+timeout 420 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu max \
   -display none -serial mon:stdio -nic user,model=e1000 \
   -kernel "$KIMG" -initrd "$WORK/initrd64.gz" \
   -append "console=ttyS0 panic=-1 quiet" -no-reboot >"$WORK/console.log" 2>&1 || true
 sed -n '/=== PICOCHILI/,$p' "$WORK/console.log" | tr -d '\r' | grep -v '^\[' || true
-grep -q 'DONE-64MB-DEMO' "$WORK/console.log" || { echo "demo did not complete; see $WORK/console.log" >&2; exit 1; }
+grep -q 'DONE-64MB-DEMO' "$WORK/console.log" || {
+  echo "demo did not complete; console.log tail:" >&2
+  tail -40 "$WORK/console.log" | tr -d '\r' >&2
+  exit 1
+}
+grep -q 'gate: run_rc=0 daemon=1 clean_sigterm=1' "$WORK/console.log" \
+  || { echo "guest gate failed (need run_rc=0, live daemon, clean SIGTERM); see $WORK/console.log" >&2; exit 1; }

@@ -250,11 +250,15 @@ impl ApprovalBroker {
                 expires_at_unix: now.saturating_add(APPROVAL_TTL_SECS),
                 nonce: "01234567".to_string(),
             };
-            let nonce = state
-                .pending
+            let ApprovalState { pending, writes } = &mut *state;
+            let nonce = pending
                 .request(approval)
                 .map_err(|e| format!("approval request failed: {e}"))?;
-            state.writes.insert(
+            // The pending queue evicts its oldest entry at capacity; keep the
+            // write/action map bounded to exactly the queue so an evicted
+            // approval cannot linger (or be listed by /pending) forever.
+            writes.retain(|nonce, _| pending.contains(nonce));
+            writes.insert(
                 nonce.clone(),
                 PendingWrite {
                     action,
@@ -335,21 +339,41 @@ impl ApprovalBroker {
         callback_id: &str,
         now: u64,
     ) -> Result<String, String> {
+        self.resolve_callback_checked(owner, chat_id, session, callback_id, now, None)
+    }
+
+    /// Resolve a callback whose visible label (`ap:`/`dn:`) must match the
+    /// stored action kind; a mismatch fails closed without consuming it.
+    pub fn resolve_callback_checked(
+        &self,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        callback_id: &str,
+        now: u64,
+        expect_approve: Option<bool>,
+    ) -> Result<String, String> {
         let resolved = {
             let mut callbacks = self
                 .callbacks
                 .lock()
                 .map_err(|_| "callback state is unavailable".to_string())?;
             callbacks
-                .resolve(callback_id, owner, chat_id, session, now)
+                .resolve_checked(callback_id, owner, chat_id, session, now, expect_approve)
                 .map_err(|e| e.to_string())?
         };
         match resolved.action {
             pico_gateway::CallbackAction::Approve { nonce } => {
+                if expect_approve == Some(false) {
+                    return Err("callback label does not match the stored action".to_string());
+                }
                 self.verify_binding(&nonce, &resolved.action_digest)?;
                 self.approve(owner, &nonce, now)
             }
             pico_gateway::CallbackAction::Deny { nonce } => {
+                if expect_approve == Some(true) {
+                    return Err("callback label does not match the stored action".to_string());
+                }
                 self.verify_binding(&nonce, &resolved.action_digest)?;
                 self.deny(owner, &nonce, now)
             }
@@ -492,6 +516,10 @@ impl ApprovalBroker {
         for expired_nonce in expired {
             state.writes.remove(&expired_nonce);
         }
+        {
+            let ApprovalState { pending, writes } = &mut *state;
+            writes.retain(|nonce, _| pending.contains(nonce));
+        }
         state
             .writes
             .iter()
@@ -585,6 +613,14 @@ impl GatedWorkspace {
     /// Effective workspace policy (read-only diagnostic access).
     pub fn policy(&self) -> &pico_tools::policy::Policy {
         self.inner.policy()
+    }
+
+    /// Scope status metrics after the caller has identified the owner/session.
+    pub fn set_status<F>(&mut self, status: F)
+    where
+        F: Fn() -> String + 'static,
+    {
+        self.inner.set_status(status);
     }
 }
 
@@ -1220,6 +1256,40 @@ storage_mib = 4
     }
 
     #[test]
+    fn evicted_pending_approvals_do_not_linger_in_the_write_map() {
+        let (_tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let mut nonces = Vec::new();
+        for i in 0..(pico_tools::pending::PENDING_CAPACITY + 1) {
+            let (tool, args, _) = write_request(&format!("f{i}.txt"), &format!("body {i}"));
+            nonces.push(
+                broker
+                    .request(tool, &args, config.workspace.clone())
+                    .unwrap(),
+            );
+        }
+        let listed = broker.pending();
+        assert_eq!(listed.len(), pico_tools::pending::PENDING_CAPACITY);
+        let first = &nonces[0];
+        assert!(listed.iter().all(|(nonce, _)| nonce != first));
+        assert!(broker
+            .approve("42", first, now_unix())
+            .unwrap_err()
+            .contains("unknown"));
+        // Further churn stays bounded rather than growing the map.
+        for i in 0..pico_tools::pending::PENDING_CAPACITY {
+            let (tool, args, _) = write_request(&format!("g{i}.txt"), "more");
+            broker
+                .request(tool, &args, config.workspace.clone())
+                .unwrap();
+        }
+        assert_eq!(
+            broker.pending().len(),
+            pico_tools::pending::PENDING_CAPACITY
+        );
+    }
+
+    #[test]
     fn gated_workspace_denies_without_flag_and_auto_approves_with_flag() {
         let (tmp, config, paths) = test_setup();
         let workspace = crate::run::build_tool_workspace(&config, &paths).unwrap();
@@ -1466,6 +1536,38 @@ storage_mib = 4
             | pico_gateway::CallbackData::Clarification { id, .. } => id,
             pico_gateway::CallbackData::Invalid => panic!("invalid callback data {data}"),
         }
+    }
+
+    #[test]
+    fn callback_label_mismatch_fails_closed_without_consuming() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("mismatch.txt", "should not be written\n");
+        let nonce = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
+        let notice = broker.drain_keyboard_notices().pop().expect("notice");
+        let approve_id = callback_id(&approval_button_callback(&notice, true));
+        let deny_id = callback_id(&approval_button_callback(&notice, false));
+        let now = now_unix();
+        let err = broker
+            .resolve_callback_checked("42", 77, "telegram", &approve_id, now, Some(false))
+            .unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+        assert!(broker
+            .resolve_callback_checked("42", 77, "telegram", &deny_id, now, Some(true))
+            .unwrap_err()
+            .contains("does not match"));
+        assert!(!tmp.path().join("work/mismatch.txt").exists());
+        // Genuine button still works after the rejected mismatches.
+        let confirmed = broker
+            .resolve_callback_checked("42", 77, "telegram", &approve_id, now, Some(true))
+            .unwrap();
+        assert!(confirmed.contains(&nonce));
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("work/mismatch.txt")).unwrap(),
+            "should not be written\n"
+        );
     }
 
     #[test]

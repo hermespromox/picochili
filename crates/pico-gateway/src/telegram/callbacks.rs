@@ -47,6 +47,7 @@ pub enum CallbackError {
     Unknown,
     Unauthorized,
     Expired,
+    Mismatch,
 }
 
 impl std::fmt::Display for CallbackError {
@@ -55,6 +56,9 @@ impl std::fmt::Display for CallbackError {
             CallbackError::Unknown => f.write_str("action is unknown or already handled"),
             CallbackError::Unauthorized => f.write_str("action is not bound to this chat"),
             CallbackError::Expired => f.write_str("action has expired"),
+            CallbackError::Mismatch => {
+                f.write_str("callback label does not match the stored action")
+            }
         }
     }
 }
@@ -146,6 +150,22 @@ impl PendingCallbacks {
         session: &str,
         now: u64,
     ) -> Result<ResolvedCallback, CallbackError> {
+        self.resolve_checked(id, owner, chat_id, session, now, None)
+    }
+
+    /// Like [`resolve`], but when `expect_approve` is `Some`, the stored action
+    /// must also match the visible callback label (`ap:` = true, `dn:` = false).
+    /// A mismatch fails closed **without** consuming the binding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_checked(
+        &mut self,
+        id: &str,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        now: u64,
+        expect_approve: Option<bool>,
+    ) -> Result<ResolvedCallback, CallbackError> {
         let Some(binding) = self.entries.get(id) else {
             return Err(CallbackError::Unknown);
         };
@@ -155,6 +175,15 @@ impl PendingCallbacks {
         }
         if binding.owner != owner || binding.chat_id != chat_id || binding.session != session {
             return Err(CallbackError::Unauthorized);
+        }
+        let kind_matches = match (expect_approve, &binding.action) {
+            (Some(true), CallbackAction::Approve { .. }) => true,
+            (Some(false), CallbackAction::Deny { .. }) => true,
+            (Some(_), _) => false,
+            (None, _) => true,
+        };
+        if !kind_matches {
+            return Err(CallbackError::Mismatch);
         }
         let binding = self.entries.remove(id).ok_or(CallbackError::Unknown)?;
         Ok(ResolvedCallback {

@@ -18,28 +18,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - name: label environment
-        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest), build only; no live providers"
-      - name: build minimal release
-        run: cargo build --release --locked --no-default-features --features minimal --bin picochili
+        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest), musl static build; no live providers"
+      - name: install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: build minimal release (static musl)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --no-default-features --features minimal --target x86_64-unknown-linux-musl --bin picochili
       - name: size gate (minimal stripped release)
-        run: scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl
-      - name: capture binary facts
+        run: scripts/regression-gates.sh size --binary target/x86_64-unknown-linux-musl/release/picochili --target x86_64-unknown-linux-musl --profile minimal
+      - name: stage minimal artifact
         run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/picochili dist/picochili
+          chmod 755 dist/picochili
           {
-            echo "environment: x86_64 host (ubuntu-latest), compiled artifact"
+            echo "environment: x86_64 host (ubuntu-latest), compiled static musl artifact"
             echo "providers: none (no network calls)"
-            file target/release/picochili
-            stat -c '%s bytes' target/release/picochili
-            sha256sum target/release/picochili
-          } | tee minimal-x86_64-facts.log
+            file dist/picochili
+            stat -c '%s bytes' dist/picochili
+            sha256sum dist/picochili
+          } | tee dist/minimal-x86_64-facts.log
       - uses: actions/upload-artifact@v4
         with:
           name: picochili-minimal-x86_64
-          path: |
-            target/release/picochili
-            minimal-x86_64-facts.log
+          path: dist/
           if-no-files-found: error
 
   cross-size-gates:
@@ -134,7 +140,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 busybox-static cpio gzip xz-utils openssl python3 \
-            build-essential bc flex bison libssl-dev libelf-dev curl
+            build-essential gcc-13 bc flex bison libssl-dev libelf-dev curl
       - uses: actions/download-artifact@v4
         with:
           name: picochili-minimal-x86_64
@@ -143,11 +149,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vm64-work/vmlinuz-tiny
-          key: vm64-tiny-kernel-6.12
+          key: vm64-tiny-kernel-6.12-gcc13
       - name: label environment
         run: echo "ENVIRONMENT=QEMU x86_64 TCG -m 64 no-swap guest, mock TLS LLM only"
       - name: run memory gate
+        env:
+          KERNEL_CC: gcc-13
         run: |
+          set -o pipefail
           mkdir -p raw-logs
           PICOCHILI_QEMU_WORK="$PWD/vm64-work" \
           PICOCHILI_QEMU_LOGS_DIR="$PWD/raw-logs/runs" \

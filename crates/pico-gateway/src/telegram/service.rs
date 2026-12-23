@@ -531,10 +531,10 @@ impl TelegramService {
                     command,
                     approval,
                 } => {
-                    // Dedupe key is durable before the offset moves forward.
-                    dedupe.record_seen(update_id).await?;
-                    dedupe.set_offset(update_id + 1).await?;
-                    next_offset = Some(update_id + 1);
+                    // Dispatch first: a handler error must leave the update unseen
+                    // and the offset unchanged so the next poll retries it. The
+                    // dedupe key is persisted only after successful dispatch and
+                    // reply enqueue.
                     let replies: Vec<String> = match approval {
                         ApprovalParse::Command(ApprovalCommand::Approve { nonce }) => {
                             handler.on_approve(&nonce).await?.into_iter().collect()
@@ -567,6 +567,9 @@ impl TelegramService {
                             replies_enqueued += 1;
                         }
                     }
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Executed { update_id, command });
                 }
                 Verdict::AcceptVoice {
@@ -574,9 +577,6 @@ impl TelegramService {
                     filename,
                     mime,
                 } => {
-                    dedupe.record_seen(update_id).await?;
-                    dedupe.set_offset(update_id + 1).await?;
-                    next_offset = Some(update_id + 1);
                     let replies: Vec<String> = match api.get_file(&file_id).await {
                         Ok(result) => {
                             let file_path = result
@@ -641,15 +641,15 @@ impl TelegramService {
                             replies_enqueued += 1;
                         }
                     }
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Executed {
                         update_id,
                         command: None,
                     });
                 }
                 Verdict::AcceptCallback { query, parsed } => {
-                    dedupe.record_seen(update_id).await?;
-                    dedupe.set_offset(update_id + 1).await?;
-                    next_offset = Some(update_id + 1);
                     let response = match parsed {
                         CallbackData::Invalid => handler
                             .on_callback_error("invalid payload")
@@ -687,15 +687,15 @@ impl TelegramService {
                             replies_enqueued += 1;
                         }
                     }
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Executed {
                         update_id,
                         command: None,
                     });
                 }
                 Verdict::MediaUnsupported { reason } => {
-                    dedupe.record_seen(update_id).await?;
-                    dedupe.set_offset(update_id + 1).await?;
-                    next_offset = Some(update_id + 1);
                     let replies: Vec<String> =
                         handler.on_media_error(reason).await?.into_iter().collect();
                     for reply in replies {
@@ -711,15 +711,15 @@ impl TelegramService {
                             replies_enqueued += 1;
                         }
                     }
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Executed {
                         update_id,
                         command: None,
                     });
                 }
                 Verdict::AcceptMedia { descriptor } => {
-                    dedupe.record_seen(update_id).await?;
-                    dedupe.set_offset(update_id + 1).await?;
-                    next_offset = Some(update_id + 1);
                     let replies: Vec<String> = match api.get_file(&descriptor.file_id).await {
                         Ok(result) => {
                             let file_path = result
@@ -795,6 +795,9 @@ impl TelegramService {
                             replies_enqueued += 1;
                         }
                     }
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
                     statuses.push(UpdateStatus::Executed {
                         update_id,
                         command: None,

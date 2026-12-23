@@ -741,13 +741,15 @@ async fn daemon_commands_respond_status_new_resume_help() {
     telegram.push_owner(502, "/resume sess-command-1");
     telegram.push_owner(503, "/help");
 
-    wait_for_send(
+    let status_reply = wait_for_send(
         &telegram,
         "/status reply",
         Duration::from_secs(12),
         |text| text.contains("PicoChili state="),
     )
     .await;
+    assert!(status_reply.contains("rss="), "{status_reply}");
+    assert!(status_reply.contains("active_subagents="), "{status_reply}");
     wait_for_send(&telegram, "/new reply", Duration::from_secs(12), |text| {
         text.contains("new session: telegram-")
     })

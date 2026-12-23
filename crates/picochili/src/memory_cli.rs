@@ -146,11 +146,16 @@ pub fn tombstones_path(paths: &RuntimePaths) -> std::path::PathBuf {
 /// Load persisted tombstones; a corrupt file is reported as corruption rather
 /// than silently re-enabling deleted facts.
 pub fn load_tombstones(paths: &RuntimePaths) -> Result<Vec<Tombstone>, StoreError> {
-    let path = tombstones_path(paths);
+    load_tombstones_at(&tombstones_path(paths))
+}
+
+/// Load tombstones from an explicit path (used by tool/CLI callers that only
+/// carry resolved paths).
+pub fn load_tombstones_at(path: &std::path::Path) -> Result<Vec<Tombstone>, StoreError> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let bytes = std::fs::read(&path)?;
+    let bytes = std::fs::read(path)?;
     let items: Vec<Tombstone> = serde_json::from_slice(&bytes)
         .map_err(|e| StoreError::corruption(format!("invalid memory tombstones file: {e}")))?;
     Ok(items.into_iter().take(MAX_TOMBSTONES).collect())
