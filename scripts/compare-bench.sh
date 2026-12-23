@@ -4,7 +4,7 @@
 # with the same process-timing / VmRSS methodology as scripts/bench.sh.
 #
 # Downloads pinned artifacts into a scratch directory (default:
-# scratch/compbench), installs isolated runtimes/state,
+# ./compbench by default, or $COMPBENCH_DIR), installs isolated runtimes/state,
 # measures, and prints a markdown table. Existing downloads/installs are
 # reused, so re-running is idempotent. Refuses to run with less than 1 GiB
 # free disk space.
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${COMPBENCH_DIR:-scratch/compbench}"
+ROOT="${COMPBENCH_DIR:-$PWD/compbench}"
 OUT="${COMPBENCH_OUT_DIR:-$ROOT/out}"
 WORK="$ROOT/work"
 PICOCHILI_TAG="v0.2.0"

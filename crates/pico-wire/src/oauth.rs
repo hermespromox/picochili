@@ -79,9 +79,8 @@ impl OAuthProvider {
 }
 
 /// Built-in providers whose device-code endpoints and client ids are verified
-/// against the Hermes reference constants
-/// (`hermes_cli/auth_constants.py` and
-/// `auth_xai.py`).
+/// against the upstream Hermes reference constants
+/// (`hermes_cli/auth_constants.py` and `auth_xai.py` in that project).
 ///
 /// Skipped providers (no device-code endpoint found in the Hermes reference;
 /// endpoints are deliberately not invented):

@@ -831,7 +831,7 @@ fn write_report(
     invocation: &str,
     verdict_line: &str,
 ) -> Result<PathBuf, String> {
-    let path = root.join("docs").join("reports").join("memory-ct124.md");
+    let path = root.join("docs").join("reports").join("memory-reference-host.md");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -842,16 +842,16 @@ fn write_report(
     let mem_kb = host["mem_total_kb"].as_u64().unwrap_or(0);
     let raw_json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     let content = format!(
-        "# Memory measurement report — reference-host\n\n\
+        "# Memory measurement report — reference host\n\n\
 - Date: {date}\n\
-- Worktree: `worktrees/mem` (branch `feat/mem`)\n\
+- Workspace: a local checkout of the repository\n\
 - Tool: `xtask mem` (host-only harness; release `picochili` binary)\n\n\
 ## Exact command\n\n\
 ```sh\n\
 {invocation}\n\
 ```\n\n\
 ## Environment\n\n\
-reference-host container, 4 vCPU, 32 GiB host. Observed by the harness: kernel `{kernel}`, \
+Reference Linux host, 4 vCPU, 32 GiB RAM. Observed by the harness: kernel `{kernel}`, \
 machine `{machine}`, logical CPUs {cpus}, host `MemTotal` {mem_kb} kB (~{gib} GiB). \
 This is the host/container environment, not the 95 MiB reference VM and not physical target hardware.\n\n\
 ## Measurement scope\n\n\
