@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.0 — 2026-12-23
+
+Parity backlog (issues #1–#28) merged: the agent is now operable from Telegram,
+the TUI and the Web UI with durable agents, scheduled/background work, memory
+controls, tool/skill registries and safe upgrades — still within the 64 MiB
+minimal-profile contract (host release binary 7,259,856 B, under the 7 MiB
+x86-64 budget; workspace tests 1274 passed / 0 failed / 1 ignored).
+
+- **Telegram interaction (PC-01..08)**: typing/activity heartbeat, streamed
+  replies with bounded tool progress (`/verbose`, `/streaming`), typed command
+  registry (`/start`, `/help [topic]`, `/version`, `/new`, `/reset`, `/resume`,
+  `/model`, `/think`, `/usage`, `/stop`, `/cancel`, `/queue`, `/steer`,
+  `/sessions`, `/rename`, `/retry`, `/undo`, `/compact`, `/voice`, `/send`),
+  inline-keyboard approvals and clarifications, inbound/outbound media.
+- **Agents (PC-09..14)**: durable non-blocking agent-run registry, stop /
+  steer / continue by run ID, scoped child toolsets, provider/workspace
+  isolation and approval routing, atomic shared resource accounting,
+  `/agents` supervision in Telegram/TUI/Web UI, named versioned agent profiles.
+- **Autonomy (PC-15..19)**: `/goal` with criteria and budgets, `/background`
+  and `/btw` tasks with notifications, versioned task step checkpoints with
+  reconciliation, `/cron` schedules, compact workflow DAGs and the paged
+  `/tasks` board.
+- **Memory, tools and skills (PC-20..26)**: automatic bounded compaction with
+  pinned facts and `/compact`, `/memory` show/search/add/edit/forget,
+  `/skills` list/show/diff/approve/rollback/run, opt-in bounded reflection,
+  tool registry with `/tools` and bounded declarative pipelines,
+  `content_search` / git helpers / approved presets, versioned skill manifest
+  registry with checksums.
+- **UX and distribution (PC-27..28)**: dashboard views and redacted
+  `/debug local`, `minimal`/`standard`/`workstation` profiles, safe
+  `picochili update --check|--apply|--rollback`, regression-gate workflow.
+
 ## 0.2.2 — 2026-12-23
 
 - Default model for the `openrouter` setup preset is now
