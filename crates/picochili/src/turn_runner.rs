@@ -57,6 +57,7 @@ fn read_only_config(config: &Config) -> Config {
     cfg.tools.subagent.enabled = false;
     cfg.tools.browser.enabled = false;
     cfg.tools.orchestra.enabled = false;
+    cfg.tools.presets.enabled = false;
     cfg.hooks.hooks.clear();
     cfg.mcp.servers.clear();
     cfg

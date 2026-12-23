@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod devtools;
 pub mod documents;
 pub mod memory;
 pub mod office;

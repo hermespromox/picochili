@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use pico_agent::turn::bound_tool_output;
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_ext::{HookDecision, HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
+use pico_tools::devtools::{CommandPreset, DevTools, GitConfig};
 use pico_tools::documents::{DocumentConfig, DocumentTool};
 use pico_tools::memory::MemoryTool;
 use pico_tools::pipeline::{
@@ -66,6 +67,8 @@ pub struct AgentTools {
     disabled_reasons: BTreeMap<String, String>,
     pipelines: BTreeMap<String, Pipeline>,
     runner: RunnerState,
+    devtools: Option<DevTools>,
+    gate: WriteGate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +96,7 @@ impl AgentTools {
         let notices: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let memory = MemoryTool::new(MemoryToolBackend::new(paths.clone(), notices.clone()));
         let skill = SkillTool::new(SkillToolBackend::new(paths.clone(), notices.clone()));
+        let dev_gate = gate.clone();
         Self {
             workspace: GatedWorkspace::new(workspace, gate, owner),
             memory,
@@ -114,6 +118,8 @@ impl AgentTools {
             disabled_reasons: BTreeMap::new(),
             pipelines: BTreeMap::new(),
             runner: RunnerState::Disabled,
+            devtools: None,
+            gate: dev_gate,
         }
     }
 
@@ -402,6 +408,26 @@ impl AgentTools {
             };
         }
         match name {
+            "content_search" | "git_status" | "git_diff" => match &mut self.devtools {
+                Some(devtools) => devtools.execute(name, arguments_json),
+                None => ToolOutcome::Denied("developer tools are unavailable".to_string()),
+            },
+            "run_preset" => match &self.gate {
+                WriteGate::Denied => ToolOutcome::Denied(
+                    "run_preset is a privileged tool and requires owner approval; rerun `picochili run` with --approve-writes to allow approved presets"
+                        .to_string(),
+                ),
+                WriteGate::AutoApprove => match &mut self.devtools {
+                    Some(devtools) => devtools.execute(name, arguments_json),
+                    None => ToolOutcome::Denied("run_preset is disabled".to_string()),
+                },
+                WriteGate::Broker(broker) => match broker.request_preset(arguments_json) {
+                    Ok(nonce) => ToolOutcome::Denied(format!(
+                        "owner approval required for run_preset: nonce={nonce}; the owner has been notified and the preset will not execute until /approve {nonce} is received"
+                    )),
+                    Err(err) => ToolOutcome::Err(err),
+                },
+            },
             "memory" => self.memory.execute(name, arguments_json),
             "skill" => self.skill.execute(name, arguments_json),
             "web_fetch" | "web_search" => match &mut self.web {
@@ -460,6 +486,9 @@ impl ToolExecutor for AgentTools {
         }
         if let Some(ssh) = &self.ssh {
             specs.extend(ssh.specs());
+        }
+        if let Some(devtools) = &self.devtools {
+            specs.extend(devtools.specs());
         }
         if let Some(mcp) = &self.mcp {
             specs.extend(mcp.specs());
@@ -643,6 +672,37 @@ fn read_brave_key(path: &Path) -> Result<String, String> {
     Ok(key.to_string())
 }
 
+/// Build the developer tools executor from configuration. Git/presets are only
+/// advertised when explicitly enabled; content search is always bundled.
+pub(crate) fn build_devtools(config: &Config) -> DevTools {
+    let git = if config.tools.git.enabled {
+        Some(GitConfig {
+            timeout_secs: config.tools.git.timeout_secs,
+            max_output_bytes: config.tools.git.max_output_bytes,
+        })
+    } else {
+        None
+    };
+    let presets = if config.tools.presets.enabled {
+        config
+            .tools
+            .presets
+            .commands
+            .iter()
+            .map(|preset| CommandPreset {
+                name: preset.name.clone(),
+                argv: preset.argv.clone(),
+                workdir: preset.workdir.clone(),
+                timeout_secs: preset.timeout_secs,
+                max_output_bytes: preset.max_output_bytes,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    DevTools::new(config.workspace.clone(), git, presets)
+}
+
 /// Build a bounded `/tools` report from the effective configuration.
 pub fn tool_report_lines(
     config: &Config,
@@ -750,6 +810,7 @@ fn build_agent_tools_inner(
         tools.ensure_disabled("pipeline", "disabled by tools.disabled");
     }
     tools.runner = runner_state(&config.tools.runner);
+    tools.devtools = Some(build_devtools(config));
     if !config.hooks.hooks.is_empty() {
         let hooks = config
             .hooks
@@ -1248,5 +1309,181 @@ command = "/nonexistent/picochili-runner"
         assert!(
             matches!(runner.status, ToolStatus::Unavailable(ref r) if r.contains("not available"))
         );
+    }
+
+    fn run_git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", root)
+            .status()
+            .expect("git available for test");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn engineering_agent_searches_edits_runs_checks_and_returns_diff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        run_git(&work, &["init", "-q"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test"]);
+        std::fs::write(work.join("lib.txt"), "hello old\n").unwrap();
+        run_git(&work, &["add", "lib.txt"]);
+        run_git(&work, &["commit", "-q", "-m", "init"]);
+
+        let mut config = config_with_hooks(
+            tmp.path(),
+            r#"[tools.git]
+enabled = true
+[tools.presets]
+enabled = true
+commands = [
+  { name = "checks", argv = ["/bin/echo", "checks ok"], timeout_secs = 5, max_output_bytes = 1024 },
+]
+"#,
+        );
+        config.tools.git.enabled = true;
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::AutoApprove).unwrap();
+        let names: Vec<String> = tools.specs().into_iter().map(|s| s.name).collect();
+        for expected in ["content_search", "git_status", "git_diff", "run_preset"] {
+            assert!(names.iter().any(|n| n == expected), "{names:?}");
+        }
+
+        let hits = tools.execute("content_search", r#"{"query":"hello"}"#);
+        assert!(hits.text().contains("lib.txt"), "{hits:?}");
+        let status = tools.execute("git_status", "{}");
+        assert!(status.text().contains("exit_code\":0"), "{status:?}");
+
+        // Authorized change through the normal preimage + approval path.
+        let preimage = pico_tools::schema::sha256_hex(b"hello old\n");
+        let patch_args = serde_json::json!({
+            "path": "lib.txt",
+            "old": "old",
+            "new": "new",
+            "preimage_sha256": preimage
+        })
+        .to_string();
+        let patched = tools.execute("patch_file", &patch_args);
+        assert!(
+            matches!(patched, ToolOutcome::Ok(_)),
+            "expected approved patch, got {patched:?}"
+        );
+        let diff = tools.execute("git_diff", "{}");
+        assert!(diff.text().contains("+hello new"), "{diff:?}");
+        let checks = tools.execute("run_preset", r#"{"name":"checks"}"#);
+        assert!(checks.text().contains("checks ok"), "{checks:?}");
+    }
+
+    #[test]
+    fn run_preset_requires_approval_and_missing_binary_is_actionable() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        let mut config = config_with_hooks(
+            tmp.path(),
+            r#"[tools.presets]
+enabled = true
+commands = [
+  { name = "checks", argv = ["/bin/echo", "checks ok"], timeout_secs = 5, max_output_bytes = 1024 },
+  { name = "missing", argv = ["/nonexistent/picochili-no-such"], timeout_secs = 5, max_output_bytes = 1024 },
+]
+"#,
+        );
+        config.tools.presets.enabled = true;
+        let paths = RuntimePaths::from_config(&config);
+
+        let mut denied = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        assert!(matches!(
+            denied.execute("run_preset", r#"{"name":"checks"}"#),
+            ToolOutcome::Denied(_)
+        ));
+
+        let broker = Arc::new(crate::approvals::ApprovalBroker::new(&config, &paths));
+        let mut gated =
+            build_agent_tools(&config, &paths, WriteGate::Broker(broker.clone())).unwrap();
+        let outcome = gated.execute("run_preset", r#"{"name":"checks"}"#);
+        let nonce = match outcome {
+            ToolOutcome::Denied(reason) => {
+                assert!(reason.contains("/approve "), "{reason}");
+                reason
+                    .split("nonce=")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            }
+            other => panic!("expected approval denial, got {other:?}"),
+        };
+        let notices = broker.drain_notices();
+        assert!(notices[0].1.contains("run_preset name=checks"));
+        let confirmation = broker
+            .approve(broker.owner(), &nonce, crate::paths::now_unix())
+            .unwrap();
+        assert!(confirmation.contains("executed"), "{confirmation}");
+        assert!(confirmation.contains("checks ok"), "{confirmation}");
+
+        let mut auto = build_agent_tools(&config, &paths, WriteGate::AutoApprove).unwrap();
+        let missing = auto.execute("run_preset", r#"{"name":"missing"}"#);
+        assert!(
+            matches!(missing, ToolOutcome::Err(ref m) if m.contains("not available") && m.contains("missing")),
+            "{missing:?}"
+        );
+        // Missing tool never breaks core workspace tools.
+        assert!(matches!(
+            auto.execute("list_dir", r#"{"path":"."}"#),
+            ToolOutcome::Ok(_)
+        ));
+    }
+
+    #[test]
+    fn invalid_tool_configuration_is_rejected_at_parse_time() {
+        let base = |extra: &str| {
+            format!(
+                r#"schema_version = 1
+data_dir = "/tmp/picochili-invalid-config-data"
+workspace = "/tmp/picochili-invalid-config-work"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "m"
+key_file = "/nonexistent"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent"
+owner_id = 1
+chat_id = 1
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+{extra}
+"#
+            )
+        };
+        for bad in [
+            "[tools]\ndisabled = [\"../escape\"]\n",
+            "[tools]\ndisabled = [\"not_a_real_tool\"]\n",
+            "[[tools.pipeline]]\nname = \"loop\"\nsteps = [{ tool = \"pipeline\", arguments = {} }]\n",
+            "[[tools.pipeline]]\nname = \"bad\"\nsteps = [{ tool = \"read_file\", arguments = { bogus = 1 } }]\n",
+            "[[tools.pipeline]]\nname = \"bad\"\nsteps = [{ tool = \"read file\", arguments = {} }]\n",
+            "[tools.presets]\nenabled = true\ncommands = []\n",
+            "[tools.presets]\nenabled = true\ncommands = [{ name = \"x\", argv = [\"/bin/sh\", \"-c\", \"echo x\\u{0}\"] }]\n",
+        ] {
+            let text = base(bad);
+            let err = Config::parse_str(&text).expect_err(&format!("should reject: {bad}"));
+            let message = err.to_string();
+            assert!(
+                message.contains("tools.") || message.contains("invalid config"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
     }
 }
