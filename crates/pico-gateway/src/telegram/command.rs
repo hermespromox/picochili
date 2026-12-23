@@ -9,6 +9,7 @@ pub enum Command {
     Cancel,
     New,
     Resume { session: Option<String> },
+    Update,
     Help,
     Unknown(String),
 }
@@ -96,6 +97,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(rest.to_string())
             },
         },
+        "update" => Command::Update,
         "help" => Command::Help,
         _ => Command::Unknown(name),
     };

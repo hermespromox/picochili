@@ -28,6 +28,7 @@ pub mod ops;
 pub mod orchestra_tool;
 pub mod paths;
 pub mod probe_cli;
+pub mod profile;
 pub mod redact;
 pub mod run;
 pub mod semantic_cli;
@@ -40,8 +41,10 @@ pub mod status;
 pub mod subagent_tool;
 pub mod tasks_cli;
 pub mod telegram_voice;
+#[cfg(feature = "tui")]
 pub mod tui_cmd;
 pub mod turn_runner;
+pub mod update;
 pub mod voice_cli;
 pub mod webui_web;
 

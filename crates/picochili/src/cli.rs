@@ -159,6 +159,24 @@ pub enum Command {
         #[command(subcommand)]
         command: TasksCommand,
     },
+    /// Safe opt-in upgrade check/apply/rollback (never automatic).
+    Update {
+        /// Check published checksum against the installed binary (no writes).
+        #[arg(long)]
+        check: bool,
+        /// Download, verify and atomically replace the running binary.
+        #[arg(long)]
+        apply: bool,
+        /// Restore the preserved previous binary.
+        #[arg(long)]
+        rollback: bool,
+        /// Release tag to check/apply (default: latest).
+        #[arg(long)]
+        version: Option<String>,
+        /// Release base URL override (must be HTTPS; defaults to GitHub Releases).
+        #[arg(long)]
+        base_url: Option<String>,
+    },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
@@ -544,10 +562,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
         }
         Command::Tui { config, session } => {
-            let (cfg, paths) = config_and_paths(config.as_deref())?;
-            crate::tui_cmd::run(cfg, paths, session.clone())
-                .map(|()| Vec::new())
-                .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            #[cfg(feature = "tui")]
+            {
+                let (cfg, paths) = config_and_paths(config.as_deref())?;
+                crate::tui_cmd::run(cfg, paths, session.clone())
+                    .map(|()| Vec::new())
+                    .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            }
+            #[cfg(not(feature = "tui"))]
+            {
+                let _ = (config, session);
+                Err(CliError::usage(
+                    "profile",
+                    "`picochili tui` is not compiled in this minimal build; rebuild with --features standard (default) or workstation",
+                ))
+            }
         }
         Command::Auth { config, command } => {
             let cfg = match config.as_deref() {
@@ -821,6 +850,30 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 }
             }
         }
+        Command::Update {
+            check,
+            apply,
+            rollback,
+            version,
+            base_url,
+        } => {
+            let modes = usize::from(*check) + usize::from(*apply) + usize::from(*rollback);
+            if modes > 1 {
+                return Err(CliError::usage(
+                    "usage",
+                    "`--check`, `--apply` and `--rollback` are mutually exclusive",
+                ));
+            }
+            let mode = if *apply {
+                crate::update::UpdateMode::Apply
+            } else if *rollback {
+                crate::update::UpdateMode::Rollback
+            } else {
+                crate::update::UpdateMode::Check
+            };
+            crate::update::run(mode, version.as_deref(), base_url.as_deref())
+                .map_err(|message| CliError::new(ExitCode::Upstream, "update", message))
+        }
         Command::Probe {
             host,
             once: _,
@@ -1092,6 +1145,20 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "subagent_enabled": config.tools.subagent.enabled,
             "attachments_dir": attachments_dir.display().to_string(),
             "tasks_dir": crate::tasks_cli::tasks_dir(&config.data_dir).display().to_string(),
+            "profile": {
+                "build": crate::profile::build_profile(),
+                "runtime": config.profile.preset.as_str(),
+            },
+            "target": crate::profile::target_label(),
+            "capabilities": crate::profile::runtime_capabilities(config)
+                .into_iter()
+                .map(|(name, enabled, detail)| json!({
+                    "name": name,
+                    "enabled": enabled,
+                    "detail": detail,
+                }))
+                .collect::<Vec<_>>(),
+            "limitations": "compiled target only; cross-compilation does not prove execution; MCP/extensions/channels/browser/voice/A2A are not splittable yet",
         });
         return vec![value.to_string()];
     }
@@ -1158,6 +1225,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         format!("attachments_dir: {}", attachments_dir.display()),
     ];
+    lines.extend(crate::profile::doctor_lines(config));
     for marker in crate_markers() {
         lines.push(format!("crate: {marker}"));
     }

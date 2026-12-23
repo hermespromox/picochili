@@ -12,7 +12,6 @@ use crate::config::Config;
 use crate::paths::RuntimePaths;
 use crate::status::read_status;
 
-
 /// Build profile selected at compile time.
 pub fn build_profile() -> &'static str {
     if cfg!(feature = "workstation") {
@@ -68,7 +67,10 @@ pub fn runtime_capabilities(config: &Config) -> Vec<(&'static str, bool, String)
             "webui",
             webui,
             if webui {
-                format!("enabled bind={} path={}", config.webui.bind, config.webui.path)
+                format!(
+                    "enabled bind={} path={}",
+                    config.webui.bind, config.webui.path
+                )
             } else {
                 "disabled in config".to_string()
             },

@@ -435,9 +435,18 @@ impl TelegramHandler for DaemonTelegramHandler {
                     },
                     None => ("control:resume", format!("current session: {current}")),
                 },
+                Command::Update => {
+                    let text = tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        });
+                    ("control:update", text)
+                }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update"
+                        .to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -726,8 +735,16 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::Update => {
+                    tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        })
+                }
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update"
+                        .to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };

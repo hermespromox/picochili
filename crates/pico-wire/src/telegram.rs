@@ -12,6 +12,10 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ("new", "Start a new session"),
     ("resume", "Resume a session: /resume <id>"),
     ("cancel", "Cancel the active turn"),
+    (
+        "update",
+        "Check for a safe update (never applies automatically)",
+    ),
     ("help", "Show available commands"),
 ];
 
