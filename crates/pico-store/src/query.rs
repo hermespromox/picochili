@@ -230,6 +230,7 @@ pub struct SearchMatch {
     pub session: String,
     pub turn: u64,
     pub kind: RecordKind,
+    pub timestamp: String,
     pub snippet: String,
 }
 
@@ -430,6 +431,7 @@ impl Store {
                 session: ev.session.clone(),
                 turn: ev.turn,
                 kind: ev.kind,
+                timestamp: ev.timestamp.clone(),
                 snippet,
             });
             Ok(())

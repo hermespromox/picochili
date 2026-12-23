@@ -472,3 +472,77 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - **Daemon**: startup `workflows: recovered=N` marks interrupted nodes and (with `[tasks] auto_resume`) sequentially resumes interrupted workflows; no extra runtime thread per workflow.
 - **Web UI**: `GET {path}api/tasks`, `GET {path}api/tasks/{page}[/{page_size}]` bounded board endpoint + Tasks panel with Prev/Next paging in the single-page UI; backend combines persistent tasks and workflows.
 - Tests: cyclic/invalid graphs rejected before effects, node/edge/depth/parallel limits, failed dependency blocking, approval gate retry/resume enforcement, restart recovery/resume, paged board bounds (store, CLI, Telegram helper, Web UI endpoint).
+
+
+### Parity backlog — PC-21 / issue #21 (automatic bounded context compaction)
+
+- `pico-agent::context`: `extract_pinned_facts` (lines starting with `PIN:`, `PINNED:` or `!` in MEMORY.md, capped at 2 KiB) and `compact_turns` (recent complete, pairing-valid turns kept whole with tool call/result pairs; older/incomplete/invalid turns summarized; pinned facts preserved at the head of the bounded summary).
+- `run.rs`: automatic summary generation now includes pinned facts; summary persistence failures fall back to the deterministic summary with a visible `warning:` notice instead of failing the turn; existing versioned summaries are reused so repeated compaction stays bounded. Original durable transcript is never deleted.
+- `/compact`: explicit bounded compaction in Telegram/generic channel commands (`pico-gateway::telegram::Command::Compact`), reporting kept/dropped turns, summary version and source sequence range.
+- Live history replay now reconstructs assistant tool calls and tool-role results from persisted events; turns with invalid/incomplete pairing are marked incomplete and omitted visibly instead of splitting pairs.
+- Tests: pinned-fact compaction preserving tool pairs and repeated-compaction bounds, live history tool-pair reconstruction/invalid-pair omission, summary failure fallback + warning, explicit `/compact` report/reuse, command parsing.
+
+### Parity backlog — PC-22 / issue #22 (`/memory` recall, corrections, tombstones)
+
+- `/memory show|search|add|edit|forget|pending|confirm|reject` wired in Telegram + generic chat commands (`Command::Memory`); writes are explicit owner commands with revision-checked atomic updates, and model proposals still require `confirm`.
+- `memory_cli::search`: bounded local lexical recall over `MEMORY.md`, `USER.md` and session events with source (`MEMORY.md`/`USER.md`/`session:<id> turn=<n>`), date, capped excerpts (240 chars), capped results (10) and capped output (4 KiB). Cross-owner searches are refused. Works with no embedding provider; optional semantic search remains the existing `memory search` CLI/tool.
+- Corrections (`edit`/`replace`) update visible memory immediately. `forget` removes the fact and writes an atomic bounded tombstone list (`memories/tombstones.json`, 500 max) that filters both lexical recall and semantic indexing (`semantic_cli::collect_documents`); a corrupt tombstone file fails closed.
+- CLI: `memory edit`, `memory forget`, `memory recall`; `pico-store::SearchMatch` now exposes event timestamps for dated source results.
+- Known gap: normal session lookup still uses the existing bounded streaming keyword search (`Store::search`), not a separate full-text index; the semantic index remains atomic/opt-in.
+- Tests: add/edit/forget/search with sources and dates, cross-owner refusal, tombstone filtering across memory + sessions, output caps, corrupt tombstone fail-closed.
+
+### Parity backlog — PC-20 / issue #20 (`/skills`, workflow proposals, review and rollback)
+
+- `/skills list|show|diff|approve|rollback|run` wired in Telegram + generic chat commands (`Command::Skills`) and CLI (`skills show`, `skills run`); `show`/`run` load one `SKILL.md` on demand (32 KiB cap), refuse inactive skills and skills requiring unavailable runtimes; `list` reports conflicts and active/inactive state.
+- Verified completed turns with tool evidence automatically create a pending Markdown-only skill proposal (`propose_verified_workflow`, deterministic `workflow-<hash>` name, body capped at 4 KiB with scope/evidence/procedure, no executable assets). Failed tool turns referenced against an active skill create a bounded correction candidate (`propose_failure_correction`) instead of auto-running anything. Bootstrapped via `run.rs` owner notices; approval/rejection/rollback remain owner-controlled.
+- Duplicate skill names are reported by `list` and refused for `show`/`run`; versioned approve creates vN and `rollback` restores the parent; imported skills stay inactive until reviewed.
+- Footprint: lazy Markdown loading only, pending proposal body <= 4 KiB, catalog paging unchanged (8 KiB excerpt cap); no embeddings/always-on worker.
+- Tests: workflow proposal review/approve/reuse/rollback, inactive skill refusal, duplicate/conflict detection, failure correction candidate stays pending, unavailable runtime dependency refusal.
+
+### Parity backlog — PC-23 / issue #23 (post-task feedback, rate-limited reflection, evaluation)
+
+- New `[learning]` config (`reflection_enabled = false` by default, `reflection_min_interval_secs = 300`, `reflection_max_per_day = 8`, `memory_opt_out = false`), validated at config load.
+- `learning.rs`: every finished turn records a compact bounded `TaskFeedback` (success/failure, correction cue, reusable flag, 240-char observation/prompt excerpt, <= 8 tool names, atomic JSON ring of 200 records). No model call and no always-on worker.
+- Optional reflection runs only when `reflection_enabled = true`, is rate-limited by interval and per-day count, and only on eligible tasks (user correction, failed task, reusable tool success). It creates pending memory/skill proposals for owner approval only; it never edits executable code, policy or permissions, and `memory_opt_out` suppresses memory proposals. Wired into `run.rs` post-task path; pending notices flow to Telegram/channel replies.
+- Evaluation helper `learning::evaluate_responses` over `REPEATABLE_TASK_SET` reports before/after success, estimated extra tokens and negatives/regressions honestly. Known gap: the evaluation suite is exercised in unit tests with fixture responses; no live-model CLI eval runner is wired.
+- Tests: disabled-by-default reflection + bounded feedback ring, approved correction changes visible memory (rejected stays inactive), rate-limit/daily cap/disable/memory opt-out, failed-task skill correction proposal, evaluation report with a negative regression.
+- Footprint: feedback/reflection JSON files are small and bounded; reflection is deterministic and local; no local training, embeddings or extra worker.
+
+### Parity backlog — PC-24 / issue #24 (tool registry, `/tools`, pipelines)
+
+- Unified typed tool metadata (`pico-tools::registry`): groups, locality (local vs off-device), capability, mutation/approval flags, argument fields, MCP-prefixed discovery validation; diagnostics explain unavailable/disabled/policy-denied tools and never include secrets.
+- `picochili tools list|show <name>` and Telegram `/tools [list|show <name>]`; `[tools] disabled = [...]` narrows the model-visible toolset (parent config is inherited by child agents).
+- Declarative bounded pipelines (`[[tools.pipeline]]`, `pico-tools::pipeline`): <= 8 static steps, `{{input}}`/`{{prev}}` substitution, simple `when` conditionals, no scripting/eval; unknown/unsafe names, recursive steps (`pipeline`/`delegate`/`delegate_agents`), malformed schemas, disabled-step escalation and oversized input/output rejected; steps keep existing approval gates.
+- Optional `[tools.runner]` external runner is diagnostic/metadata only (off-device locality); unavailable/missing runner does not break core turns. No interpreter/WASM/Python/Node/browser engine added to the minimal binary.
+- Tests: registry metadata/MCP names, pipeline validation/substitution/conditions, disabled-tool denial/diagnostics, pipeline execution/conditions/escalation/oversize, runner-unavailable turn continuity, `/tools` parsing.
+
+### Parity backlog — PC-25 / issue #25 (developer workflow tools)
+
+- `content_search` (`pico-tools::devtools`): workspace-confined bounded text search — rejects traversal/absolute/secret paths and symlink escapes, skips binary/symlink files and `.git`/`target`/`node_modules`, caps scanned files (2000), file size (256 KiB), hits (200) and output (16 KiB) with an explicit truncation flag.
+- `[tools.git] enabled = true` -> read-only `git_status` / `git_diff` tools (argv only, no shell, relative path filter validated, timeout, capped stdout/stderr, actionable "git is not available" message when missing). Git is invoked only when enabled.
+- `[tools.presets]` configured build/test command presets (`run_preset` by preset name only; argv fixed by owner, no model-supplied arguments or shell interpolation): owned child process lifecycle (kill only that child on timeout, concurrent invocations independent, bounded stdout/stderr with truncation marker, non-zero exit reported as exit_code, missing binary yields actionable error) and owner approval gate (Denied/AutoApprove/approval broker).
+- Read-only daemon turns disable presets. Tests: search bounds/protections, git enabled gating/missing-repo, preset timeout/output/missing/failed exit/concurrency/unrelated process survival, approval round-trip, end-to-end small repo search -> approved patch -> git_diff -> preset check, invalid config rejection.
+
+### Parity backlog — PC-26 / issue #26 (versioned skill manifest marketplace)
+
+- `pico-ext::skill_manifest`: minimal versioned manifest (`manifest_version=1`, name, version, relative source, SHA-256, capability `requires`, compatibility range, description) and local mirror `index.json` (`index_version=1`, <= 500 entries, <= 256 KiB bounded parse); capability allow-list (`skills`, `workspace*`, `memory`, `documents`, `tools`, `network`, `git`) rejects interpreters/browser/plugin execution (e.g. `python`); compatibility ranges (`>=`, `<=`, `>`, `<`, `=`, `*`) checked against the running version.
+- CLI `skills search|inspect|install|update|remove` (plus existing list/propose/diff/approve/rollback): explicit `[skills] registry` local directory/`file://` mirror, `offline = true` fail-fast; paginated search (`--page/--limit`, bound 1..=100); inspect reports trust/checksum/requires/compatibility/installed version; install/update dry-run validate without writing; versioned install/update through `SkillStore::install_skill` keeps rollback history; remove is dry-run capable and refuses non-empty skill directories.
+- Package safety: bounded package (<= 32 files, <= 256 KiB total, SKILL.md <= 32 KiB), checksum verified, symlink package/nested symlink refused, traversal source refused, malformed/oversized index rejected, executable/plugin assets never installed (recorded as inactive and reported), skill name must match `SKILL.md`; installer writes only local data/state, reads no credentials and transmits nothing; local skills remain usable without registry/offline.
+- `skills list` now reports trust=local|registry, required capabilities, manifest version and inactive asset count. Tests: manifest/index/validation/compatibility/capability, search/inspect/dry-run/install/update/rollback/remove round trip, malformed/oversized/traversal/symlink/hash/oversize/incompatible/unsupported rejection, offline/missing registry with local skill intact.
+
+### Parity backlog — PC-27 / issue #27 (operational dashboard, diagnostics)
+
+- **TUI**: `/sessions`, `/tasks`, `/agents`, `/approvals`, `/usage`, `/capabilities`, `/debug local` commands with explicit pagination (`page/N`, 10 rows per page) and Ctrl+1..5 shortcuts; `/help` lists command discovery. Backend snapshot is read-only and bounded.
+- **Web UI** (still optional + secret-protected): static inline page extended with agents, paginated sessions/tasks, usage, approvals, capabilities (disabled features shown explicitly), and a `Show /debug local` panel; no external assets or bundler/runtime. New read-only endpoints: `api/sessions/{page}`, `api/tasks/{page}`, `api/agents/{page}`, `api/usage`, `api/capabilities`, `api/debug/local`; invalid pages 400, writes 405.
+- **Diagnostics**: `/debug local` / `api/debug/local` is generated from non-secret metadata only, passed through `Redactor` (token assignments, Bearer, URL userinfo scrubbed), capped at 16 KiB, marked `upload: false`, with an explicit review-before-sharing notice. No upload or hidden-reasoning path.
+- **Tests**: `pico-ext` 76 passed (new pagination/capability/debug/HTML tests), `pico-tui` 19 passed (new dashboard pagination, `/debug local`, keyboard shortcuts), `picochili` lib 182 passed (updater/profile/ops/diagnostics + existing).
+- **Footprint**: rendered page stays below the 24 KiB inline cap; dashboard rows capped at 500 (10/page); existing `pico-ext`/`pico-tui` crates reused, no new runtime dependency.
+
+### Parity backlog — PC-28 / issue #28 (profiles, safe upgrade, regression gates)
+
+- **Profiles**: umbrella features `minimal` / `standard` (default) / `workstation`; `tui` (`pico-tui`) and `ssh` (`pico-tools/ssh`) are genuinely optional. Runtime `[profile] preset` parses/validates the same names. `doctor` (text + JSON) reports build/runtime profile, target, per-capability enabled/disabled detail, and states the honest limitation that MCP/extensions/channels/browser/voice/A2A remain compiled into the umbrella crate for now. Minimal feature check passes without TUI/SSH.
+- **Upgrade**: `picochili update --check|--apply|--rollback` (and read-only `/update` in Telegram/generic channels + TUI). Check only reads `SHA256SUMS` + current hash (no writes); apply refuses unsupported OS/arch before I/O, verifies exact target checksum, stages with preserved permissions, preserves `<name>.previous`, atomically replaces, health-checks `--version`, and rolls back on failure; recovers stale staged/interrupted swaps; HTTPS-only base URL, no privilege escalation/restart handoff automatic.
+- **Regression gates**: `scripts/regression-gates.sh` (size budgets x86-64 <= 7 MiB, ARMv7 <= 6 MiB; QEMU idle median+peak <= 6 MiB over >=3 runs; >1 MiB baseline regression fails) with `docs/reports/regression-baseline.json` and `.github/workflows/regression.yml` (minimal x86 size, four-target cross size, separate x86 host artifact smoke, QEMU idle job publishing labelled raw logs).
+- **Docs**: new `docs/DISTRIBUTION.md`; stale README/ROADMAP/HARDWARE/compatibility-matrix updated; Cargo workspace license set to MIT to match LICENSE/README (was Apache-2.0). Docs distinguish compiled / emulated / host-live / physical evidence and state idle comparisons do not prove functional parity.
+- **Tests**: `picochili` lib 182 passed including update staging/rollback/read-only check/permissions/checksum mismatch, diagnostics redaction, profile preset parsing, doctor capability lines; existing integration suites pass (daemon_e2e 10, e2e 13, etc.). `cargo fmt --all` and clippy `-D warnings` clean for `-p pico-ext -p pico-tui -p picochili`.
+- **Footprint**: no release/cross binary was rebuilt here (build instruction forbids `cargo build --release`/cross); minimal feature set omits `ratatui`/`crossterm`/`russh`. CI gates enforce measured byte budgets on future builds; physical-board validation remains pending.

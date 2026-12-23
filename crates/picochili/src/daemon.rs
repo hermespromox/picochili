@@ -500,6 +500,9 @@ impl TelegramHandler for DaemonTelegramHandler {
         let tasks_config = self.config.clone();
         let tasks_paths = self.paths.clone();
         let tasks_turn_tx = self.turn_tx.clone();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let (incident, reply): (String, String) = match command {
                 Command::Status => ("control:status".to_string(), summary),
@@ -837,10 +840,56 @@ impl TelegramHandler for DaemonTelegramHandler {
                         };
                     ("tasks:command".to_string(), reply)
                 }
+                Command::Update => {
+                    let text = tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        });
+                    ("control:update".to_string(), text)
+                }
+                Command::ToolsList => ("control:tools".to_string(), broker.tools_report(None)),
+                Command::ToolsShow { name } => {
+                    ("control:tools".to_string(), broker.tools_report(Some(&name)))
+                }
                 Command::Help => (
                     "control:help".to_string(),
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume] (also /background <prompt> /btw <question> /task status|stop|resume [id] /goal set|status|pause|resume|clear /cron list|add|update|pause|resume|run|remove /tasks board|show|run|block|unblock|approve|deny)".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update /verbose /streaming /compact /memory /skills /tools [list|show <name>] /agents [list|show|stop|steer|resume] (also /background <prompt> /btw <question> /task status|stop|resume [id] /goal set|status|pause|resume|clear /cron list|add|update|pause|resume|run|remove /tasks board|show|run|block|unblock|approve|deny)".to_string(),
                 ),
+                Command::Compact => {
+                    let text = match crate::run::compact_session(
+                        &compact_config,
+                        &compact_paths,
+                        &current,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    };
+                    ("control:compact".to_string(), text)
+                }
+                Command::Memory { args } => {
+                    let text = match crate::memory_cli::handle_command(
+                        &compact_config,
+                        &compact_paths,
+                        &owner,
+                        &args,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("memory failed: {err}"),
+                    };
+                    ("control:memory".to_string(), text)
+                }
+                Command::Skills { args } => {
+                    let text = match crate::skills_cli::handle_command(
+                        &compact_config,
+                        &compact_paths,
+                        &args,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("skills failed: {err}"),
+                    };
+                    ("control:skills".to_string(), text)
+                }
                 Command::Unknown(name) => (
                     "control:unknown".to_string(),
                     format!("unknown command /{name}; try /help"),
@@ -1103,6 +1152,9 @@ impl ChatHandler for DaemonChatHandler {
         let cron_config = self.config.clone();
         let cron_paths = self.paths.clone();
         let cron_turn_tx = self.turn_tx.clone();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -1161,8 +1213,17 @@ impl ChatHandler for DaemonChatHandler {
                         Err(message) => message,
                     }
                 }
+                Command::Update => {
+                    tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        })
+                }
+                Command::ToolsList => broker.tools_report(None),
+                Command::ToolsShow { name } => broker.tools_report(Some(&name)),
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume] /cron /tasks".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update /verbose /streaming /compact /memory /skills /tools [list|show <name>] /agents [list|show|stop|steer|resume] /cron /tasks".to_string()
                 }
                 Command::Verbose { .. } => {
                     "progress verbosity is configured per Telegram chat".to_string()
@@ -1176,6 +1237,29 @@ impl ChatHandler for DaemonChatHandler {
                 | Command::Goal { .. } => {
                     "background tasks, side questions and goals are available in the Telegram private chat".to_string()
                 }
+                Command::Compact => {
+                    match crate::run::compact_session(&compact_config, &compact_paths, &current) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    }
+                }
+                Command::Memory { args } => match crate::memory_cli::handle_command(
+                    &compact_config,
+                    &compact_paths,
+                    &owner,
+                    &args,
+                ) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("memory failed: {err}"),
+                },
+                Command::Skills { args } => match crate::skills_cli::handle_command(
+                    &compact_config,
+                    &compact_paths,
+                    &args,
+                ) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("skills failed: {err}"),
+                },
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))

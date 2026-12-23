@@ -8,6 +8,19 @@ fn parses_all_supported_commands() {
     assert_eq!(parse_command("/cancel"), Some(Command::Cancel));
     assert_eq!(parse_command("/new"), Some(Command::New));
     assert_eq!(parse_command("/help"), Some(Command::Help));
+    assert_eq!(parse_command("/compact"), Some(Command::Compact));
+    assert_eq!(
+        parse_command("/memory search pve"),
+        Some(Command::Memory {
+            args: "search pve".to_string()
+        })
+    );
+    assert_eq!(
+        parse_command("/skills list"),
+        Some(Command::Skills {
+            args: "list".to_string()
+        })
+    );
     assert_eq!(
         parse_command("/resume"),
         Some(Command::Resume { session: None })

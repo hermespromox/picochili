@@ -18,7 +18,7 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 
 const TRUNCATION_MARKER: &str = "\n… [truncated]";
 
-const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /agents [list|show|stop|steer|resume]  manage child agents\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request";
+const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request\n  /agents [list|show|stop|steer|resume]  manage child agents\n  /update [--check]  check for a safe update\n  /sessions [page]  list sessions\n  /tasks [page]     task board\n  /agents [page]    agent state board\n  /approvals [page] pending approvals\n  /usage            compact usage counters\n  /capabilities     enabled/disabled features and target limits\n  /debug local      redacted local diagnostics (never uploaded)\n  Ctrl+1..5         open sessions/tasks/agents/approvals/usage";
 
 /// Result of handling a key press.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +256,16 @@ impl TuiApp {
         match key.code {
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl => TuiAction::Quit,
             KeyCode::Char('d') | KeyCode::Char('D') if ctrl => TuiAction::Quit,
+            KeyCode::Char(c @ '1'..='5') if ctrl => TuiAction::Command(
+                match c {
+                    '1' => "/sessions 1",
+                    '2' => "/tasks 1",
+                    '3' => "/agents 1",
+                    '4' => "/approvals 1",
+                    _ => "/usage",
+                }
+                .to_string(),
+            ),
             KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
                 self.input.clear();
                 self.cursor = 0;
@@ -506,15 +516,28 @@ pub fn is_approval_command(command: &str) -> bool {
 }
 
 /// True when `command` should be routed to [`crate::backend::ChatBackend::submit_command`]:
-/// approval commands and `/agents ...` supervision commands.
+/// approval commands and explicit `/agents list|show|stop|steer|resume|help`
+/// supervision commands. Bare `/agents [page]` keeps the dashboard view.
 pub fn is_backend_command(command: &str) -> bool {
     if is_approval_command(command) {
         return true;
     }
-    let Some(first) = command.split_whitespace().next() else {
+    let mut parts = command.split_whitespace();
+    let Some(first) = parts.next() else {
         return false;
     };
-    first.eq_ignore_ascii_case("/agents") || first.to_ascii_lowercase().starts_with("/agents@")
+    let name = first
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name != "/agents" {
+        return false;
+    }
+    matches!(
+        parts.next().map(str::to_ascii_lowercase).as_deref(),
+        Some("list" | "show" | "stop" | "steer" | "resume" | "help")
+    )
 }
 
 fn line_color(line: &str) -> Color {

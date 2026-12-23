@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use pico_agent::ToolExecutor;
 use pico_ext::webui::{
-    WebAgent, WebApproval, WebChatBackend, WebTaskEntry, WebTaskPage, WebToolInfo, WebUi,
-    WebUiConfig, MAX_TASKS_PAGE, MAX_TASKS_PAGE_SIZE, MAX_TASK_DETAIL_BYTES, MAX_TASK_ID_BYTES,
-    MAX_TASK_STATUS_BYTES, MAX_TASK_TITLE_BYTES,
+    WebAgent, WebApproval, WebCapability, WebChatBackend, WebSession, WebTask, WebTaskEntry,
+    WebTaskPage, WebToolInfo, WebUi, WebUiConfig, WebUsage, MAX_AGENT_STATUS_BYTES, MAX_TASKS_PAGE,
+    MAX_TASKS_PAGE_SIZE, MAX_TASK_DETAIL_BYTES, MAX_TASK_ID_BYTES, MAX_TASK_STATUS_BYTES,
+    MAX_TASK_TITLE_BYTES,
 };
 use pico_store::tasks::TaskStore;
 use pico_store::workflow::{NodeStatus, WorkflowStore, MAX_WORKFLOW_PAGE, MAX_WORKFLOW_PAGE_SIZE};
@@ -62,6 +63,8 @@ pub struct TurnWebChatBackend {
     agent_runs: Option<Arc<AgentRunManager>>,
     owner: String,
     data_dir: Option<PathBuf>,
+    config: Option<Config>,
+    paths: Option<RuntimePaths>,
 }
 
 impl TurnWebChatBackend {
@@ -73,7 +76,16 @@ impl TurnWebChatBackend {
             agent_runs: None,
             owner: "owner".to_string(),
             data_dir: None,
+            config: None,
+            paths: None,
         }
+    }
+
+    /// Attach config/paths so dashboard and local diagnostics views work.
+    pub fn with_context(mut self, config: Config, paths: RuntimePaths) -> Self {
+        self.config = Some(config);
+        self.paths = Some(paths);
+        self
     }
 
     /// Attach the shared approval broker (daemon/Telegram store).
@@ -176,33 +188,64 @@ impl WebChatBackend for TurnWebChatBackend {
     }
 
     fn agents(&self) -> Vec<WebAgent> {
-        let Some(manager) = &self.agent_runs else {
+        if let Some(manager) = &self.agent_runs {
+            let query = AgentListQuery {
+                owner: self.owner.clone(),
+                session: None,
+                offset: 0,
+                limit: DEFAULT_LIST_PAGE,
+            };
+            let now = crate::paths::now_unix();
+            return manager
+                .list(&query)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|record| {
+                    let status = record.status.as_str().to_string();
+                    WebAgent {
+                        id: bound_utf8(&record.id, 64),
+                        name: bound_utf8(&record.name, MAX_AGENT_NAME_BYTES),
+                        status: status.clone(),
+                        elapsed_secs: record.elapsed_secs(now),
+                        turns: record.turns,
+                        tool_calls: record.tool_calls,
+                        last_tool: record.last_tool.as_deref().map(|tool| bound_utf8(tool, 64)),
+                        terminal_reason: record
+                            .terminal_reason
+                            .as_deref()
+                            .map(|reason| bound_utf8(reason, MAX_AGENT_SUMMARY_BYTES)),
+                        result_ref: record.result_ref.as_deref().map(|r| bound_utf8(r, 128)),
+                        role: "child".to_string(),
+                        state: status,
+                        detail: bound_utf8(&record.name, MAX_AGENT_SUMMARY_BYTES),
+                    }
+                })
+                .collect();
+        }
+        let Some(config) = &self.config else {
             return Vec::new();
         };
-        let query = AgentListQuery {
-            owner: self.owner.clone(),
-            session: None,
-            offset: 0,
-            limit: DEFAULT_LIST_PAGE,
-        };
-        let now = crate::paths::now_unix();
-        manager
-            .list(&query)
-            .unwrap_or_default()
+        let status = self.paths.as_ref().and_then(crate::ops::status_snapshot);
+        let pending = self
+            .broker
+            .as_ref()
+            .map(|broker| broker.pending().len())
+            .unwrap_or(0);
+        crate::ops::agents(config, status.as_ref(), pending)
             .into_iter()
-            .map(|record| WebAgent {
-                id: bound_utf8(&record.id, 64),
-                name: bound_utf8(&record.name, MAX_AGENT_NAME_BYTES),
-                status: record.status.as_str().to_string(),
-                elapsed_secs: record.elapsed_secs(now),
-                turns: record.turns,
-                tool_calls: record.tool_calls,
-                last_tool: record.last_tool.as_deref().map(|tool| bound_utf8(tool, 64)),
-                terminal_reason: record
-                    .terminal_reason
-                    .as_deref()
-                    .map(|reason| bound_utf8(reason, MAX_AGENT_SUMMARY_BYTES)),
-                result_ref: record.result_ref.as_deref().map(|r| bound_utf8(r, 128)),
+            .map(|row| WebAgent {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                name: bound_utf8(&row.id, MAX_AGENT_NAME_BYTES),
+                status: bound_utf8(&row.state, MAX_AGENT_STATUS_BYTES),
+                elapsed_secs: 0,
+                turns: 0,
+                tool_calls: 0,
+                last_tool: None,
+                terminal_reason: None,
+                result_ref: None,
+                role: bound_utf8(&row.role, MAX_TOOL_NAME_BYTES),
+                state: bound_utf8(&row.state, MAX_TOOL_NAME_BYTES),
+                detail: bound_utf8(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
             })
             .collect()
     }
@@ -339,6 +382,67 @@ impl WebChatBackend for TurnWebChatBackend {
             total,
         }
     }
+    fn sessions(&self) -> Vec<WebSession> {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return Vec::new();
+        };
+        crate::ops::sessions(config, paths)
+            .into_iter()
+            .map(|row| WebSession {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                summary: bound_utf8(&row.summary, MAX_TOOL_DESCRIPTION_BYTES),
+            })
+            .collect()
+    }
+
+    fn tasks(&self) -> Vec<WebTask> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        crate::ops::tasks(&config.data_dir)
+            .into_iter()
+            .map(|row| WebTask {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                title: bound_utf8(&row.title, MAX_TOOL_DESCRIPTION_BYTES),
+                status: bound_utf8(&row.status, MAX_TOOL_NAME_BYTES),
+            })
+            .collect()
+    }
+
+    fn usage(&self) -> WebUsage {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return WebUsage::default();
+        };
+        let usage = crate::ops::usage(config, paths);
+        WebUsage {
+            turns: usage.turns,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            detail: bound_utf8(&usage.detail, MAX_TOOL_DESCRIPTION_BYTES),
+        }
+    }
+
+    fn capabilities(&self) -> Vec<WebCapability> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        crate::ops::capabilities(config)
+            .into_iter()
+            .map(|row| WebCapability {
+                name: bound_utf8(&row.name, MAX_TOOL_NAME_BYTES),
+                enabled: row.enabled,
+                detail: bound_utf8(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
+            })
+            .collect()
+    }
+
+    fn local_diagnostics(&self) -> String {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return String::new();
+        };
+        let config_path = crate::paths::resolve_config_path(None);
+        crate::diagnostics::local_report(config, paths, Some(&config_path))
+    }
 }
 
 /// Translate `[webui]` config + resolved secret into the crate config.
@@ -381,7 +485,8 @@ pub fn build_webui_with_broker_and_agents(
     let tools = tool_infos(config, &paths);
     let mut backend = TurnWebChatBackend::new(runner)
         .with_tools(tools)
-        .with_board(config.data_dir.clone());
+        .with_board(config.data_dir.clone())
+        .with_context(config.clone(), paths.clone());
     if let Some(broker) = broker {
         backend = backend.with_broker(broker);
     }

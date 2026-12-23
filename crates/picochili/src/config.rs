@@ -39,6 +39,9 @@ pub struct Config {
     /// Optional web/terminal tools. Defaults keep both disabled.
     #[serde(default)]
     pub tools: ToolsConfig,
+    /// Optional skill registry mirror/offline settings (`[skills]`).
+    #[serde(default)]
+    pub skills: SkillsConfig,
     /// Optional MCP server connections (`[[mcp.server]]`).
     #[serde(default)]
     pub mcp: McpConfig,
@@ -60,6 +63,49 @@ pub struct Config {
     /// Persistent task runner settings (`[tasks]`).
     #[serde(default)]
     pub tasks: TasksConfig,
+    /// Bounded post-task feedback and optional rate-limited reflection (`[learning]`).
+    #[serde(default)]
+    pub learning: LearningConfig,
+    /// Optional runtime capability preset (`[profile] preset = ...`).
+    #[serde(default)]
+    pub profile: ProfileConfig,
+}
+
+/// Runtime preset names exposed by the documented profiles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfilePreset {
+    Minimal,
+    #[default]
+    Standard,
+    Workstation,
+}
+
+impl ProfilePreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Standard => "standard",
+            Self::Workstation => "workstation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "standard" => Some(Self::Standard),
+            "workstation" => Some(Self::Workstation),
+            _ => None,
+        }
+    }
+}
+
+/// `[profile]`: runtime preset. Defaults to `standard` for compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileConfig {
+    #[serde(default)]
+    pub preset: ProfilePreset,
 }
 
 fn default_tasks_max_attempts() -> u32 {
@@ -68,6 +114,34 @@ fn default_tasks_max_attempts() -> u32 {
 
 fn default_background_timeout_secs() -> u64 {
     3600
+}
+
+/// `[skills]`: explicit local registry mirror or offline mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Local directory or `file://` URL containing `index.json` and packages.
+    /// No implicit network registry is used.
+    #[serde(default)]
+    pub registry: Option<String>,
+    /// When true, registry commands fail fast and local skills keep working.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl SkillsConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(registry) = &self.registry {
+            let trimmed = registry.trim();
+            if trimmed.is_empty() {
+                return Err(validation("skills.registry must not be empty when set"));
+            }
+            if trimmed.contains('\0') {
+                return Err(validation("skills.registry must not contain NUL"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup
@@ -102,6 +176,59 @@ impl TasksConfig {
         if self.background_timeout_secs == 0 {
             return Err(validation(
                 "tasks.background_timeout_secs must be at least 1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn default_reflection_min_interval_secs() -> u64 {
+    300
+}
+
+fn default_reflection_max_per_day() -> u32 {
+    8
+}
+
+/// `[learning]`: compact post-task feedback is stored bounded; reflection
+/// proposals are optional, rate-limited and disabled by default. Learning
+/// never edits executable code, policy or permissions and never calls the
+/// model on its own (no extra model call per routine message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningConfig {
+    #[serde(default)]
+    pub reflection_enabled: bool,
+    #[serde(default = "default_reflection_min_interval_secs")]
+    pub reflection_min_interval_secs: u64,
+    #[serde(default = "default_reflection_max_per_day")]
+    pub reflection_max_per_day: u32,
+    /// When true, learning never creates memory proposals (opt-out).
+    #[serde(default)]
+    pub memory_opt_out: bool,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            reflection_enabled: false,
+            reflection_min_interval_secs: default_reflection_min_interval_secs(),
+            reflection_max_per_day: default_reflection_max_per_day(),
+            memory_opt_out: false,
+        }
+    }
+}
+
+impl LearningConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.reflection_min_interval_secs == 0 {
+            return Err(validation(
+                "learning.reflection_min_interval_secs must be at least 1",
+            ));
+        }
+        if self.reflection_max_per_day == 0 || self.reflection_max_per_day > 64 {
+            return Err(validation(
+                "learning.reflection_max_per_day must be between 1 and 64",
             ));
         }
         Ok(())
@@ -1108,6 +1235,98 @@ pub struct ToolsConfig {
     pub documents: DocumentsToolsConfig,
     #[serde(default)]
     pub orchestra: OrchestraToolsConfig,
+    /// Owner-configured tool names disabled for every turn (workspace policy
+    /// still applies on top; disabling can only narrow what the model sees).
+    #[serde(default)]
+    pub disabled: Vec<String>,
+    /// Read-only git status/diff tools.
+    #[serde(default)]
+    pub git: GitToolsConfig,
+    /// Configured build/test command presets.
+    #[serde(default)]
+    pub presets: PresetsToolsConfig,
+    /// Optional external/off-device runner diagnostic entry.
+    #[serde(default)]
+    pub runner: ExternalRunnerConfig,
+    /// Declarative bounded pipelines (`[[tools.pipeline]]`).
+    #[serde(default, rename = "pipeline")]
+    pub pipelines: Vec<pico_tools::pipeline::Pipeline>,
+}
+
+/// `[tools.runner]`: optional isolated off-device runner metadata. The minimal
+/// binary never embeds an interpreter; when unavailable, core turns continue
+/// and `/tools` explains why the runner is unavailable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalRunnerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+fn default_git_timeout_secs() -> u64 {
+    15
+}
+
+fn default_git_max_output_bytes() -> usize {
+    16_384
+}
+
+/// `[tools.git]`: read-only git status/diff tools. Git is only invoked when
+/// enabled; no git implementation is shipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_git_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_git_max_output_bytes")]
+    pub max_output_bytes: usize,
+}
+
+impl Default for GitToolsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            timeout_secs: default_git_timeout_secs(),
+            max_output_bytes: default_git_max_output_bytes(),
+        }
+    }
+}
+
+fn default_preset_timeout_secs() -> u64 {
+    120
+}
+
+fn default_preset_max_output_bytes() -> usize {
+    16_384
+}
+
+/// One configured build/test command preset. `argv` is executed directly
+/// without a shell; model input selects only the preset by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandPresetConfig {
+    pub name: String,
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default = "default_preset_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_preset_max_output_bytes")]
+    pub max_output_bytes: usize,
+}
+
+/// `[tools.presets]`: configured build/test command presets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetsToolsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub commands: Vec<CommandPresetConfig>,
 }
 
 fn default_documents_max_bytes() -> usize {
@@ -2058,6 +2277,117 @@ impl ToolsConfig {
                 ));
             }
         }
+        let mut disabled_names = std::collections::BTreeSet::new();
+        for (index, name) in self.disabled.iter().enumerate() {
+            if name.trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.disabled[{index}] must not be empty"
+                )));
+            }
+            if name != name.trim() || !pico_tools::registry::is_known_tool_name(name) {
+                return Err(validation(format!(
+                    "tools.disabled[{index}] `{name}` is not a known safe tool name"
+                )));
+            }
+            if !disabled_names.insert(name.clone()) {
+                return Err(validation(format!(
+                    "tools.disabled contains duplicate name `{name}`"
+                )));
+            }
+        }
+        if let Some(command) = &self.runner.command {
+            if command.trim().is_empty() {
+                return Err(validation(
+                    "tools.runner.command must not be empty when set",
+                ));
+            }
+        }
+        let visible: Vec<String> = pico_tools::registry::builtin_metadata()
+            .into_iter()
+            .map(|meta| meta.name)
+            .collect();
+        let mut pipeline_names = std::collections::BTreeSet::new();
+        for (index, pipeline) in self.pipelines.iter().enumerate() {
+            pico_tools::pipeline::validate_pipeline(pipeline, &visible).map_err(|err| {
+                validation(format!(
+                    "tools.pipeline[{index}] ({}): {err}",
+                    pipeline.name
+                ))
+            })?;
+            if !pipeline_names.insert(pipeline.name.clone()) {
+                return Err(validation(format!(
+                    "tools.pipeline contains duplicate name `{}`",
+                    pipeline.name
+                )));
+            }
+        }
+        if self.git.timeout_secs == 0 {
+            return Err(validation("tools.git.timeout_secs must be at least 1"));
+        }
+        if self.git.max_output_bytes == 0 {
+            return Err(validation("tools.git.max_output_bytes must be at least 1"));
+        }
+        if self.presets.enabled && self.presets.commands.is_empty() {
+            return Err(validation(
+                "tools.presets.commands must not be empty when tools.presets.enabled = true",
+            ));
+        }
+        let mut preset_names = std::collections::BTreeSet::new();
+        for (index, preset) in self.presets.commands.iter().enumerate() {
+            if preset.name.trim().is_empty()
+                || preset.name.len() > 64
+                || !preset
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].name must be 1..=64 safe characters"
+                )));
+            }
+            if !preset_names.insert(preset.name.clone()) {
+                return Err(validation(format!(
+                    "tools.presets.commands contains duplicate name `{}`",
+                    preset.name
+                )));
+            }
+            if preset.argv.is_empty() || preset.argv[0].trim().is_empty() {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].argv must not be empty"
+                )));
+            }
+            for arg in &preset.argv {
+                if arg.contains('\0') {
+                    return Err(validation(format!(
+                        "tools.presets.commands[{index}].argv must not contain NUL"
+                    )));
+                }
+            }
+            if preset.timeout_secs == 0 {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].timeout_secs must be at least 1"
+                )));
+            }
+            if preset.max_output_bytes == 0 {
+                return Err(validation(format!(
+                    "tools.presets.commands[{index}].max_output_bytes must be at least 1"
+                )));
+            }
+            if let Some(workdir) = &preset.workdir {
+                let trimmed = workdir.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains('\0')
+                    || Path::new(trimmed).is_absolute()
+                    || Path::new(trimmed)
+                        .components()
+                        .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    return Err(validation(format!(
+                        "tools.presets.commands[{index}].workdir must be a relative path without `..`"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -2482,11 +2812,13 @@ impl Config {
         }
         self.channels.validate()?;
         self.tools.validate()?;
+        self.skills.validate()?;
         self.mcp.validate()?;
         self.hooks.parse_hooks()?;
         self.memory.semantic.validate()?;
         self.voice.validate()?;
         self.tasks.validate()?;
+        self.learning.validate()?;
         self.a2a.validate()?;
         self.webui.validate()?;
         if self.provider.context_tokens == 0

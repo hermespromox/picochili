@@ -775,6 +775,138 @@ pub fn summarize_turns(turns: &[Turn], max_bytes: usize) -> String {
     out
 }
 
+/// Cap for extracted pinned facts kept across compaction.
+pub const MAX_PINNED_FACTS_BYTES: usize = 2048;
+
+/// Extract bounded pinned facts from MEMORY.md. Lines starting with `PIN:`,
+/// `PINNED:` or `!` are treated as pinned facts that must survive compaction.
+pub fn extract_pinned_facts(memory_md: &str) -> String {
+    let mut out = String::new();
+    for line in memory_md.lines() {
+        let trimmed = line.trim();
+        let fact = if let Some(rest) = trimmed.strip_prefix("PIN:") {
+            rest.trim()
+        } else if let Some(rest) = trimmed.strip_prefix("PINNED:") {
+            rest.trim()
+        } else if let Some(rest) = trimmed.strip_prefix('!') {
+            rest.trim()
+        } else {
+            continue;
+        };
+        if fact.is_empty() {
+            continue;
+        }
+        let sep = if out.is_empty() { "" } else { "\n" };
+        if out.len() + sep.len() + fact.len() > MAX_PINNED_FACTS_BYTES {
+            break;
+        }
+        out.push_str(sep);
+        out.push_str(fact);
+    }
+    out
+}
+
+/// Result of bounded context compaction: recent complete turns kept whole
+/// (with valid tool call/result pairs), older turns summarized, and pinned
+/// facts preserved verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionResult {
+    pub kept_turns: Vec<Turn>,
+    pub dropped_turn_ids: Vec<String>,
+    pub dropped_turns: usize,
+    pub summary: String,
+    pub pinned_facts: String,
+    /// Index range of historical turns covered by the summary.
+    pub source_range: Range<usize>,
+}
+
+/// Deterministically compact historical turns for the configured budget.
+///
+/// Only complete turns with valid tool-call/result pairing are eligible for
+/// replay; incomplete/invalid turns are dropped (never split). Recent eligible
+/// turns are kept whole from newest to oldest while they fit the byte and
+/// token budget. Older turns are summarized with [`summarize_turns`] and
+/// pinned facts are retained at the head of the summary. Repeated compaction
+/// is bounded because the kept suffix shrinks monotonically and each summary
+/// is capped at `max_summary_bytes`.
+pub fn compact_turns(
+    limits: &ContextLimits,
+    turns: &[Turn],
+    pinned_facts: &str,
+    max_summary_bytes: usize,
+) -> CompactionResult {
+    let n = turns.len();
+    let input_tokens = limits
+        .context_tokens
+        .saturating_sub(limits.reserve_output_tokens);
+    let mut bytes_left = limits.max_request_bytes;
+    let mut tokens_left = input_tokens;
+    let mut kept_flags = vec![false; n];
+    let mut stopped = false;
+    for i in (0..n).rev() {
+        let turn = &turns[i];
+        if !turn.completed || !turn.pairing_valid() {
+            continue;
+        }
+        if stopped {
+            continue;
+        }
+        let bytes = serde_json::to_vec(turn).map(|v| v.len()).unwrap_or(0);
+        let tokens = estimate_tokens_json(turn);
+        if bytes <= bytes_left && tokens <= tokens_left {
+            bytes_left -= bytes;
+            tokens_left -= tokens;
+            kept_flags[i] = true;
+        } else {
+            stopped = true;
+        }
+    }
+    let keep_from = kept_flags.iter().position(|kept| *kept).unwrap_or(n);
+    let mut kept_turns = Vec::new();
+    let mut dropped_ids = Vec::new();
+    let mut to_summarize = Vec::new();
+    let mut dropped_turns = 0usize;
+    for (i, turn) in turns.iter().enumerate() {
+        if kept_flags[i] {
+            kept_turns.push(turn.clone());
+        } else {
+            dropped_ids.push(turn.id.clone());
+            dropped_turns += 1;
+            if turn.completed && turn.pairing_valid() {
+                to_summarize.push(turn.clone());
+            }
+        }
+    }
+    let pinned = {
+        let mut end = pinned_facts.len().min(MAX_PINNED_FACTS_BYTES);
+        while end > 0 && !pinned_facts.is_char_boundary(end) {
+            end -= 1;
+        }
+        pinned_facts[..end].to_string()
+    };
+    let body = summarize_turns(&to_summarize, max_summary_bytes);
+    let summary = if pinned.is_empty() {
+        body
+    } else {
+        let header = format!("Pinned facts: {}", pinned.replace(['\n', '\r'], "; "));
+        let mut out = String::new();
+        push_capped(&mut out, &header, max_summary_bytes);
+        if out.len() < max_summary_bytes {
+            push_capped(&mut out, "\n", max_summary_bytes);
+            push_capped(&mut out, &body, max_summary_bytes);
+        }
+        out
+    };
+    CompactionResult {
+        kept_turns,
+        dropped_turn_ids: dropped_ids,
+        dropped_turns,
+        summary,
+        pinned_facts: pinned,
+        source_range: 0..keep_from,
+    }
+}
+
 /// Decide how many recent complete turns fit in the context budget and which
 /// leading turns therefore need summarization. Uses the same conservative
 /// token and serialized-byte estimates as [`ContextPlanner`].
@@ -1355,6 +1487,84 @@ mod tests {
         let kept = &turns[plan.keep_from..];
         assert_eq!(kept.last().unwrap().id, "t9");
         assert_eq!(kept.len(), turns.len() - plan.summarize_before);
+    }
+
+    #[test]
+    fn compact_turns_preserves_tool_pairs_and_pinned_facts() {
+        let limits = ContextLimits::new(1400, 300);
+        let mut turns: Vec<Turn> = (0..6)
+            .map(|i| Turn {
+                id: format!("t{i}"),
+                messages: vec![
+                    Message::text(Role::User, format!("query {i} {}", "x".repeat(80))),
+                    Message::assistant_tool_calls(
+                        "",
+                        vec![ToolCall::new(format!("c{i}"), "status", "{}")],
+                    ),
+                    Message::tool_result(format!("c{i}"), format!("result {i} {}", "y".repeat(80))),
+                    Message::text(Role::Assistant, format!("answer {i}")),
+                ],
+                completed: true,
+            })
+            .collect();
+        // An incomplete turn must never be kept or split into the replay.
+        turns.push(Turn {
+            id: "incomplete".into(),
+            messages: vec![Message::text(Role::User, "pending")],
+            completed: false,
+        });
+        let pinned = extract_pinned_facts("fact\nPIN: lab host is pve\n! never reboot\n");
+        assert_eq!(pinned, "lab host is pve\nnever reboot");
+        let result = compact_turns(&limits, &turns, &pinned, 512);
+        assert!(!result.kept_turns.is_empty());
+        assert!(result.kept_turns.len() < turns.len());
+        assert!(result.dropped_turns > 0);
+        assert!(result.dropped_turn_ids.iter().any(|id| id == "incomplete"));
+        assert!(result.pinned_facts.contains("lab host is pve"));
+        assert!(result
+            .summary
+            .contains("Pinned facts: lab host is pve; never reboot"));
+        assert!(result.summary.len() <= 512);
+        // Kept turns keep complete tool call/result pairs intact.
+        for kept in &result.kept_turns {
+            assert!(kept.completed);
+            assert!(kept.pairing_valid());
+            assert_eq!(kept.messages.len(), 4);
+            assert_eq!(kept.messages[1].tool_calls.len(), 1);
+            assert_eq!(
+                kept.messages[2].tool_call_id.as_deref(),
+                Some(kept.messages[1].tool_calls[0].id.as_str())
+            );
+        }
+        // The newest complete turn is always retained when budget allows.
+        assert_eq!(result.kept_turns.last().unwrap().id, "t5");
+        // Repeated compaction stays bounded and deterministic.
+        let again = compact_turns(&limits, &turns, &pinned, 512);
+        assert_eq!(result, again);
+        let shrunk = compact_turns(&limits, &result.kept_turns, &pinned, 512);
+        assert!(shrunk.kept_turns.len() <= result.kept_turns.len());
+        assert!(shrunk.summary.len() <= 512);
+        // Invalid pairing is dropped rather than replayed.
+        let invalid = vec![Turn {
+            id: "bad".into(),
+            messages: vec![Message::tool_result("missing", "orphan")],
+            completed: true,
+        }];
+        let compacted = compact_turns(&limits, &invalid, "", 256);
+        assert!(compacted.kept_turns.is_empty());
+        assert_eq!(compacted.dropped_turn_ids, vec!["bad".to_string()]);
+    }
+
+    #[test]
+    fn compact_turns_keeps_all_when_budget_allows() {
+        let turns: Vec<Turn> = (0..2)
+            .map(|i| turn(&format!("t{i}"), "small", true))
+            .collect();
+        let result = compact_turns(&ContextLimits::default(), &turns, "", 256);
+        assert_eq!(result.kept_turns.len(), 2);
+        assert_eq!(result.dropped_turns, 0);
+        assert_eq!(result.source_range, 0..0);
+        assert!(result.summary.is_empty());
     }
 
     #[test]

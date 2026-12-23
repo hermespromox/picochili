@@ -175,6 +175,106 @@ impl SkillStore {
         Ok(next_version)
     }
 
+    /// Install or update a skill from a validated package with an explicit
+    /// description, creating a new version entry (rollback remains available).
+    pub fn install_skill(
+        &mut self,
+        name: &str,
+        description: &str,
+        body: &str,
+    ) -> Result<u64, StoreError> {
+        validate_skill_name(name)?;
+        if body.is_empty() {
+            return Err(StoreError::invalid("skill body must not be empty"));
+        }
+        if body.len() > DEFAULT_SKILL_BODY_MAX_BYTES {
+            return Err(StoreError::invalid(format!(
+                "skill body is {} bytes, exceeds maximum {} bytes",
+                body.len(),
+                DEFAULT_SKILL_BODY_MAX_BYTES
+            )));
+        }
+        if description.trim().is_empty() {
+            return Err(StoreError::invalid("skill description must not be empty"));
+        }
+        let existing_path = self.resolve_path_opt(name)?;
+        let mut history = match self.load_history(name)? {
+            Some(h) => h,
+            None => {
+                let mut h = SkillHistory {
+                    name: name.to_string(),
+                    versions: Vec::new(),
+                    current: 0,
+                };
+                if let Some(path) = &existing_path {
+                    let content = fs::read_to_string(path)?;
+                    h.versions.push(VersionEntry {
+                        version: 1,
+                        content,
+                        parent: None,
+                    });
+                }
+                h
+            }
+        };
+        let content = render_skill_md(name, description.trim(), body);
+        if content.len() > DEFAULT_SKILL_BODY_MAX_BYTES + 4096 {
+            return Err(StoreError::invalid(
+                "rendered skill document exceeds maximum size",
+            ));
+        }
+        let next_version = history.versions.last().map(|v| v.version + 1).unwrap_or(1);
+        let path = existing_path.unwrap_or_else(|| self.root.join(name).join("SKILL.md"));
+        if let Some(parent) = path.parent() {
+            ensure_dir_700(parent)?;
+        }
+        atomic_write(&path, content.as_bytes())?;
+        let parent = if history.versions.is_empty() {
+            None
+        } else {
+            Some(history.current)
+        };
+        history.versions.push(VersionEntry {
+            version: next_version,
+            content,
+            parent,
+        });
+        history.current = history.versions.len() - 1;
+        self.save_history(&history)?;
+        Ok(next_version)
+    }
+
+    /// Remove an installed skill's active file and empty skill directory, plus
+    /// its version history. Refuses directories that still contain extra files
+    /// so unrelated data is never deleted.
+    pub fn remove_skill(&mut self, name: &str) -> Result<(), StoreError> {
+        validate_skill_name(name)?;
+        let path = self.resolve_path(name)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| StoreError::invalid("skill path has no parent"))?
+            .to_path_buf();
+        fs::remove_file(&path)?;
+        match fs::remove_dir(&parent) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                return Err(StoreError::invalid(format!(
+                    "skill directory still contains other files: {}",
+                    parent.display()
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let history = self.history_path(name);
+        match fs::remove_file(&history) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        Ok(())
+    }
+
     /// Roll back a skill to the previous version; returns the restored version.
     pub fn rollback(&mut self, name: &str) -> Result<u64, StoreError> {
         validate_skill_name(name)?;

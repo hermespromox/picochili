@@ -138,6 +138,13 @@ pub enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// Typed tool registry diagnostics.
+    Tools {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: ToolsCommand,
+    },
     /// Revision-checked memory operations.
     Memory {
         #[arg(long, global = true)]
@@ -179,6 +186,24 @@ pub enum Command {
         config: Option<PathBuf>,
         #[command(subcommand)]
         command: WorkflowCommand,
+    },
+    /// Safe opt-in upgrade check/apply/rollback (never automatic).
+    Update {
+        /// Check published checksum against the installed binary (no writes).
+        #[arg(long)]
+        check: bool,
+        /// Download, verify and atomically replace the running binary.
+        #[arg(long)]
+        apply: bool,
+        /// Restore the preserved previous binary.
+        #[arg(long)]
+        rollback: bool,
+        /// Release tag to check/apply (default: latest).
+        #[arg(long)]
+        version: Option<String>,
+        /// Release base URL override (must be HTTPS; defaults to GitHub Releases).
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
@@ -453,8 +478,22 @@ pub enum SessionsCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ToolsCommand {
+    /// List all known tools and availability diagnostics.
+    List,
+    /// Show metadata and policy diagnostics for one tool.
+    Show { name: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
     List,
+    Show {
+        name: String,
+    },
+    Run {
+        name: String,
+    },
     Diff {
         id: String,
     },
@@ -470,6 +509,36 @@ pub enum SkillsCommand {
         body: Option<String>,
         #[arg(long)]
         file: Option<PathBuf>,
+    },
+    /// Search the configured local skill registry index (paginated).
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect a registry manifest (trust, checksum, capabilities, compatibility).
+    Inspect {
+        name: String,
+    },
+    /// Install a compatible, checksum-verified skill from the configured mirror.
+    Install {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Update an installed registry skill to a newer manifest version.
+    Update {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove an installed skill (active file and its version history).
+    Remove {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -509,6 +578,27 @@ pub enum MemoryCommand {
         #[arg(long)]
         expected_revision: Option<u64>,
     },
+    /// Correct an existing fact (alias of replace).
+    Edit {
+        old: String,
+        new: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Remove a fact and tombstone it from search/indexes.
+    Forget {
+        text: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
     /// List pending memory proposals from the model `memory` tool.
     Pending,
     /// Apply a pending memory proposal by id.
@@ -519,6 +609,8 @@ pub enum MemoryCommand {
     Index,
     /// Search the semantic memory index.
     Search { query: String },
+    /// Local lexical recall across MEMORY.md/USER.md and sessions (no embeddings).
+    Recall { query: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -802,10 +894,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             }
         }
         Command::Tui { config, session } => {
-            let (cfg, paths) = config_and_paths(config.as_deref())?;
-            crate::tui_cmd::run(cfg, paths, session.clone())
-                .map(|()| Vec::new())
-                .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            #[cfg(feature = "tui")]
+            {
+                let (cfg, paths) = config_and_paths(config.as_deref())?;
+                crate::tui_cmd::run(cfg, paths, session.clone())
+                    .map(|()| Vec::new())
+                    .map_err(|message| CliError::new(ExitCode::Upstream, "tui", message))
+            }
+            #[cfg(not(feature = "tui"))]
+            {
+                let _ = (config, session);
+                Err(CliError::usage(
+                    "profile",
+                    "`picochili tui` is not compiled in this minimal build; rebuild with --features standard (default) or workstation",
+                ))
+            }
         }
         Command::Auth { config, command } => {
             let cfg = match config.as_deref() {
@@ -927,9 +1030,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 .map_err(store_cli_error)
         }
         Command::Skills { config, command } => {
-            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
             match command {
                 SkillsCommand::List => crate::skills_cli::list(&paths).map_err(store_cli_error),
+                SkillsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::show(&paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Run { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::run_skill(&paths, name).map_err(store_cli_error)
+                }
                 SkillsCommand::Diff { id } => {
                     if id.trim().is_empty() {
                         return Err(CliError::usage(
@@ -960,6 +1075,49 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     }
                     crate::skills_cli::propose(&paths, name, body.as_deref(), file.as_deref())
                         .map_err(store_cli_error)
+                }
+                SkillsCommand::Search { query, page, limit } => {
+                    crate::skills_cli::search(&cfg, query, *page, *limit).map_err(store_cli_error)
+                }
+                SkillsCommand::Inspect { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::inspect(&cfg, &paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Install { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::install(&cfg, &paths, name, *dry_run)
+                        .map_err(store_cli_error)
+                }
+                SkillsCommand::Update { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::update(&cfg, &paths, name, *dry_run).map_err(store_cli_error)
+                }
+                SkillsCommand::Remove { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::remove(&paths, name, *dry_run).map_err(store_cli_error)
+                }
+            }
+        }
+        Command::Tools { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                ToolsCommand::List => {
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, None).map_err(run_error)
+                }
+                ToolsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "tool name must not be empty"));
+                    }
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, Some(name))
+                        .map_err(run_error)
                 }
             }
         }
@@ -1018,6 +1176,33 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
                     crate::memory_cli::remove(&paths, target, text, *expected_revision)
                         .map_err(store_cli_error)
+                }
+                MemoryCommand::Edit {
+                    old,
+                    new,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::edit(&paths, target, old, new, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Forget {
+                    text,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::forget(&paths, target, text, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Recall { query } => {
+                    let owner = cfg.telegram.owner_id.to_string();
+                    crate::memory_cli::search(&cfg, &paths, &owner, query).map_err(store_cli_error)
                 }
                 MemoryCommand::Pending => {
                     crate::memory_cli::pending(&paths).map_err(store_cli_error)
@@ -1234,6 +1419,30 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 WorkflowCommand::Remove { id } => crate::workflow_cli::remove(&paths, id),
             };
             result.map_err(workflow_cli_error)
+        }
+        Command::Update {
+            check,
+            apply,
+            rollback,
+            version,
+            base_url,
+        } => {
+            let modes = usize::from(*check) + usize::from(*apply) + usize::from(*rollback);
+            if modes > 1 {
+                return Err(CliError::usage(
+                    "usage",
+                    "`--check`, `--apply` and `--rollback` are mutually exclusive",
+                ));
+            }
+            let mode = if *apply {
+                crate::update::UpdateMode::Apply
+            } else if *rollback {
+                crate::update::UpdateMode::Rollback
+            } else {
+                crate::update::UpdateMode::Check
+            };
+            crate::update::run(mode, version.as_deref(), base_url.as_deref())
+                .map_err(|message| CliError::new(ExitCode::Upstream, "update", message))
         }
         Command::Probe {
             host,
@@ -1506,6 +1715,20 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
             "subagent_enabled": config.tools.subagent.enabled,
             "attachments_dir": attachments_dir.display().to_string(),
             "tasks_dir": crate::tasks_cli::tasks_dir(&config.data_dir).display().to_string(),
+            "profile": {
+                "build": crate::profile::build_profile(),
+                "runtime": config.profile.preset.as_str(),
+            },
+            "target": crate::profile::target_label(),
+            "capabilities": crate::profile::runtime_capabilities(config)
+                .into_iter()
+                .map(|(name, enabled, detail)| json!({
+                    "name": name,
+                    "enabled": enabled,
+                    "detail": detail,
+                }))
+                .collect::<Vec<_>>(),
+            "limitations": "compiled target only; cross-compilation does not prove execution; MCP/extensions/channels/browser/voice/A2A are not splittable yet",
         });
         return vec![value.to_string()];
     }
@@ -1572,6 +1795,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         ),
         format!("attachments_dir: {}", attachments_dir.display()),
     ];
+    lines.extend(crate::profile::doctor_lines(config));
     for marker in crate_markers() {
         lines.push(format!("crate: {marker}"));
     }

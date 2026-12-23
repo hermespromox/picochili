@@ -1,0 +1,161 @@
+name: regression-gates
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  size-gate-minimal-x86_64:
+    name: size gate (minimal x86_64 host, x86-64 <= 7 MiB)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: label environment
+        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest), build only; no live providers"
+      - name: build minimal release
+        run: cargo build --release --locked --no-default-features --features minimal --bin picochili
+      - name: size gate (minimal stripped release)
+        run: scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl
+      - name: capture binary facts
+        run: |
+          {
+            echo "environment: x86_64 host (ubuntu-latest), compiled artifact"
+            echo "providers: none (no network calls)"
+            file target/release/picochili
+            stat -c '%s bytes' target/release/picochili
+            sha256sum target/release/picochili
+          } | tee minimal-x86_64-facts.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: picochili-minimal-x86_64
+          path: |
+            target/release/picochili
+            minimal-x86_64-facts.log
+          if-no-files-found: error
+
+  cross-size-gates:
+    # All four release targets are cross-compiled and size-checked here; they
+    # are NOT executed in this job (see host-artifact-smoke and qemu jobs).
+    name: cross size gate (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - riscv64gc-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: regression-cross-${{ matrix.target }}
+      - name: install cross 0.2.5
+        run: cargo install cross --version 0.2.5 --locked
+      - name: label environment
+        run: echo "ENVIRONMENT=cross-compile container for ${{ matrix.target }}; compiled only, not executed"
+      - name: cross build minimal release
+        env:
+          CROSS_CONTAINER_ENGINE: docker
+        run: cross build --release --locked --no-default-features --features minimal --target ${{ matrix.target }} --bin picochili
+      - name: size gate
+        run: scripts/regression-gates.sh size --binary target/${{ matrix.target }}/release/picochili --target ${{ matrix.target }}
+      - name: capture facts
+        run: |
+          {
+            echo "environment: cross-compiled ${{ matrix.target }} (not executed)"
+            file target/${{ matrix.target }}/release/picochili
+            stat -c '%s bytes' target/${{ matrix.target }}/release/picochili
+            sha256sum target/${{ matrix.target }}/release/picochili
+          } | tee "${{ matrix.target }}-facts.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: picochili-minimal-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/picochili
+            ${{ matrix.target }}-facts.log
+          if-no-files-found: error
+
+  host-artifact-smoke:
+    # Named execution environment separate from compilation: x86_64 host,
+    # local/mock-only checks, no live provider credentials.
+    name: execute artifact (x86_64 host, mocks/no providers)
+    needs: size-gate-minimal-x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: picochili-minimal-x86_64
+          path: dist
+      - name: label environment
+        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest); providers=mock/none; no live API calls"
+      - name: run minimal artifact smoke
+        run: |
+          {
+            echo "environment: x86_64 host (ubuntu-latest)"
+            echo "providers: mock/none (no live API calls)"
+            chmod 755 dist/picochili
+            dist/picochili --version
+            dist/picochili doctor --json
+            dist/picochili doctor | grep -E '^(profile|target|capability\.)' | head -20
+          } | tee host-smoke.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-smoke-log
+          path: host-smoke.log
+          if-no-files-found: error
+
+  qemu-64mb-idle-rss:
+    # Same QEMU 64 MiB no-swap harness as scripts/vm-64mb-demo.sh; runs the
+    # minimal binary three times, publishes raw console logs, and enforces
+    # median + peak <= 6 MiB and > 1 MiB regression from the recorded baseline.
+    name: QEMU 64 MiB no-swap idle RSS gate (3 runs, median+peak)
+    needs: size-gate-minimal-x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: install QEMU harness prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 busybox-static cpio gzip xz-utils openssl python3 \
+            build-essential bc flex bison libssl-dev libelf-dev curl
+      - uses: actions/download-artifact@v4
+        with:
+          name: picochili-minimal-x86_64
+          path: dist
+      - name: cache tiny kernel
+        uses: actions/cache@v4
+        with:
+          path: vm64-work/vmlinuz-tiny
+          key: vm64-tiny-kernel-6.12
+      - name: label environment
+        run: echo "ENVIRONMENT=QEMU x86_64 TCG -m 64 no-swap guest, mock TLS LLM only"
+      - name: run memory gate
+        run: |
+          mkdir -p raw-logs
+          PICOCHILI_QEMU_WORK="$PWD/vm64-work" \
+          PICOCHILI_QEMU_LOGS_DIR="$PWD/raw-logs/runs" \
+            scripts/regression-gates.sh qemu-idle --binary "$PWD/dist/picochili" --runs 3 \
+            2>&1 | tee raw-logs/qemu-idle-rss.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-64mb-raw-logs
+          path: raw-logs
+          if-no-files-found: warn

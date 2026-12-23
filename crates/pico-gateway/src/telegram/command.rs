@@ -15,6 +15,7 @@ pub enum Command {
     Resume {
         session: Option<String>,
     },
+    Update,
     /// `/verbose [off|summary|tools]` — query or set streaming verbosity.
     Verbose {
         mode: Option<String>,
@@ -44,6 +45,17 @@ pub enum Command {
     /// `/tasks [board|show|run|block|unblock|approve|deny ...]` (raw text).
     Tasks {
         args: String,
+    },
+    Compact,
+    Memory {
+        args: String,
+    },
+    Skills {
+        args: String,
+    },
+    ToolsList,
+    ToolsShow {
+        name: String,
     },
     Unknown(String),
 }
@@ -373,16 +385,51 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 _ => Command::Unknown("goal".to_string()),
             }
         }
-        "help" => Command::Help,
         "cron" => Command::Cron {
             args: rest.to_string(),
         },
         "tasks" => Command::Tasks {
             args: rest.to_string(),
         },
+        "update" => Command::Update,
+        "help" => Command::Help,
+        "compact" => Command::Compact,
+        "memory" => Command::Memory {
+            args: rest.to_string(),
+        },
+        "skills" => Command::Skills {
+            args: rest.to_string(),
+        },
+        "tools" => parse_tools_command(rest),
         _ => Command::Unknown(name),
     };
     Some(cmd)
+}
+
+/// Parse `/tools`, `/tools list` or `/tools show <name>`.
+fn parse_tools_command(rest: &str) -> Command {
+    let mut parts = rest.split_whitespace();
+    match parts.next() {
+        None => Command::ToolsList,
+        Some("list") if parts.next().is_none() => Command::ToolsList,
+        Some("show") => {
+            let Some(name) = parts.next() else {
+                return Command::Unknown("tools".to_string());
+            };
+            if parts.next().is_some()
+                || name.len() > 128
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Command::Unknown("tools".to_string());
+            }
+            Command::ToolsShow {
+                name: name.to_string(),
+            }
+        }
+        Some(_) => Command::Unknown("tools".to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -492,6 +539,30 @@ mod tests {
             Some(Command::Tasks {
                 args: String::new()
             })
+        );
+    }
+
+    #[test]
+    fn tools_commands_parse_list_and_show() {
+        assert_eq!(parse_command("/tools"), Some(Command::ToolsList));
+        assert_eq!(parse_command("/tools list"), Some(Command::ToolsList));
+        assert_eq!(
+            parse_command("/tools@bot show read_file"),
+            Some(Command::ToolsShow {
+                name: "read_file".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/tools show ../bad"),
+            Some(Command::Unknown("tools".to_string()))
+        );
+        assert_eq!(
+            parse_command("/tools show a b"),
+            Some(Command::Unknown("tools".to_string()))
+        );
+        assert_eq!(
+            parse_command("/tools bogus"),
+            Some(Command::Unknown("tools".to_string()))
         );
     }
 }

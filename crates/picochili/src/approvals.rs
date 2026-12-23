@@ -56,6 +56,9 @@ enum PendingAction {
     Ssh {
         arguments: String,
     },
+    Preset {
+        arguments: String,
+    },
 }
 
 struct ApprovalState {
@@ -155,6 +158,26 @@ impl ApprovalBroker {
             &digest,
             &description,
             PendingAction::Ssh {
+                arguments: arguments_json.to_string(),
+            },
+        )
+    }
+
+    /// Register a pending approval for an approval-gated configured preset.
+    /// The model supplies only the preset name; argv comes from config.
+    pub fn request_preset(&self, arguments_json: &str) -> Result<String, String> {
+        let name = pico_tools::devtools::preset_name_from_args(arguments_json)?;
+        let devtools = crate::agent_tools::build_devtools(&self.config);
+        if !devtools.has_preset(&name) {
+            return Err(format!("unknown command preset `{name}`"));
+        }
+        let digest = pico_tools::schema::sha256_hex(arguments_json.as_bytes());
+        let description = format!("run_preset name={name}");
+        self.enqueue(
+            "run_preset",
+            &digest,
+            &description,
+            PendingAction::Preset {
                 arguments: arguments_json.to_string(),
             },
         )
@@ -261,6 +284,14 @@ impl ApprovalBroker {
                 let outcome = ssh.execute("ssh_exec", &arguments);
                 ("ssh_exec".to_string(), outcome)
             }
+            PendingAction::Preset { arguments } => {
+                if approval.operation != "run_preset" {
+                    return Err("approval is for a different operation".to_string());
+                }
+                let mut devtools = crate::agent_tools::build_devtools(&self.config);
+                let outcome = devtools.execute("run_preset", &arguments);
+                ("run_preset".to_string(), outcome)
+            }
         };
         let rendered = match outcome {
             ToolOutcome::Ok(output) => format!("executed: {}", bound_text(&output, 512)),
@@ -325,6 +356,15 @@ impl ApprovalBroker {
             self.deny(&self.owner, id, now)
         }
     }
+
+    /// Bounded `/tools list` / `/tools show <name>` diagnostic report.
+    pub fn tools_report(&self, show: Option<&str>) -> String {
+        let text = match crate::agent_tools::tool_report_lines(&self.config, &self.paths, show) {
+            Ok(lines) => lines.join("\n"),
+            Err(err) => format!("tools unavailable: {}", err.message),
+        };
+        bound_text(&text, 16 * 1024)
+    }
 }
 
 fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
@@ -388,6 +428,11 @@ impl GatedWorkspace {
             gate,
             owner: owner.into(),
         }
+    }
+
+    /// Effective workspace policy (read-only diagnostic access).
+    pub fn policy(&self) -> &pico_tools::policy::Policy {
+        self.inner.policy()
     }
 }
 
