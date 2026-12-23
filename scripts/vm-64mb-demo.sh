@@ -153,7 +153,7 @@ chmod 755 "$IR/init"
 
 # 6. Boot QEMU with exactly 64 MiB of RAM.
 log "booting QEMU -m 64"
-timeout 420 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu qemu64 \
+timeout 420 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu max \
   -display none -serial mon:stdio -nic user,model=e1000 \
   -kernel "$KIMG" -initrd "$WORK/initrd64.gz" \
   -append "console=ttyS0 panic=-1 quiet" -no-reboot >"$WORK/console.log" 2>&1 || true
