@@ -354,3 +354,13 @@ OpenClaw 2026.12.18. PicoChili 6.0 MB footprint / 1.95 ms CLI startup /
 28.9 ms / 39.6 MB, Hermes 495.9 MB + 108 MB Python / 356 ms / 281 MB, OpenClaw
 630.0 MB + 202 MB Node / 137 ms / 1,770 MB. Caveats (runtime floors, install
 methods, readiness times, not-measured turns) are in `docs/BENCHMARK-COMPARATORS.md`.
+
+### Fix: OpenRouter end-to-end (2026-12-23)
+
+First live test against the real OpenRouter API (`openai/gpt-4o-mini`, streaming)
+returned the correct answer but exited 4 with `stream event received after
+completion`: OpenRouter repeats the terminal chunk (finish_reason `stop` again,
+plus usage) after the first finish chunk. `ToolCallAssembler` now records a
+trailing `Usage` event and ignores a repeated `Completion` event; any other event
+after completion stays a protocol error. Verified live: plain prompt, arithmetic,
+a tool-calling turn (`list_dir` on the workspace) and persisted sessions all exit 0.

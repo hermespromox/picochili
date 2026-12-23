@@ -219,13 +219,28 @@ impl ToolCallAssembler {
     pub fn apply(&mut self, event: StreamEvent) -> Result<(), AssemblyError> {
         if self.completion.is_some() || !self.errors.is_empty() {
             // Real OpenAI-compatible providers may emit a trailing usage chunk
-            // after the finish_reason chunk (stream_options.include_usage).
-            // Usage carries no content and is safe to accept; anything else
-            // after completion stays a protocol error.
+            // after the finish_reason chunk (stream_options.include_usage), and
+            // OpenRouter can repeat the terminal chunk (finish_reason again,
+            // plus usage) after the first finish chunk. Neither carries new
+            // content: usage is recorded and a repeated completion is ignored;
+            // anything else after completion stays a protocol error.
             if self.errors.is_empty() {
-                if let StreamEvent::Usage(usage) = event {
-                    self.usage = Some(usage);
-                    return Ok(());
+                match event {
+                    StreamEvent::Usage(usage) => {
+                        self.usage = Some(usage);
+                        return Ok(());
+                    }
+                    StreamEvent::Completion(completion) => {
+                        if self
+                            .completion
+                            .as_ref()
+                            .is_some_and(|c| c.finish_reason.is_none())
+                        {
+                            self.completion = Some(completion);
+                        }
+                        return Ok(());
+                    }
+                    _ => {}
                 }
             }
             return Err(AssemblyError::EventAfterCompletion);
@@ -522,5 +537,47 @@ mod tests {
                 .unwrap_err(),
             AssemblyError::EventAfterCompletion
         );
+    }
+
+    #[test]
+    fn repeated_completion_after_completion_is_accepted() {
+        // OpenRouter repeats the terminal finish chunk (finish_reason stop
+        // again, plus usage) after the first completion chunk.
+        let mut asm = ToolCallAssembler::new();
+        asm.apply(StreamEvent::TextDelta("PICOCHILI".into()))
+            .unwrap();
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: Some("stop".into()),
+        }))
+        .unwrap();
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: Some("stop".into()),
+        }))
+        .unwrap();
+        asm.apply(StreamEvent::Usage(Usage {
+            input_tokens: 12,
+            output_tokens: 1,
+        }))
+        .unwrap();
+        let done = asm.finish().unwrap();
+        assert_eq!(done.text, "PICOCHILI");
+        assert_eq!(done.usage.unwrap().input_tokens, 12);
+
+        // A completion with no content still cannot be followed by content.
+        assert_eq!(
+            asm_apply_late_text().unwrap_err(),
+            AssemblyError::EventAfterCompletion
+        );
+    }
+
+    fn asm_apply_late_text() -> Result<(), AssemblyError> {
+        let mut asm = ToolCallAssembler::new();
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: Some("stop".into()),
+        }))?;
+        asm.apply(StreamEvent::Completion(Completion {
+            finish_reason: Some("stop".into()),
+        }))?;
+        asm.apply(StreamEvent::TextDelta("late".into()))
     }
 }
