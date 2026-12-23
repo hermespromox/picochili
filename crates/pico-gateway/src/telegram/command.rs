@@ -117,7 +117,10 @@ pub enum Command {
     Resume {
         session: Option<String>,
     },
-    Update,
+    /// `/update [apply|check]` — check for a release, or apply it explicitly.
+    Update {
+        apply: bool,
+    },
     /// `/verbose [off|summary|tools]` — query or set streaming verbosity.
     Verbose {
         mode: Option<String>,
@@ -521,8 +524,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "update",
         aliases: &[],
-        usage: "",
-        help: "Check for a safe update (never applies automatically)",
+        usage: "[apply|check]",
+        help: "Check for an update, or apply it with `/update apply` (verified checksum, health check, rollback)",
         capability: CommandCapability::Core,
         handler: CommandHandler::Update,
     },
@@ -981,7 +984,18 @@ pub fn parse_command(text: &str) -> Option<Command> {
             args: rest.to_string(),
         },
         CommandHandler::Tools => parse_tools_command(rest),
-        CommandHandler::Update => Command::Update,
+        CommandHandler::Update => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("").to_ascii_lowercase();
+            let extra = parts.next();
+            match (sub.as_str(), extra) {
+                ("", None) | ("check", None) | ("--check", None) => {
+                    Command::Update { apply: false }
+                }
+                ("apply", None) | ("--apply", None) => Command::Update { apply: true },
+                _ => Command::Unknown("update".to_string()),
+            }
+        }
         CommandHandler::Help => {
             if rest.is_empty() {
                 Command::Help
@@ -1138,6 +1152,38 @@ fn parse_queue_arg(rest: &str) -> QueueCommand {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn parse_update_check_and_apply() {
+        assert_eq!(
+            parse_command("/update"),
+            Some(Command::Update { apply: false })
+        );
+        assert_eq!(
+            parse_command("/update@mybot --check"),
+            Some(Command::Update { apply: false })
+        );
+        assert_eq!(
+            parse_command("/update check"),
+            Some(Command::Update { apply: false })
+        );
+        assert_eq!(
+            parse_command("/update apply"),
+            Some(Command::Update { apply: true })
+        );
+        assert_eq!(
+            parse_command("/update --apply"),
+            Some(Command::Update { apply: true })
+        );
+        assert_eq!(
+            parse_command("/update now"),
+            Some(Command::Unknown("update".to_string()))
+        );
+        assert_eq!(
+            parse_command("/update apply extra"),
+            Some(Command::Unknown("update".to_string()))
+        );
+    }
 
     #[test]
     fn parse_agents_list_show_stop_steer_resume_and_help() {

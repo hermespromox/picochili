@@ -255,13 +255,15 @@ impl ChatBackend for TuiBackend {
         if trimmed.to_ascii_lowercase().starts_with("/update") {
             let mut parts = trimmed.split_whitespace();
             let _ = parts.next();
-            if parts.any(|part| part != "--check") {
-                return Err(
-                    "usage: /update [--check]; upgrades only apply explicitly with `picochili update --apply` on the host"
-                        .to_string(),
-                );
+            let arg = parts.next().unwrap_or("");
+            if parts.next().is_some() {
+                return Err("usage: /update [apply|--check]".to_string());
             }
-            return Ok(crate::update::check_summary_for_chat());
+            return match arg.to_ascii_lowercase().as_str() {
+                "" | "--check" | "check" => Ok(crate::update::check_summary_for_chat()),
+                "apply" | "--apply" => Ok(crate::update::apply_summary_for_chat()),
+                _ => Err("usage: /update [apply|--check]".to_string()),
+            };
         }
         let (approve, id) = parse_approval_command(command)?;
         self.broker.decide(id, approve)

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Chat `/update apply`**: Telegram/generic channels and the TUI accept
+  `/update apply` (alias `--apply`) to explicitly run the verified upgrade
+  (SHA256SUMS check, atomic replace, `.previous` backup, `--version` health
+  check, rollback on failure); `/update` stays a read-only check. The reply
+  reminds that the daemon must be restarted to hand off to the new binary.
+
 ## 0.3.2 — 2026-12-23
 
 - **Opt-in terminal shell mode**: `[tools.terminal] shell = true` runs the
