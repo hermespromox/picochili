@@ -25,6 +25,26 @@ fn parses_all_supported_commands() {
     );
     assert_eq!(parse_command("/HELP"), Some(Command::Help));
     assert_eq!(
+        parse_command("/verbose"),
+        Some(Command::Verbose { mode: None })
+    );
+    assert_eq!(
+        parse_command("/VERBOSE Tools"),
+        Some(Command::Verbose {
+            mode: Some("tools".to_string())
+        })
+    );
+    assert_eq!(
+        parse_command("/streaming@my_pico_bot off"),
+        Some(Command::Streaming {
+            mode: Some("off".to_string())
+        })
+    );
+    assert_eq!(
+        parse_command("/streaming"),
+        Some(Command::Streaming { mode: None })
+    );
+    assert_eq!(
         parse_command("/unknown arg"),
         Some(Command::Unknown("unknown".to_string()))
     );

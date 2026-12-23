@@ -12,6 +12,11 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ("new", "Start a new session"),
     ("resume", "Resume a session: /resume <id>"),
     ("cancel", "Cancel the active turn"),
+    (
+        "verbose",
+        "Set progress verbosity: /verbose off|summary|tools",
+    ),
+    ("streaming", "Toggle live progress edits: /streaming on|off"),
     ("help", "Show available commands"),
 ];
 
@@ -109,6 +114,25 @@ impl Bot {
             "sendMessage",
             json!({
                 "chat_id": chat_id,
+                "text": text,
+            }),
+        )
+        .await
+    }
+
+    /// Edit the text of a previously sent message (plain text, no parse mode).
+    /// Returns the Telegram `result` object.
+    pub async fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> Result<Value, HttpError> {
+        self.post(
+            "editMessageText",
+            json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
                 "text": text,
             }),
         )

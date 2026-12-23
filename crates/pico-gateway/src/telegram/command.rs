@@ -8,7 +8,17 @@ pub enum Command {
     Status,
     Cancel,
     New,
-    Resume { session: Option<String> },
+    Resume {
+        session: Option<String>,
+    },
+    /// `/verbose [off|summary|tools]` — query or set streaming verbosity.
+    Verbose {
+        mode: Option<String>,
+    },
+    /// `/streaming [on|off]` — query or toggle live progress edits.
+    Streaming {
+        mode: Option<String>,
+    },
     Help,
     Unknown(String),
 }
@@ -94,6 +104,20 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 None
             } else {
                 Some(rest.to_string())
+            },
+        },
+        "verbose" => Command::Verbose {
+            mode: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_ascii_lowercase())
+            },
+        },
+        "streaming" => Command::Streaming {
+            mode: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_ascii_lowercase())
             },
         },
         "help" => Command::Help,

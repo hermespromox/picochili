@@ -21,6 +21,20 @@ pub trait TelegramApi {
         Box::pin(async { Ok(()) })
     }
 
+    /// Edit a previously sent message (plain text). Default reports that the
+    /// transport does not support message editing; callers fall back to
+    /// final-only delivery without duplicating the final reply.
+    fn edit_message_text(
+        &self,
+        _chat_id: i64,
+        _message_id: i64,
+        _text: &str,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async {
+            Err("Telegram editMessageText is not supported by this transport".to_string())
+        })
+    }
+
     /// Send a transient chat action such as `typing` (best effort; default is
     /// a no-op so transports without activity support keep working).
     fn send_chat_action(&self, _chat_id: i64, _action: &str) -> BoxFuture<'_, Result<(), String>> {

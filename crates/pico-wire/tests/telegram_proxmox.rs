@@ -30,6 +30,16 @@ fn telegram_get_updates_and_send_message() {
                         br#"{"ok":true,"result":{"message_id":7,"text":"pong"}}"#.to_vec(),
                     )
                 }
+                "/bot123:ABC/editMessageText" => {
+                    assert_eq!(body["chat_id"], 99);
+                    assert_eq!(body["message_id"], 7);
+                    assert_eq!(body["text"], "pong edited");
+                    assert!(body.get("parse_mode").is_none());
+                    MockResponse::json(
+                        200,
+                        br#"{"ok":true,"result":{"message_id":7,"text":"pong edited"}}"#.to_vec(),
+                    )
+                }
                 _ => MockResponse::json(404, br#"{"ok":false}"#.to_vec()),
             }
         })
@@ -41,7 +51,31 @@ fn telegram_get_updates_and_send_message() {
         assert_eq!(updates[0]["message"]["text"], "hi");
         let sent = bot.send_message(99, "pong").await.expect("send_message");
         assert_eq!(sent["message_id"], 7);
-        assert_eq!(server.requests().len(), 2);
+        let edited = bot
+            .edit_message_text(99, 7, "pong edited")
+            .await
+            .expect("edit_message_text");
+        assert_eq!(edited["text"], "pong edited");
+        assert_eq!(server.requests().len(), 3);
+    });
+}
+
+#[test]
+fn telegram_edit_message_surfaces_429_retry_after() {
+    block_on(async {
+        let server = TestServer::start(|_req| {
+            MockResponse::json(
+                429,
+                br#"{"ok":false,"description":"Too Many Requests"}"#.to_vec(),
+            )
+        })
+        .await;
+        let bot = Bot::with_base_url(server.client(), server.url(""), "123:ABC".to_owned());
+        let err = bot
+            .edit_message_text(99, 7, "edit")
+            .await
+            .expect_err("429 must fail");
+        assert!(matches!(err, pico_wire::HttpError::Transient(_)), "{err:?}");
     });
 }
 
