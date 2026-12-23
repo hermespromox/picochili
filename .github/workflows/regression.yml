@@ -18,27 +18,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - name: label environment
-        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest), build only; no live providers"
-      - name: build minimal release
-        run: cargo build --release --locked --no-default-features --features minimal --bin picochili
+        run: echo "ENVIRONMENT=x86_64 host (ubuntu-latest), musl static build; no live providers"
+      - name: install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: build minimal release (static musl)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --no-default-features --features minimal --target x86_64-unknown-linux-musl --bin picochili
       - name: size gate (minimal stripped release)
-        run: scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl
+        run: scripts/regression-gates.sh size --binary target/x86_64-unknown-linux-musl/release/picochili --target x86_64-unknown-linux-musl --profile minimal
       - name: capture binary facts
         run: |
           {
-            echo "environment: x86_64 host (ubuntu-latest), compiled artifact"
+            echo "environment: x86_64 host (ubuntu-latest), compiled static musl artifact"
             echo "providers: none (no network calls)"
-            file target/release/picochili
-            stat -c '%s bytes' target/release/picochili
-            sha256sum target/release/picochili
+            file target/x86_64-unknown-linux-musl/release/picochili
+            stat -c '%s bytes' target/x86_64-unknown-linux-musl/release/picochili
+            sha256sum target/x86_64-unknown-linux-musl/release/picochili
           } | tee minimal-x86_64-facts.log
       - uses: actions/upload-artifact@v4
         with:
           name: picochili-minimal-x86_64
           path: |
-            target/release/picochili
+            target/x86_64-unknown-linux-musl/release/picochili
             minimal-x86_64-facts.log
           if-no-files-found: error
 
