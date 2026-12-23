@@ -1655,6 +1655,34 @@ impl TelegramHandler for DaemonTelegramHandler {
         let chat_id = self.chat_id;
         Box::pin(async move {
             let now = now_unix();
+            // Reserve a queue slot BEFORE persisting anything: an attachment
+            // or inbox copy for a turn that cannot be queued must not consume
+            // the bounded attachment quota. The permit is consumed by `send`.
+            let permit = match turn_tx.try_reserve() {
+                Ok(permit) => permit,
+                Err(TrySendError::Full(_)) => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        "control:busy",
+                        "PicoChili is busy: the turn queue is full. Health checks continue.",
+                        false,
+                    )
+                    .await;
+                    return Ok(Vec::new());
+                }
+                Err(TrySendError::Closed(_)) => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        "control:error",
+                        "error: turn worker is unavailable",
+                        false,
+                    )
+                    .await;
+                    return Ok(Vec::new());
+                }
+            };
             let stored = crate::telegram_media::store_inbound_attachment(
                 &paths,
                 &media.bytes,
@@ -1713,7 +1741,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                         schedule_id: None,
                         budget_tokens: 0,
                     };
-                    queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
+                    permit.send(request);
                 }
                 MediaKind::Document => {
                     let rel = match crate::telegram_media::write_workspace_inbox(
@@ -1762,7 +1790,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                         schedule_id: None,
                         budget_tokens: 0,
                     };
-                    queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
+                    permit.send(request);
                 }
             }
             Ok(Vec::new())
@@ -1799,8 +1827,11 @@ impl TelegramHandler for DaemonTelegramHandler {
         let now = now_unix();
         Box::pin(async move {
             let outcome = match parse_callback_data(&query.data) {
-                CallbackData::Approve { id } | CallbackData::Deny { id } => broker
-                    .resolve_callback(&owner, chat_id, &session, &id, now)
+                CallbackData::Approve { id } => broker
+                    .resolve_callback_checked(&owner, chat_id, &session, &id, now, Some(true))
+                    .map(|text| ("approval processed", text)),
+                CallbackData::Deny { id } => broker
+                    .resolve_callback_checked(&owner, chat_id, &session, &id, now, Some(false))
                     .map(|text| ("approval processed", text)),
                 CallbackData::Clarification { id, .. } => clarifications
                     .resolve_callback(&owner, chat_id, &session, &id, now)
@@ -5112,6 +5143,96 @@ successes_to_close = 4
             .unwrap();
         assert!(next_text(&mut outbox_rx).contains("set to on"));
         assert!(settings.lock().unwrap().enabled());
+    }
+
+    #[tokio::test]
+    async fn refused_media_turn_does_not_consume_attachment_quota() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let (background_tx, _) = mpsc::channel::<String>(1);
+        let (goal_tx, _) = mpsc::channel::<String>(1);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx: turn_tx.clone(),
+            outbox_tx,
+            background_tx,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
+            btw_runner: None,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("telegram".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker,
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            agents: None,
+            owner: config.telegram.owner_id.to_string(),
+            config: config.clone(),
+            paths: paths.clone(),
+            clarifications: Arc::new(ClarificationBroker::new()),
+            voice_prefs: Arc::new(Mutex::new(VoicePrefs::open(
+                paths.data_dir.join("telegram-voice-prefs.json"),
+            ))),
+            controls: Arc::new(Mutex::new(SessionControls::open(
+                paths.data_dir.join("session-controls.json"),
+            ))),
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+        };
+        // Fill the single-slot turn queue.
+        turn_tx
+            .try_send(TurnRequest {
+                prompt: "busy".to_string(),
+                session: Some("telegram".to_string()),
+                notify: TurnNotify::TelegramOutbox {
+                    chat_id: config.telegram.chat_id,
+                    voice_reply: false,
+                },
+                retry: false,
+                attachments: None,
+                scheduled: false,
+                schedule_id: None,
+                budget_tokens: 0,
+            })
+            .unwrap();
+        for i in 0..3 {
+            handler
+                .on_media(MediaAttachment {
+                    kind: MediaKind::Document,
+                    bytes: format!("doc {i}").into_bytes(),
+                    filename: format!("doc{i}.txt"),
+                    mime: "text/plain".to_string(),
+                    caption: None,
+                    reply_to_text: None,
+                })
+                .await
+                .unwrap();
+        }
+        let mut saw_busy = false;
+        while let Ok(command) = outbox_rx.try_recv() {
+            if format!("{command:?}").contains("turn queue is full") {
+                saw_busy = true;
+            }
+        }
+        assert!(saw_busy, "busy reply expected when queue is full");
+        let stored = std::fs::read_dir(paths.data_dir.join("attachments"))
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(stored, 0, "refused media must not consume attachment quota");
+        assert!(
+            !config.workspace.join("inbox").exists(),
+            "refused document must not be copied into the workspace"
+        );
     }
 
     struct FakeSideRunner;

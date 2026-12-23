@@ -485,6 +485,16 @@ impl Workspace {
         if !canonical.starts_with(&self.root) {
             return Err(PathError::SymlinkEscape);
         }
+        // A symlink alias inside the workspace can point at a denied name
+        // (e.g. `alias -> .env`); re-apply the secret-name rules to the
+        // canonical relative path so aliasing cannot bypass them.
+        let canonical_rel = canonical
+            .strip_prefix(&self.root)
+            .map_err(|_| PathError::SymlinkEscape)?;
+        if !canonical_rel.as_os_str().is_empty() {
+            let rel_text = canonical_rel.to_str().ok_or(PathError::NotUtf8)?;
+            Self::normalize_relative(rel_text)?;
+        }
         check_device_prefix(&canonical)?;
         Ok(canonical)
     }
@@ -1164,6 +1174,31 @@ fn check_device_prefix(path: &Path) -> Result<(), PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symlink_alias_to_secret_is_denied_after_canonicalization() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        fs::write(ws.root().join(".env"), b"SECRET=1").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(".env", ws.root().join("alias.txt")).unwrap();
+            let err = ws.read_bounded_bytes("alias.txt", 1024).unwrap_err();
+            assert!(
+                matches!(err, PathError::SecretPattern(_)),
+                "alias must not bypass secret denial: {err:?}"
+            );
+            let err = ws.read_text("alias.txt", 0, 1024).unwrap_err();
+            assert!(matches!(err, PathError::SecretPattern(_)), "{err:?}");
+            // Legitimate symlinks to non-secret files stay readable.
+            fs::write(ws.root().join("ok.txt"), b"hello").unwrap();
+            std::os::unix::fs::symlink("ok.txt", ws.root().join("ok-link.txt")).unwrap();
+            assert_eq!(
+                ws.read_bounded_bytes("ok-link.txt", 1024).unwrap(),
+                b"hello"
+            );
+        }
+    }
 
     #[test]
     fn open_identity_detects_swapped_path() {

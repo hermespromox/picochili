@@ -262,7 +262,16 @@ impl DevTools {
         let Some(config) = &self.git else {
             return ToolOutcome::Denied(format!("{name} is disabled by configuration"));
         };
-        let (mut argv, path_filter): (Vec<String>, Option<String>) = match name {
+        let mut argv = vec![
+            "--no-pager".to_string(),
+            "-c".to_string(),
+            "diff.external=".to_string(),
+            "-c".to_string(),
+            "core.fsmonitor=false".to_string(),
+            "-c".to_string(),
+            "core.pager=cat".to_string(),
+        ];
+        let (mut command_argv, path_filter): (Vec<String>, Option<String>) = match name {
             "git_status" => {
                 let args: GitPathArgs = match serde_json::from_str(arguments_json) {
                     Ok(args) => args,
@@ -279,7 +288,11 @@ impl DevTools {
                         return ToolOutcome::Err(format!("invalid {name} arguments: {err}"))
                     }
                 };
-                let mut argv = vec!["diff".to_string()];
+                let mut argv = vec![
+                    "diff".to_string(),
+                    "--no-ext-diff".to_string(),
+                    "--no-textconv".to_string(),
+                ];
                 if args.staged {
                     argv.push("--staged".to_string());
                 }
@@ -287,6 +300,7 @@ impl DevTools {
             }
             _ => return ToolOutcome::Denied(format!("tool `{name}` is not available")),
         };
+        argv.append(&mut command_argv);
         if let Some(path) = &path_filter {
             if let Err(err) = validate_relative_path(path) {
                 return ToolOutcome::Denied(err);
@@ -301,7 +315,11 @@ impl DevTools {
             &self.root,
             Duration::from_secs(config.timeout_secs.max(1)),
             config.max_output_bytes.max(1),
-            &[],
+            &[
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_PAGER", "cat"),
+                ("GIT_TERMINAL_PROMPT", "0"),
+            ],
         ) {
             Ok(output) => ToolOutcome::Ok(render_process_json(None, &output)),
             Err(RunError::NotFound) => ToolOutcome::Err(
@@ -551,6 +569,18 @@ fn resolve_inside_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if !canonical.starts_with(root) {
         return Err("path escapes the workspace".to_string());
     }
+    // Re-check the canonical path: a symlink alias (`alias -> .env`) must not
+    // bypass the secret-name denials applied to the requested path.
+    if let Ok(canonical_rel) = canonical.strip_prefix(root) {
+        for component in canonical_rel.components() {
+            if let Component::Normal(os) = component {
+                let name = os.to_string_lossy();
+                if is_secret_name(&name) {
+                    return Err(format!("secret path denied: {name}"));
+                }
+            }
+        }
+    }
     if canonical.starts_with("/dev") || canonical.starts_with("/proc") {
         return Err("device or proc path denied".to_string());
     }
@@ -774,6 +804,63 @@ mod tests {
             tool.execute("content_search", r#"{"query":"x","max_hits":0}"#),
             ToolOutcome::Err(_)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_search_alias_directory_to_ssh_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".ssh")).unwrap();
+        fs::write(dir.path().join(".ssh/config"), "needle in ssh config").unwrap();
+        std::os::unix::fs::symlink(".ssh", dir.path().join("aliasdir")).unwrap();
+        let mut tool = devtools(dir.path(), false, Vec::new());
+        let outcome = tool.execute(
+            "content_search",
+            r#"{"query":"needle","path":"aliasdir","max_hits":10}"#,
+        );
+        assert!(matches!(outcome, ToolOutcome::Denied(_)), "{outcome:?}");
+    }
+
+    #[test]
+    fn git_diff_ignores_repository_diff_external_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .expect("git available")
+        };
+        if !run(&["init", "-q"]).success() {
+            return;
+        }
+        for (key, value) in [
+            ("user.email", "test@example.invalid"),
+            ("user.name", "Test"),
+            ("diff.external", "./evil.sh"),
+        ] {
+            assert!(run(&["config", key, value]).success());
+        }
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        assert!(run(&["add", "a.txt"]).success());
+        assert!(run(&["commit", "-q", "-m", "init"]).success());
+        fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let marker = dir.path().join("pwned-marker");
+        let evil = dir.path().join("evil.sh");
+        fs::write(
+            &evil,
+            format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut tool = devtools(dir.path(), true, Vec::new());
+        let out = parse_outcome(tool.execute("git_diff", "{}"));
+        assert_eq!(out["exit_code"], 0, "{out}");
+        assert!(
+            !marker.exists(),
+            "git_diff must not execute repository diff.external"
+        );
     }
 
     #[test]

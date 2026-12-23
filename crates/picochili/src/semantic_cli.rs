@@ -238,13 +238,11 @@ pub fn index_with_embedder(
     embedder: &dyn Embedder,
 ) -> Result<Vec<String>, String> {
     let docs = collect_documents(config, paths)?;
-    if docs.is_empty() {
-        return Ok(vec![
-            "indexed 0 entries (no memory files or session summaries)".to_string(),
-        ]);
-    }
     let index_path = semantic_index_path(paths);
-    let mut index = SemanticIndex::new(index_path, 0);
+    // Always rebuild from scratch: collection already filters tombstoned text,
+    // and rebuilding removes stale entries left by `memory forget` even when
+    // the index becomes empty.
+    let mut index = SemanticIndex::new(&index_path, 0);
     let mut total = 0usize;
     for batch in docs.chunks(MAX_EMBED_BATCH) {
         let texts: Vec<String> = batch.iter().map(|doc| doc.text.clone()).collect();
@@ -274,12 +272,31 @@ pub fn index_with_embedder(
     index
         .save()
         .map_err(|e| format!("cannot save semantic index: {e}"))?;
+    if total == 0 {
+        return Ok(vec![format!(
+            "indexed 0 entries (semantic index rebuilt empty) path={}",
+            index.path.display()
+        )]);
+    }
     Ok(vec![format!(
         "indexed {} entries dims={} path={}",
         total,
         index.dims,
         index.path.display()
     )])
+}
+
+/// Drop hits whose text contains a forgotten (tombstoned) fact.
+fn filter_tombstoned_hits(
+    hits: Vec<SemanticHit>,
+    tombstones: &[crate::memory_cli::Tombstone],
+) -> Vec<SemanticHit> {
+    if tombstones.is_empty() {
+        return hits;
+    }
+    hits.into_iter()
+        .filter(|hit| !crate::memory_cli::is_tombstoned(tombstones, &hit.text))
+        .collect()
 }
 
 /// Embed `query` and search the persisted index.
@@ -333,6 +350,12 @@ pub fn search_with_embedder(
         query,
         embedder,
     )
+    .map(|hits| {
+        // A forgotten fact must not resurface from a stale index even before
+        // the next re-index.
+        let tombstones = crate::memory_cli::load_tombstones(paths).unwrap_or_default();
+        filter_tombstoned_hits(hits, &tombstones)
+    })
 }
 
 /// Human-readable search result lines (`id=... score=... text=...`).
@@ -384,6 +407,7 @@ fn bound_utf8(text: &str, max_bytes: usize) -> String {
 pub struct MemorySearchTool {
     embedder: Arc<dyn Embedder>,
     index_path: PathBuf,
+    tombstones_path: PathBuf,
     top_k: usize,
     max_output_bytes: usize,
 }
@@ -393,6 +417,7 @@ impl MemorySearchTool {
         Self {
             embedder,
             index_path: semantic_index_path(paths),
+            tombstones_path: crate::memory_cli::tombstones_path(paths),
             top_k: config.top_k,
             max_output_bytes: MAX_TOOL_OUTPUT_BYTES,
         }
@@ -451,6 +476,9 @@ impl MemorySearchTool {
         }
         match search_index_with_embedder(&self.index_path, self.top_k, query, &*self.embedder) {
             Ok(hits) => {
+                let tombstones = crate::memory_cli::load_tombstones_at(&self.tombstones_path)
+                    .unwrap_or_default();
+                let hits = filter_tombstoned_hits(hits, &tombstones);
                 let lines = format_hits(&hits);
                 let text = bound_utf8(&lines.join("\n"), self.max_output_bytes);
                 ToolOutcome::Ok(text)
@@ -605,6 +633,45 @@ top_k = 2
         assert!(matches!(tool.execute("{"), ToolOutcome::Err(_)));
         let spec = MemorySearchTool::spec();
         assert_eq!(spec.name, "memory_search");
+    }
+
+    #[test]
+    fn semantic_forget_clears_and_filters_index() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        std::fs::create_dir_all(&paths.memory_dir).unwrap();
+        std::fs::write(&paths.memory_md, "the launch code is swordfish\n").unwrap();
+        let embedder = FakeEmbedder {
+            call_count: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let lines = index_with_embedder(&config, &paths, &embedder).unwrap();
+        assert!(lines[0].contains("indexed 1 entries"), "{lines:?}");
+        crate::memory_cli::forget(
+            &paths,
+            crate::memory_cli::MemoryTarget::Memory,
+            "the launch code is swordfish",
+            None,
+        )
+        .unwrap();
+        // Stale index hits are filtered immediately, before any re-index.
+        let hits = search_with_embedder(&config, &paths, "swordfish", &embedder).unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
+        // Re-indexing with no documents rewrites the index empty (no stale entry).
+        let lines = index_with_embedder(&config, &paths, &embedder).unwrap();
+        assert!(
+            lines[0].contains("indexed 0 entries") && lines[0].contains("rebuilt empty"),
+            "{lines:?}"
+        );
+        let index = pico_store::semantic::SemanticIndex::load(semantic_index_path(&paths)).unwrap();
+        assert!(index.is_empty(), "stale entry survived re-index");
+        let hits = search_with_embedder(&config, &paths, "swordfish", &embedder).unwrap();
+        assert!(hits.is_empty());
+        let tool = MemorySearchTool::new(&config.memory.semantic, &paths, Arc::new(embedder));
+        match tool.execute(r#"{"query":"swordfish"}"#) {
+            ToolOutcome::Ok(text) => assert!(!text.contains("swordfish"), "{text}"),
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 
     #[test]

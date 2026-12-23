@@ -1,11 +1,13 @@
 {
-  "comment": "Recorded baseline for scripts/regression-gates.sh. Update only from documented QEMU 64 MiB no-swap runs (median of >=3 runs; see docs/DISTRIBUTION.md). null means no harness baseline recorded yet; the <=6 MiB budget still applies.",
+  "comment": "Recorded baseline for scripts/regression-gates.sh. Update only from documented QEMU 64 MiB no-swap runs (median of >=3 runs that each report run_rc=0, a live daemon RSS sample and a clean SIGTERM exit; see docs/DISTRIBUTION.md). A numeric idle_rss_median_kib is required: the +1 MiB regression rule is active only with a recorded median.",
   "idle_rss_median_kib": null,
   "idle_rss_budget_kib": 6144,
   "idle_regression_allowance_kib": 1024,
   "release_size_budget_bytes": {
-    "x86_64": 7340032,
-    "armv7": 6291456
+    "minimal_x86_64": 7340032,
+    "minimal_armv7": 6291456,
+    "standard_x86_64": 8388608,
+    "standard_armv7": 7340032
   },
   "evidence": {
     "vm": "QEMU 64 MiB, no swap, tiny Linux 6.12 + BusyBox initramfs",

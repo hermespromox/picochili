@@ -64,6 +64,11 @@ jobs:
              "dist/picochili-${{ matrix.target }}"
           chmod 755 "dist/picochili-${{ matrix.target }}"
           file "dist/picochili-${{ matrix.target }}"
+      - name: size gate (distributed default profile)
+        run: |
+          scripts/regression-gates.sh size \
+            --binary "dist/picochili-${{ matrix.target }}" \
+            --target "${{ matrix.target }}" --profile standard
       - uses: actions/upload-artifact@v4
         with:
           name: picochili-${{ matrix.target }}

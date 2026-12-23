@@ -148,6 +148,7 @@ jobs:
         run: echo "ENVIRONMENT=QEMU x86_64 TCG -m 64 no-swap guest, mock TLS LLM only"
       - name: run memory gate
         run: |
+          set -o pipefail
           mkdir -p raw-logs
           PICOCHILI_QEMU_WORK="$PWD/vm64-work" \
           PICOCHILI_QEMU_LOGS_DIR="$PWD/raw-logs/runs" \

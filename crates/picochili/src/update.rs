@@ -14,9 +14,10 @@
 //!   with a previous binary present) is repaired before a new apply.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -26,6 +27,10 @@ pub const DEFAULT_BASE_URL: &str = "https://github.com/hermespromox/picochili/re
 pub const BASE_URL_ENV: &str = "PICOCHILI_UPDATE_BASE_URL";
 /// Bounded response cap for updater downloads (16 MiB; release binaries are < 7 MiB).
 pub const MAX_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum redirects followed for release assets (GitHub redirects to a CDN).
+pub const MAX_REDIRECTS: usize = 5;
+/// Maximum time allowed for a staged binary's `--version` health check.
+pub const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Which updater operation to run from the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,20 +91,86 @@ impl UpdateTransport for HttpsTransport {
             "User-Agent".to_string(),
             format!("picochili-updater/{}", env!("CARGO_PKG_VERSION")),
         )];
-        let response = runtime
-            .block_on(client.send("GET", url, &headers, None))
-            .map_err(|e| format!("update request failed: {e}"))?;
-        if response.status != 200 {
-            return Err(format!(
-                "update request returned HTTP {} for {url}",
-                response.status
-            ));
+        let mut url = url.to_string();
+        let mut redirects = 0usize;
+        loop {
+            let response = runtime
+                .block_on(client.send("GET", &url, &headers, None))
+                .map_err(|e| format!("update request failed: {e}"))?;
+            if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+                if redirects >= MAX_REDIRECTS {
+                    return Err(format!(
+                        "update request exceeded {MAX_REDIRECTS} redirects for {url}"
+                    ));
+                }
+                let location = response
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+                    .map(|(_, value)| value.trim().to_string())
+                    .ok_or_else(|| {
+                        format!(
+                            "update request returned HTTP {} without Location",
+                            response.status
+                        )
+                    })?;
+                url = resolve_redirect(&url, &location)?;
+                redirects += 1;
+                continue;
+            }
+            if response.status != 200 {
+                return Err(format!(
+                    "update request returned HTTP {} for {url}",
+                    response.status
+                ));
+            }
+            if response.body.len() > MAX_DOWNLOAD_BYTES {
+                return Err("update response exceeds download cap".to_string());
+            }
+            return Ok(response.body);
         }
-        if response.body.len() > MAX_DOWNLOAD_BYTES {
-            return Err("update response exceeds download cap".to_string());
-        }
-        Ok(response.body)
     }
+}
+
+/// Resolve a redirect `Location` against the request URL, refusing non-HTTPS
+/// and non-absolute destinations. Empty, control-character and `..` segments
+/// are rejected rather than normalised, keeping the updater predictable.
+pub fn resolve_redirect(base: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if location.is_empty()
+        || location.chars().any(|c| c.is_control())
+        || location.contains("..")
+        || (location.contains(':') && !location.starts_with("https://"))
+    {
+        return Err(format!("unsafe redirect location: {location:?}"));
+    }
+    let resolved = if location.starts_with("https://") {
+        location.to_string()
+    } else if location.starts_with("http://") {
+        return Err("refusing redirect away from HTTPS".to_string());
+    } else if let Some(rest) = location.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        let scheme_end = base
+            .find("://")
+            .ok_or_else(|| format!("invalid base URL: {base}"))?
+            + 3;
+        let authority_end = base[scheme_end..]
+            .find('/')
+            .map(|offset| scheme_end + offset)
+            .unwrap_or(base.len());
+        if location.starts_with('/') {
+            format!("{}{}", &base[..authority_end], location)
+        } else {
+            let dir_end =
+                base[..authority_end].len() + base[authority_end..].rfind('/').map_or(0, |i| i + 1);
+            format!("{}{}", &base[..dir_end], location)
+        }
+    };
+    if !resolved.starts_with("https://") || resolved.len() <= "https://".len() {
+        return Err(format!("unsafe redirect destination: {resolved}"));
+    }
+    Ok(resolved)
 }
 
 /// Result of a non-mutating update check.
@@ -266,14 +337,50 @@ fn write_staged(
 }
 
 fn health_check(target: &Path) -> Result<String, String> {
-    let output = Command::new(target)
+    health_check_with_timeout(target, HEALTH_CHECK_TIMEOUT)
+}
+
+fn health_check_with_timeout(target: &Path, timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new(target)
         .arg("--version")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| format!("cannot execute new binary: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("new binary exited with {}", output.status));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "health check timed out after {} ms",
+                    timeout.as_millis()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot wait for new binary: {e}"));
+            }
+        }
+    };
+    if !status.success() {
+        return Err(format!("new binary exited with {status}"));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        // The child has exited; reading the pipe cannot block indefinitely.
+        let mut buf = Vec::new();
+        pipe.by_ref()
+            .take(4096)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("cannot read --version output: {e}"))?;
+        stdout = String::from_utf8_lossy(&buf).trim().to_string();
+    }
     if !stdout.to_ascii_lowercase().contains("picochili") {
         return Err(format!("unexpected --version output: {stdout}"));
     }
@@ -534,6 +641,39 @@ mod tests {
         files.insert(asset_url, bytes);
         let _ = current;
         (FakeTransport { files }, hash)
+    }
+
+    #[test]
+    fn redirects_resolve_safely_and_refuse_non_https() {
+        let base = "https://github.com/hermespromox/picochili/releases/latest/download/SHA256SUMS";
+        assert_eq!(
+            resolve_redirect(base, "https://objects.githubusercontent.com/x?sig=1").unwrap(),
+            "https://objects.githubusercontent.com/x?sig=1"
+        );
+        assert_eq!(
+            resolve_redirect(base, "/hermespromox/picochili/releases/download/v1/a").unwrap(),
+            "https://github.com/hermespromox/picochili/releases/download/v1/a"
+        );
+        assert_eq!(
+            resolve_redirect(base, "other.bin").unwrap(),
+            "https://github.com/hermespromox/picochili/releases/latest/download/other.bin"
+        );
+        assert!(resolve_redirect(base, "http://example.invalid/x").is_err());
+        assert!(resolve_redirect(base, "/../etc/passwd").is_err());
+        assert!(resolve_redirect(base, "").is_err());
+        assert!(resolve_redirect(base, "javascript:alert(1)").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn health_check_times_out_and_kills_hung_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("picochili");
+        make_script(&target, "sleep 30; echo picochili 0.9.9", 0o755);
+        let started = std::time::Instant::now();
+        let err = health_check_with_timeout(&target, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

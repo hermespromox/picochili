@@ -138,6 +138,85 @@ async fn service_dispatches_approve_and_deny_to_handler_hooks() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn handler_error_does_not_consume_update_or_advance_offset() {
+    struct FailOnce {
+        fail: bool,
+        seen: Vec<String>,
+    }
+    impl TelegramHandler for FailOnce {
+        fn on_text(&mut self, _text: &str) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn on_command(
+            &mut self,
+            _command: Command,
+        ) -> BoxFuture<'_, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn on_approve(&mut self, nonce: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+            let nonce = nonce.to_string();
+            Box::pin(async move {
+                self.seen.push(nonce);
+                if self.fail {
+                    self.fail = false;
+                    Err("transient approval failure".to_string())
+                } else {
+                    Ok(Some("approved".to_string()))
+                }
+            })
+        }
+    }
+    let dir = tempdir().unwrap();
+    let mut outbox = DurableOutbox::open(dir.path().join("o.jsonl")).unwrap();
+    let clock = Arc::new(TestClock::new(100));
+    let mut svc = service(&clock);
+    let api = FakeApi::default();
+    api.push_updates(Ok(vec![update(
+        80,
+        OWNER,
+        CHAT,
+        "private",
+        "/approve nonce-retry",
+    )]));
+    let mut dedupe = FakeDedupe::default();
+    let mut handler = FailOnce {
+        fail: true,
+        seen: Vec::new(),
+    };
+    let err = svc
+        .poll_once(&api, &mut dedupe, &mut handler, &mut outbox)
+        .await
+        .unwrap_err();
+    assert!(err.contains("transient approval failure"), "{err}");
+    assert_eq!(
+        dedupe.offset, None,
+        "offset must not advance on handler error"
+    );
+    assert!(
+        !dedupe.events.iter().any(|e| e.contains("80")),
+        "update 80 must not be durably marked seen: {:?}",
+        dedupe.events
+    );
+    api.push_updates(Ok(vec![update(
+        80,
+        OWNER,
+        CHAT,
+        "private",
+        "/approve nonce-retry",
+    )]));
+    let report = svc
+        .poll_once(&api, &mut dedupe, &mut handler, &mut outbox)
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.seen,
+        vec!["nonce-retry".to_string(), "nonce-retry".to_string()]
+    );
+    assert_eq!(report.next_offset, Some(81));
+    assert_eq!(dedupe.offset, Some(81));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn unauthorized_approve_is_rejected_without_retaining_text() {
     let dir = tempdir().unwrap();
     let mut outbox = DurableOutbox::open(dir.path().join("o.jsonl")).unwrap();
