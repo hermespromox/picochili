@@ -1,4 +1,4 @@
-use pico_gateway::{chunk_text, parse_command, utf16_len, Command, TELEGRAM_MAX_UTF16};
+use pico_gateway::{chunk_text, parse_command, utf16_len, Command, TaskAction, TELEGRAM_MAX_UTF16};
 
 #[test]
 fn parses_all_supported_commands() {
@@ -27,6 +27,52 @@ fn parses_all_supported_commands() {
     assert_eq!(
         parse_command("/unknown arg"),
         Some(Command::Unknown("unknown".to_string()))
+    );
+    assert_eq!(
+        parse_command("/background  summarize disk "),
+        Some(Command::Background {
+            prompt: "summarize disk".to_string()
+        })
+    );
+    assert_eq!(
+        parse_command("/btw@my_pico_bot what is 6*7?"),
+        Some(Command::Btw {
+            question: "what is 6*7?".to_string()
+        })
+    );
+    assert_eq!(
+        parse_command("/task status task-1"),
+        Some(Command::Task {
+            action: TaskAction::Status {
+                id: Some("task-1".to_string())
+            }
+        })
+    );
+    assert_eq!(
+        parse_command("/task"),
+        Some(Command::Task {
+            action: TaskAction::Status { id: None }
+        })
+    );
+    assert_eq!(
+        parse_command("/task stop task-1"),
+        Some(Command::Task {
+            action: TaskAction::Stop {
+                id: "task-1".to_string()
+            }
+        })
+    );
+    assert_eq!(
+        parse_command("/task resume task-1"),
+        Some(Command::Task {
+            action: TaskAction::Resume {
+                id: "task-1".to_string()
+            }
+        })
+    );
+    assert_eq!(
+        parse_command("/task stop"),
+        Some(Command::Unknown("task".to_string()))
     );
 }
 

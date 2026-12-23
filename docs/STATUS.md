@@ -385,3 +385,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `ToolStepHooks` in the turn pipeline writes an in-flight checkpoint before every tool dispatch and a result checkpoint after; read-only tools are safely retryable, side-effecting tools recover as `uncertain` and the task as `blocked` until `tasks reconcile <id> [--deny]`.
 - `tasks run` enforces deadlines/timeouts, records backoff on retryable failures and stops at the retry ceiling with a readable error; daemon startup migrates then recovers (`tasks: migrated=`, `tasks: recovered=`).
 - Footprint: one JSON file per task (no new crate/dependency, no judge service); online state is bounded by the existing 500-task / 128 KiB file caps and 128 checkpoint records.
+
+### Parity backlog — PC-16 / issue #16 (background tasks + side questions)
+
+- Telegram commands `/background <prompt>`, `/btw <question>`, `/task status|stop|resume [id]` (parser + published bot menu); arguments bounded to 1 KiB. Generic chat/webhook channels answer that these are Telegram-only.
+- `/background` creates a task in the existing store bound to the authorized chat (`notify_chat_id`) with `[tasks] background_timeout_secs` (default 3600) as deadline and enqueues it on a capacity-1 sequential worker (minimal profile: concurrency off/sequential); tools stay behind the owner approval broker and `/task stop` cancels the active turn token.
+- `/btw` runs a bounded read-only turn on a worker thread (daemon turn runner, 30 s, ephemeral session) and replies through the outbox without touching the active turn queue.
+- Terminal Done/Failed/Blocked results enqueue one notification per task (`notified` flag; restart interruption notice uses `restart_notified`), delivered through the existing durable outbox (at-least-once, bounded retries; not exactly-once). Temporary WAN loss is absorbed by the outbox; queue size is bounded and `MAX_TASKS` bounds stored tasks.
+- Footprint: reuses task store, scheduler and outbox; no broker, no new dependency, +~4.5 KB code path only.

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pico_agent::CancelToken;
 use pico_store::tasks::{
     Task, TaskStatus, TaskStore, MAX_CHECKPOINT_BYTES, MAX_ID_BYTES, MAX_TITLE_BYTES,
 };
@@ -364,6 +365,19 @@ pub async fn run_task_with_gate(
     force: bool,
     write_gate: WriteGate,
 ) -> Result<Vec<String>, TaskRunError> {
+    run_task_with_cancel(config, paths, id, force, write_gate, None).await
+}
+
+/// Like [`run_task_with_gate`] with an optional cancellation token used by
+/// `/task stop`.
+pub async fn run_task_with_cancel(
+    config: &Config,
+    paths: &RuntimePaths,
+    id: &str,
+    force: bool,
+    write_gate: WriteGate,
+    cancel: Option<CancelToken>,
+) -> Result<Vec<String>, TaskRunError> {
     let store = open_store(&config.data_dir)?;
     let task = store.get(id)?;
     if task.has_pending_reconciliation() {
@@ -434,7 +448,7 @@ pub async fn run_task_with_gate(
             paths,
             Some(&session),
             &prompt,
-            None,
+            cancel,
             write_gate,
             extras,
             &mut |_| {},
@@ -464,6 +478,22 @@ pub async fn run_task_with_gate(
         Err(err) => {
             let error_text = bound_checkpoint(&format!("{}: {}", err.kind, err.message));
             let short_error = bound_error(&error_text);
+            // An explicit owner stop (/task stop) leaves the task Paused
+            // instead of being turned into a retryable failure.
+            let stopped = store
+                .get(id)
+                .map(|t| t.status == TaskStatus::Paused)
+                .unwrap_or(false);
+            if stopped {
+                store.update(id, |t| {
+                    t.status = TaskStatus::Paused;
+                    t.checkpoint = Some(error_text.clone());
+                    t.last_error = Some(short_error.clone());
+                    t.next_attempt_at = None;
+                    t.updated_at = finished.max(t.created_at);
+                })?;
+                return Err(TaskRunError::Turn(err));
+            }
             let retryable = task.attempts < config.tasks.max_attempts.max(1)
                 && task.deadline_at.is_none_or(|deadline| finished < deadline);
             let mut final_err = TaskRunError::Turn(err);
@@ -518,6 +548,215 @@ pub fn auto_resume_ids_at(
         .collect();
     ids.sort();
     Ok(ids)
+}
+
+/// Maximum bytes of a task notification summary.
+pub const MAX_NOTIFICATION_BYTES: usize = 1024;
+
+/// One deduplicated task notification to enqueue through the durable outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskNotification {
+    pub task_id: String,
+    pub chat_id: i64,
+    pub text: String,
+    pub restart: bool,
+}
+
+fn snippet(text: &str, max_bytes: usize) -> String {
+    let mut end = text.len().min(max_bytes);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < text.len() {
+        format!("{}…", &text[..end])
+    } else {
+        text[..end].to_string()
+    }
+}
+
+/// Create a background task bound to the originating authorized chat.
+pub fn add_background_task(
+    data_dir: &Path,
+    prompt: &str,
+    chat_id: i64,
+    now: u64,
+    timeout_secs: u64,
+) -> Result<Task, StoreError> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(StoreError::invalid("background prompt must not be empty"));
+    }
+    if prompt.len() > MAX_TITLE_BYTES {
+        return Err(StoreError::invalid(format!(
+            "background prompt exceeds {MAX_TITLE_BYTES} bytes"
+        )));
+    }
+    let store = open_store(data_dir)?;
+    let id = new_task_id(&store)?;
+    let mut task = Task::new(id, prompt, now);
+    task.notify_chat_id = Some(chat_id);
+    task.deadline_at = Some(now.saturating_add(timeout_secs.max(1)));
+    store.put(&task)?;
+    Ok(task)
+}
+
+/// Human-readable bounded status line for `/task status`.
+pub fn task_status_text(task: &Task) -> String {
+    let mut text = format!(
+        "task {} status={} attempts={} title={}",
+        task.id,
+        status_str(task.status),
+        task.attempts,
+        bound_title(&task.title)
+    );
+    if let Some(deadline) = task.deadline_at {
+        text.push_str(&format!(" deadline_at={deadline}"));
+    }
+    if let Some(result) = &task.result {
+        text.push_str(&format!(" result={}", snippet(result, 240)));
+    } else if let Some(error) = &task.last_error {
+        text.push_str(&format!(" error={}", snippet(error, 240)));
+    }
+    snippet(&text, MAX_NOTIFICATION_BYTES)
+}
+
+/// Return the terminal notification for `task` unless it was already sent.
+/// Only Done/Failed/Blocked are terminal user-facing states.
+pub fn pending_notification(task: &Task) -> Option<TaskNotification> {
+    if task.notified {
+        return None;
+    }
+    let chat_id = task.notify_chat_id?;
+    if !matches!(
+        task.status,
+        TaskStatus::Done | TaskStatus::Failed | TaskStatus::Blocked
+    ) {
+        return None;
+    }
+    let detail = task
+        .result
+        .as_deref()
+        .or(task.last_error.as_deref())
+        .or(task.checkpoint.as_deref())
+        .unwrap_or("");
+    let mut text = format!(
+        "task {} {}: {}",
+        task.id,
+        status_str(task.status),
+        bound_title(&task.title)
+    );
+    if !detail.is_empty() {
+        text.push_str(" — ");
+        text.push_str(&snippet(detail, 400));
+    }
+    Some(TaskNotification {
+        task_id: task.id.clone(),
+        chat_id,
+        text: snippet(&text, MAX_NOTIFICATION_BYTES),
+        restart: false,
+    })
+}
+
+/// Return the one-shot restart notice for a background task interrupted by a
+/// process restart.
+pub fn pending_restart_notice(task: &Task) -> Option<TaskNotification> {
+    if task.restart_notified {
+        return None;
+    }
+    let chat_id = task.notify_chat_id?;
+    if task.status != TaskStatus::Interrupted {
+        return None;
+    }
+    let text = format!(
+        "task {} interrupted by restart: {}; use /task resume {}",
+        task.id,
+        bound_title(&task.title),
+        task.id
+    );
+    Some(TaskNotification {
+        task_id: task.id.clone(),
+        chat_id,
+        text: snippet(&text, MAX_NOTIFICATION_BYTES),
+        restart: true,
+    })
+}
+
+/// Record that a terminal notification (or restart notice) was enqueued.
+pub fn mark_notified(data_dir: &Path, id: &str, restart: bool, now: u64) -> Result<(), StoreError> {
+    let store = open_store(data_dir)?;
+    let current = store.get(id)?;
+    store.update(id, |t| {
+        if restart {
+            t.restart_notified = true;
+        } else {
+            t.notified = true;
+        }
+        t.updated_at = now.max(current.created_at).max(t.created_at);
+    })?;
+    Ok(())
+}
+
+/// `/task stop <id>`: mark a runnable task Paused (the daemon also cancels
+/// its active turn token). Terminal tasks cannot be stopped.
+pub fn stop_task(data_dir: &Path, id: &str, now: u64) -> Result<Vec<String>, StoreError> {
+    let store = open_store(data_dir)?;
+    let task = store.get(id)?;
+    if matches!(task.status, TaskStatus::Done | TaskStatus::Failed) {
+        return Err(StoreError::invalid(format!(
+            "task {id:?} is already {}",
+            status_str(task.status)
+        )));
+    }
+    store.update(id, |t| {
+        t.status = TaskStatus::Paused;
+        t.next_attempt_at = None;
+        t.last_error = Some("stopped by owner".to_string());
+        t.updated_at = now.max(t.created_at);
+    })?;
+    Ok(vec![format!("stopped {id}")])
+}
+
+/// `/task resume <id>`: validate eligibility and leave the task Paused so the
+/// sequential background worker can pick it up. Blocked/uncertain tasks must
+/// be reconciled first.
+pub fn prepare_resume_task(data_dir: &Path, id: &str, now: u64) -> Result<Task, StoreError> {
+    let store = open_store(data_dir)?;
+    let task = store.get(id)?;
+    if task.has_pending_reconciliation() {
+        return Err(StoreError::invalid(format!(
+            "task {id:?} has an uncertain side effect and requires reconciliation"
+        )));
+    }
+    match task.status {
+        TaskStatus::Pending | TaskStatus::Paused | TaskStatus::Interrupted => {}
+        other => {
+            return Err(StoreError::invalid(format!(
+                "task {id:?} cannot be resumed from status {}",
+                status_str(other)
+            )));
+        }
+    }
+    let updated = store.update(id, |t| {
+        t.status = TaskStatus::Paused;
+        t.next_attempt_at = None;
+        t.updated_at = now.max(t.created_at);
+    })?;
+    Ok(updated)
+}
+
+/// Restore a task status after a failed background queue submission.
+pub fn restore_task_status(
+    data_dir: &Path,
+    id: &str,
+    status: TaskStatus,
+    now: u64,
+) -> Result<(), StoreError> {
+    let store = open_store(data_dir)?;
+    store.update(id, |t| {
+        t.status = status;
+        t.updated_at = now.max(t.created_at);
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -858,6 +1097,95 @@ mod tests {
             }
         )
         .is_err());
+    }
+
+    #[test]
+    fn notification_dedupe_and_restart_notice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let task = add_background_task(data, "Summarize logs", 77, 100, 60).unwrap();
+        assert_eq!(task.notify_chat_id, Some(77));
+        assert_eq!(task.deadline_at, Some(160));
+        let store = open_store(data).unwrap();
+        // Pending tasks do not notify.
+        assert!(pending_notification(&task).is_none());
+        store
+            .update(&task.id, |t| {
+                t.status = TaskStatus::Done;
+                t.result = Some("all clear".to_string());
+                t.updated_at = 101;
+            })
+            .unwrap();
+        let done = store.get(&task.id).unwrap();
+        let notice = pending_notification(&done).unwrap();
+        assert_eq!(notice.chat_id, 77);
+        assert!(notice.text.contains("task ") && notice.text.contains("done"));
+        assert!(notice.text.contains("all clear"));
+        mark_notified(data, &task.id, false, 102).unwrap();
+        let done = store.get(&task.id).unwrap();
+        // Once per dedupe policy.
+        assert!(pending_notification(&done).is_none());
+
+        // Restart notice is one-shot and only for interrupted tasks.
+        store
+            .update(&task.id, |t| {
+                t.status = TaskStatus::Interrupted;
+                t.updated_at = 103;
+            })
+            .unwrap();
+        let interrupted = store.get(&task.id).unwrap();
+        let restart = pending_restart_notice(&interrupted).unwrap();
+        assert!(restart.restart);
+        assert!(restart.text.contains("/task resume"));
+        mark_notified(data, &task.id, true, 104).unwrap();
+        let interrupted = store.get(&task.id).unwrap();
+        assert!(pending_restart_notice(&interrupted).is_none());
+
+        // Failed/blocked tasks also notify once.
+        store
+            .update(&task.id, |t| {
+                t.status = TaskStatus::Failed;
+                t.notified = false;
+                t.last_error = Some("boom".to_string());
+                t.updated_at = 105;
+            })
+            .unwrap();
+        let failed = store.get(&task.id).unwrap();
+        let notice = pending_notification(&failed).unwrap();
+        assert!(notice.text.contains("failed") && notice.text.contains("boom"));
+        // Notification text stays bounded.
+        assert!(notice.text.len() <= MAX_NOTIFICATION_BYTES);
+    }
+
+    #[test]
+    fn background_task_stop_and_resume_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let task = add_background_task(data, "Analyze disk", 77, 100, 60).unwrap();
+        assert!(add_background_task(data, "  ", 77, 100, 60).is_err());
+        assert_eq!(
+            stop_task(data, &task.id, 101).unwrap(),
+            vec![format!("stopped {}", task.id)]
+        );
+        let stopped = open_store(data).unwrap().get(&task.id).unwrap();
+        assert_eq!(stopped.status, TaskStatus::Paused);
+        // Resuming leaves the task Paused for the sequential worker.
+        let resumed = prepare_resume_task(data, &task.id, 102).unwrap();
+        assert_eq!(resumed.status, TaskStatus::Paused);
+        // Task status text is bounded and includes state.
+        let text = task_status_text(&resumed);
+        assert!(text.contains("status=paused"), "{text}");
+        assert!(text.len() <= MAX_NOTIFICATION_BYTES);
+        // Done tasks cannot be stopped or resumed.
+        let store = open_store(data).unwrap();
+        store
+            .update(&task.id, |t| {
+                t.status = TaskStatus::Done;
+                t.updated_at = 103;
+            })
+            .unwrap();
+        assert!(stop_task(data, &task.id, 104).is_err());
+        assert!(prepare_resume_task(data, &task.id, 104).is_err());
     }
 
     #[test]

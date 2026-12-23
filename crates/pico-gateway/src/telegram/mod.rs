@@ -10,8 +10,8 @@ pub mod service;
 pub use api::{DedupeStore, TelegramApi, TelegramHandler};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
-    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
-    MAX_APPROVAL_NONCE_BYTES,
+    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command, TaskAction,
+    MAX_APPROVAL_NONCE_BYTES, MAX_COMMAND_ARGUMENT_BYTES,
 };
 pub use service::{DeliveryReport, PollReport, TelegramService};
 

@@ -158,6 +158,9 @@ pub struct Task {
     /// Whether the terminal status notification was already enqueued.
     #[serde(default)]
     pub notified: bool,
+    /// Whether the explicit restart/interruption notice was already enqueued.
+    #[serde(default)]
+    pub restart_notified: bool,
 }
 
 impl Task {
@@ -180,6 +183,7 @@ impl Task {
             result: None,
             notify_chat_id: None,
             notified: false,
+            restart_notified: false,
         }
     }
 }

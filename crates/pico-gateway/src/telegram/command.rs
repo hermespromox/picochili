@@ -10,7 +10,32 @@ pub enum Command {
     New,
     Resume { session: Option<String> },
     Help,
+    Background { prompt: String },
+    Btw { question: String },
+    Task { action: TaskAction },
     Unknown(String),
+}
+
+/// Actions for `/task ...` background task management.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskAction {
+    Status { id: Option<String> },
+    Stop { id: String },
+    Resume { id: String },
+}
+
+/// Maximum byte length retained for `/background` and `/btw` arguments.
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 1024;
+
+fn bound_argument(rest: &str) -> String {
+    if rest.len() <= MAX_COMMAND_ARGUMENT_BYTES {
+        return rest.to_string();
+    }
+    let mut end = MAX_COMMAND_ARGUMENT_BYTES;
+    while end > 0 && !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    rest[..end].to_string()
 }
 
 /// Approval command recognized in owner chat alongside regular commands.
@@ -93,9 +118,48 @@ pub fn parse_command(text: &str) -> Option<Command> {
             session: if rest.is_empty() {
                 None
             } else {
-                Some(rest.to_string())
+                Some(bound_argument(rest))
             },
         },
+        "background" => Command::Background {
+            prompt: bound_argument(rest),
+        },
+        "btw" => Command::Btw {
+            question: bound_argument(rest),
+        },
+        "task" | "tasks" => {
+            let mut parts = rest.split_whitespace();
+            let action = match parts.next().map(str::to_ascii_lowercase).as_deref() {
+                None | Some("status") => {
+                    let id = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+                    if parts.next().is_some() {
+                        Command::Unknown("task".to_string())
+                    } else {
+                        return Some(Command::Task {
+                            action: TaskAction::Status { id },
+                        });
+                    }
+                }
+                Some("stop") => match (parts.next(), parts.next()) {
+                    (Some(id), None) if !id.is_empty() => {
+                        return Some(Command::Task {
+                            action: TaskAction::Stop { id: id.to_string() },
+                        });
+                    }
+                    _ => Command::Unknown("task".to_string()),
+                },
+                Some("resume") => match (parts.next(), parts.next()) {
+                    (Some(id), None) if !id.is_empty() => {
+                        return Some(Command::Task {
+                            action: TaskAction::Resume { id: id.to_string() },
+                        });
+                    }
+                    _ => Command::Unknown("task".to_string()),
+                },
+                Some(_) => Command::Unknown("task".to_string()),
+            };
+            action
+        }
         "help" => Command::Help,
         _ => Command::Unknown(name),
     };
