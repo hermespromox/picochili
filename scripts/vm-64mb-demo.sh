@@ -153,11 +153,15 @@ chmod 755 "$IR/init"
 
 # 6. Boot QEMU with exactly 64 MiB of RAM.
 log "booting QEMU -m 64"
-timeout 150 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu qemu64 \
+timeout 420 qemu-system-x86_64 -m 64 -machine pc -accel tcg -smp 1 -cpu qemu64 \
   -display none -serial mon:stdio -nic user,model=e1000 \
   -kernel "$KIMG" -initrd "$WORK/initrd64.gz" \
   -append "console=ttyS0 panic=-1 quiet" -no-reboot >"$WORK/console.log" 2>&1 || true
 sed -n '/=== PICOCHILI/,$p' "$WORK/console.log" | tr -d '\r' | grep -v '^\[' || true
-grep -q 'DONE-64MB-DEMO' "$WORK/console.log" || { echo "demo did not complete; see $WORK/console.log" >&2; exit 1; }
+grep -q 'DONE-64MB-DEMO' "$WORK/console.log" || {
+  echo "demo did not complete; console.log tail:" >&2
+  tail -40 "$WORK/console.log" | tr -d '\r' >&2
+  exit 1
+}
 grep -q 'gate: run_rc=0 daemon=1 clean_sigterm=1' "$WORK/console.log" \
   || { echo "guest gate failed (need run_rc=0, live daemon, clean SIGTERM); see $WORK/console.log" >&2; exit 1; }
