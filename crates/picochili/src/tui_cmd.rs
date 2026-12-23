@@ -179,6 +179,7 @@ impl ChatBackend for TuiBackend {
             preconnected_mcp: true,
             channel: "tui".to_string(),
             refresh: self.refresh.clone(),
+            step_hooks: None,
         };
         let result = self.runtime.block_on(execute_turn_streaming(
             &self.config,

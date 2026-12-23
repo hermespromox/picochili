@@ -194,6 +194,15 @@ pub enum TasksCommand {
     Abandon {
         id: String,
     },
+    /// Resolve an uncertain side effect recorded before a crash.
+    Reconcile {
+        id: String,
+        /// Reject the side effect instead of accepting it as done.
+        #[arg(long)]
+        deny: bool,
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -517,6 +526,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 preconnected_mcp: true,
                 channel: "cli".to_string(),
                 refresh: None,
+                step_hooks: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,
@@ -818,6 +828,10 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 }
                 TasksCommand::Abandon { id } => {
                     crate::tasks_cli::abandon(data_dir, id).map_err(store_cli_error)
+                }
+                TasksCommand::Reconcile { id, deny, note } => {
+                    crate::tasks_cli::reconcile(data_dir, id, !*deny, note.as_deref())
+                        .map_err(store_cli_error)
                 }
             }
         }

@@ -20,7 +20,54 @@ pub enum Command {
         mode: Option<String>,
     },
     Help,
+    Background {
+        prompt: String,
+    },
+    Btw {
+        question: String,
+    },
+    Task {
+        action: TaskAction,
+    },
+    Goal {
+        action: GoalAction,
+    },
     Unknown(String),
+}
+
+/// Actions for `/goal ...` standing goal lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalAction {
+    Set {
+        objective: String,
+        criteria: Vec<String>,
+    },
+    Status,
+    Pause,
+    Resume,
+    Clear,
+}
+
+/// Actions for `/task ...` background task management.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskAction {
+    Status { id: Option<String> },
+    Stop { id: String },
+    Resume { id: String },
+}
+
+/// Maximum byte length retained for `/background` and `/btw` arguments.
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 1024;
+
+fn bound_argument(rest: &str) -> String {
+    if rest.len() <= MAX_COMMAND_ARGUMENT_BYTES {
+        return rest.to_string();
+    }
+    let mut end = MAX_COMMAND_ARGUMENT_BYTES;
+    while end > 0 && !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    rest[..end].to_string()
 }
 
 /// Approval command recognized in owner chat alongside regular commands.
@@ -103,7 +150,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
             session: if rest.is_empty() {
                 None
             } else {
-                Some(rest.to_string())
+                Some(bound_argument(rest))
             },
         },
         "verbose" => Command::Verbose {
@@ -120,6 +167,93 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(rest.to_ascii_lowercase())
             },
         },
+        "background" => Command::Background {
+            prompt: bound_argument(rest),
+        },
+        "btw" => Command::Btw {
+            question: bound_argument(rest),
+        },
+        "task" | "tasks" => {
+            let mut parts = rest.split_whitespace();
+            let action = match parts.next().map(str::to_ascii_lowercase).as_deref() {
+                None | Some("status") => {
+                    let id = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+                    if parts.next().is_some() {
+                        Command::Unknown("task".to_string())
+                    } else {
+                        return Some(Command::Task {
+                            action: TaskAction::Status { id },
+                        });
+                    }
+                }
+                Some("stop") => match (parts.next(), parts.next()) {
+                    (Some(id), None) if !id.is_empty() => {
+                        return Some(Command::Task {
+                            action: TaskAction::Stop { id: id.to_string() },
+                        });
+                    }
+                    _ => Command::Unknown("task".to_string()),
+                },
+                Some("resume") => match (parts.next(), parts.next()) {
+                    (Some(id), None) if !id.is_empty() => {
+                        return Some(Command::Task {
+                            action: TaskAction::Resume { id: id.to_string() },
+                        });
+                    }
+                    _ => Command::Unknown("task".to_string()),
+                },
+                Some(_) => Command::Unknown("task".to_string()),
+            };
+            action
+        }
+        "goal" => {
+            let rest = bound_argument(rest);
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let sub = parts.next().unwrap_or("").to_ascii_lowercase();
+            let args = parts.next().unwrap_or("").trim();
+            match sub.as_str() {
+                "" | "status" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Status,
+                    });
+                }
+                "pause" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Pause,
+                    });
+                }
+                "resume" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Resume,
+                    });
+                }
+                "clear" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Clear,
+                    });
+                }
+                "set" => {
+                    let mut chunks = args.split('|');
+                    let objective = chunks.next().unwrap_or("").trim();
+                    let criteria: Vec<String> = chunks
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if objective.is_empty() || criteria.is_empty() {
+                        Command::Unknown("goal".to_string())
+                    } else {
+                        return Some(Command::Goal {
+                            action: GoalAction::Set {
+                                objective: objective.to_string(),
+                                criteria,
+                            },
+                        });
+                    }
+                }
+                _ => Command::Unknown("goal".to_string()),
+            }
+        }
         "help" => Command::Help,
         _ => Command::Unknown(name),
     };

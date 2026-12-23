@@ -66,7 +66,12 @@ fn default_tasks_max_attempts() -> u32 {
     2
 }
 
-/// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup.
+fn default_background_timeout_secs() -> u64 {
+    3600
+}
+
+/// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup
+/// and background task timeouts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TasksConfig {
@@ -74,6 +79,9 @@ pub struct TasksConfig {
     pub auto_resume: bool,
     #[serde(default = "default_tasks_max_attempts")]
     pub max_attempts: u32,
+    /// Per-task deadline applied to `/background` submissions.
+    #[serde(default = "default_background_timeout_secs")]
+    pub background_timeout_secs: u64,
 }
 
 impl Default for TasksConfig {
@@ -81,6 +89,7 @@ impl Default for TasksConfig {
         Self {
             auto_resume: false,
             max_attempts: default_tasks_max_attempts(),
+            background_timeout_secs: default_background_timeout_secs(),
         }
     }
 }
@@ -89,6 +98,11 @@ impl TasksConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         if self.max_attempts == 0 {
             return Err(validation("tasks.max_attempts must be at least 1"));
+        }
+        if self.background_timeout_secs == 0 {
+            return Err(validation(
+                "tasks.background_timeout_secs must be at least 1",
+            ));
         }
         Ok(())
     }

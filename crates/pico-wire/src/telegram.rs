@@ -17,6 +17,22 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "Set progress verbosity: /verbose off|summary|tools",
     ),
     ("streaming", "Toggle live progress edits: /streaming on|off"),
+    (
+        "background",
+        "Run a task in the background: /background <prompt>",
+    ),
+    (
+        "btw",
+        "Ask a side question without interrupting active work",
+    ),
+    (
+        "task",
+        "Background task status/stop/resume: /task status|stop|resume [id]",
+    ),
+    (
+        "goal",
+        "Standing goal: /goal set <objective> | <criteria> | status|pause|resume|clear",
+    ),
     ("help", "Show available commands"),
 ];
 

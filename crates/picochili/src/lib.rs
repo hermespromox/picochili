@@ -17,6 +17,7 @@ pub mod daemon;
 pub mod doctor;
 pub mod env_compat;
 pub mod exit;
+pub mod goals_cli;
 pub mod import_cli;
 pub mod import_openclaw;
 pub mod mcp;
