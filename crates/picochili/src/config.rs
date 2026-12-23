@@ -39,6 +39,9 @@ pub struct Config {
     /// Optional web/terminal tools. Defaults keep both disabled.
     #[serde(default)]
     pub tools: ToolsConfig,
+    /// Optional skill registry mirror/offline settings (`[skills]`).
+    #[serde(default)]
+    pub skills: SkillsConfig,
     /// Optional MCP server connections (`[[mcp.server]]`).
     #[serde(default)]
     pub mcp: McpConfig,
@@ -64,6 +67,34 @@ pub struct Config {
 
 fn default_tasks_max_attempts() -> u32 {
     2
+}
+
+/// `[skills]`: explicit local registry mirror or offline mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Local directory or `file://` URL containing `index.json` and packages.
+    /// No implicit network registry is used.
+    #[serde(default)]
+    pub registry: Option<String>,
+    /// When true, registry commands fail fast and local skills keep working.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl SkillsConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(registry) = &self.registry {
+            let trimmed = registry.trim();
+            if trimmed.is_empty() {
+                return Err(validation("skills.registry must not be empty when set"));
+            }
+            if trimmed.contains('\0') {
+                return Err(validation("skills.registry must not contain NUL"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[tasks]`: automatic resume of interrupted/paused tasks on daemon startup.
@@ -2585,6 +2616,7 @@ impl Config {
         }
         self.channels.validate()?;
         self.tools.validate()?;
+        self.skills.validate()?;
         self.mcp.validate()?;
         self.hooks.parse_hooks()?;
         self.memory.semantic.validate()?;

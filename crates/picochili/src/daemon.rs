@@ -444,7 +444,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                 }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /tools [list|show <name>] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /tools [list|show <name>]".to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -737,7 +737,7 @@ impl ChatHandler for DaemonChatHandler {
                 Command::ToolsList => broker.tools_report(None),
                 Command::ToolsShow { name } => broker.tools_report(Some(&name)),
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /tools [list|show <name>] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /tools [list|show <name>]".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };

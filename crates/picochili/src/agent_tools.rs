@@ -1245,7 +1245,7 @@ steps = [
         let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
         std::fs::write(tmp.path().join("work/no-match.txt"), "other").unwrap();
         let outcome = tools.execute("pipeline", r#"{"name":"inspect","input":"no-match.txt"}"#);
-        let value: serde_json::Value = serde_json::from_str(&outcome.text()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(outcome.text()).unwrap();
         assert_eq!(value["steps"][1]["status"], "skipped");
         assert_eq!(value["output"], "other");
 

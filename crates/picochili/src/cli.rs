@@ -251,6 +251,36 @@ pub enum SkillsCommand {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Search the configured local skill registry index (paginated).
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect a registry manifest (trust, checksum, capabilities, compatibility).
+    Inspect {
+        name: String,
+    },
+    /// Install a compatible, checksum-verified skill from the configured mirror.
+    Install {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Update an installed registry skill to a newer manifest version.
+    Update {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove an installed skill (active file and its version history).
+    Remove {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -684,7 +714,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 .map_err(store_cli_error)
         }
         Command::Skills { config, command } => {
-            let (_cfg, paths) = config_and_paths(config.as_deref())?;
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
             match command {
                 SkillsCommand::List => crate::skills_cli::list(&paths).map_err(store_cli_error),
                 SkillsCommand::Diff { id } => {
@@ -717,6 +747,34 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     }
                     crate::skills_cli::propose(&paths, name, body.as_deref(), file.as_deref())
                         .map_err(store_cli_error)
+                }
+                SkillsCommand::Search { query, page, limit } => {
+                    crate::skills_cli::search(&cfg, query, *page, *limit).map_err(store_cli_error)
+                }
+                SkillsCommand::Inspect { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::inspect(&cfg, &paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Install { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::install(&cfg, &paths, name, *dry_run)
+                        .map_err(store_cli_error)
+                }
+                SkillsCommand::Update { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::update(&cfg, &paths, name, *dry_run).map_err(store_cli_error)
+                }
+                SkillsCommand::Remove { name, dry_run } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::remove(&paths, name, *dry_run).map_err(store_cli_error)
                 }
             }
         }
