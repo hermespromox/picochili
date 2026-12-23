@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — 2026-12-23
 
 - **Opt-in terminal shell mode**: `[tools.terminal] shell = true` runs the
   `terminal` tool command through `/bin/sh -c` (pipes, redirections, expansion,
