@@ -36,6 +36,108 @@ pub const DEFAULT_SUBAGENT_MAX_TURNS: u32 = 4;
 pub const MAX_SUBAGENT_TURNS: u32 = 8;
 /// Default byte cap for a sub-agent summary.
 pub const DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES: usize = 8192;
+/// Default tool-call cap for a sub-agent.
+pub const DEFAULT_SUBAGENT_MAX_TOOL_CALLS: u32 = 16;
+
+/// Maximum bytes of optional parent context forwarded to a child. Children never
+/// copy the complete parent transcript by default; callers must opt in and are
+/// bounded to this cap.
+pub const MAX_SUBAGENT_PARENT_CONTEXT_BYTES: usize = 4096;
+
+/// Typed per-run toolset offered to a delegated child.
+///
+/// The toolset only declares the names a child may *request*; the parent
+/// executor still intersects this list with the tools it actually exposes, so a
+/// child can never expand the parent's permissions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentToolset {
+    /// Conservative default: read-only workspace and status tools.
+    #[default]
+    ReadOnly,
+    /// Read-only plus web tools when they are enabled in the parent.
+    Research,
+    /// Read-only confined code review (workspace documents included).
+    Reviewer,
+    /// Read-only plus approval-gated scoped writes and terminal.
+    Engineering,
+}
+
+impl AgentToolset {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "read-only" | "readonly" => Some(Self::ReadOnly),
+            "research" | "researcher" => Some(Self::Research),
+            "reviewer" | "review" => Some(Self::Reviewer),
+            "engineering" | "engineer" | "developer" => Some(Self::Engineering),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Research => "research",
+            Self::Reviewer => "reviewer",
+            Self::Engineering => "engineering",
+        }
+    }
+
+    pub fn is_read_only(self) -> bool {
+        !matches!(self, Self::Engineering)
+    }
+
+    /// Tool names this toolset requests. Parent intersection still applies.
+    pub fn tool_names(self) -> &'static [&'static str] {
+        match self {
+            Self::ReadOnly => &["read_file", "list_dir", "session_search", "status"],
+            Self::Research => &[
+                "read_file",
+                "list_dir",
+                "session_search",
+                "status",
+                "web_fetch",
+                "web_search",
+            ],
+            Self::Reviewer => &[
+                "read_file",
+                "list_dir",
+                "session_search",
+                "status",
+                "document_read",
+            ],
+            Self::Engineering => &[
+                "read_file",
+                "list_dir",
+                "session_search",
+                "status",
+                "write_file",
+                "patch_file",
+                "terminal",
+                "document_read",
+            ],
+        }
+    }
+
+    pub fn allows_tool(self, name: &str) -> bool {
+        if is_delegation_tool_name(name) {
+            return false;
+        }
+        let lower = name.to_ascii_lowercase();
+        self.tool_names().iter().any(|tool| *tool == lower)
+    }
+}
+
+/// Where approval requests from a delegated child are routed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRoute {
+    /// No privileged approvals: mutating tools are denied (read-only default).
+    #[default]
+    Denied,
+    /// Forward approvals to the owner broker with exact action binding.
+    Owner,
+}
 
 /// Static description of a delegated sub-agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +150,28 @@ pub struct SubAgentSpec {
     pub allowed_tools: Vec<String>,
     /// Maximum summary byte length.
     pub max_output_bytes: usize,
+    /// Maximum tool calls for this child (used for resource reservations).
+    pub max_tool_calls: u32,
+    /// Typed per-run toolset requested by the caller.
+    pub toolset: AgentToolset,
+    /// Optional provider identity override (must be authorized).
+    pub provider: Option<String>,
+    /// Optional model override (must be authorized).
+    pub model: Option<String>,
+    /// Optional confined workspace subdirectory, relative to the parent root.
+    pub workspace_subdir: Option<String>,
+    /// Optional explicit child session id (isolated store path either way).
+    pub session_id: Option<String>,
+    /// Optional confined terminal working directory, relative to the child root.
+    pub cwd_subdir: Option<String>,
+    /// Optional private memory namespace for a named profile.
+    pub memory_namespace: Option<String>,
+    /// Optional resolved named profile (versioned role).
+    pub profile: Option<String>,
+    /// Approval routing for privileged child tool calls.
+    pub approval_route: ApprovalRoute,
+    /// Optional bounded parent context (never the full parent transcript).
+    pub parent_context: Option<String>,
 }
 
 impl Default for SubAgentSpec {
@@ -58,8 +182,50 @@ impl Default for SubAgentSpec {
             max_turns: DEFAULT_SUBAGENT_MAX_TURNS,
             allowed_tools: Vec::new(),
             max_output_bytes: DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES,
+            max_tool_calls: DEFAULT_SUBAGENT_MAX_TOOL_CALLS,
+            toolset: AgentToolset::ReadOnly,
+            provider: None,
+            model: None,
+            workspace_subdir: None,
+            session_id: None,
+            cwd_subdir: None,
+            memory_namespace: None,
+            profile: None,
+            approval_route: ApprovalRoute::Denied,
+            parent_context: None,
         }
     }
+}
+
+/// Validate a relative workspace/cwd subdirectory path (no absolute paths,
+/// parent traversal, NUL or secret-looking components).
+pub fn validate_relative_subdir(field: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if trimmed.contains('\0') {
+        return Err(format!("{field} must not contain NUL"));
+    }
+    if trimmed.len() > 256 {
+        return Err(format!("{field} exceeds 256 bytes"));
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(format!("{field} must be a relative path"));
+    }
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                return Err(format!("{field} must not contain `..`"));
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!("{field} must be a relative path"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 impl SubAgentSpec {
@@ -88,6 +254,76 @@ impl SubAgentSpec {
     pub fn with_max_output_bytes(mut self, max_output_bytes: usize) -> Self {
         self.max_output_bytes = max_output_bytes;
         self
+    }
+
+    pub fn with_max_tool_calls(mut self, max_tool_calls: u32) -> Self {
+        self.max_tool_calls = max_tool_calls;
+        self
+    }
+
+    /// Set the typed toolset and derive the requested allowlist from it.
+    pub fn with_toolset(mut self, toolset: AgentToolset) -> Self {
+        self.toolset = toolset;
+        self.allowed_tools = toolset
+            .tool_names()
+            .iter()
+            .map(|tool| (*tool).to_string())
+            .collect();
+        self
+    }
+
+    pub fn with_model_override(mut self, provider: Option<String>, model: Option<String>) -> Self {
+        self.provider = provider;
+        self.model = model;
+        self
+    }
+
+    pub fn with_workspace_subdir(mut self, subdir: impl Into<String>) -> Self {
+        self.workspace_subdir = Some(subdir.into());
+        self
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    pub fn with_cwd_subdir(mut self, cwd: impl Into<String>) -> Self {
+        self.cwd_subdir = Some(cwd.into());
+        self
+    }
+
+    pub fn with_memory_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.memory_namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    pub fn with_approval_route(mut self, route: ApprovalRoute) -> Self {
+        self.approval_route = route;
+        self
+    }
+
+    /// Attach bounded parent context (truncated to the hard cap).
+    pub fn with_parent_context(mut self, context: impl Into<String>) -> Self {
+        self.parent_context = Some(bound_tool_output(
+            &context.into(),
+            MAX_SUBAGENT_PARENT_CONTEXT_BYTES,
+        ));
+        self
+    }
+
+    /// Effective allowlist: explicit tools intersected with the typed toolset.
+    pub fn effective_allowed_tools(&self) -> Vec<String> {
+        self.allowed_tools
+            .iter()
+            .filter(|tool| self.toolset.allows_tool(tool))
+            .cloned()
+            .collect()
     }
 }
 
@@ -338,6 +574,14 @@ impl<'a> FilteredToolExecutor<'a> {
         let lower = name.to_ascii_lowercase();
         self.allowed.iter().any(|allowed| allowed == &lower)
     }
+
+    /// Parent policy intersection: the parent must actually expose the tool.
+    pub fn parent_exposes(&self, name: &str) -> bool {
+        self.inner
+            .specs()
+            .iter()
+            .any(|spec| spec.name.eq_ignore_ascii_case(name))
+    }
 }
 
 impl ToolExecutor for FilteredToolExecutor<'_> {
@@ -358,6 +602,11 @@ impl ToolExecutor for FilteredToolExecutor<'_> {
         if !self.is_allowed(name) {
             return ToolOutcome::Denied(format!("tool `{name}` is not allowed for this sub-agent"));
         }
+        if !self.parent_exposes(name) {
+            return ToolOutcome::Denied(format!(
+                "tool `{name}` is not granted by the parent policy"
+            ));
+        }
         self.inner.execute(name, arguments_json)
     }
 }
@@ -366,6 +615,7 @@ impl ToolExecutor for FilteredToolExecutor<'_> {
 /// tool executor, enforcing a shared budget and cancellation token.
 pub struct SubAgentRunner {
     budget: Arc<Mutex<DelegationBudget>>,
+    reservation: Option<Arc<Mutex<crate::resources::Reservation>>>,
     cancel: CancelToken,
 }
 
@@ -379,12 +629,23 @@ impl SubAgentRunner {
     pub fn new(budget: Arc<Mutex<DelegationBudget>>) -> Self {
         Self {
             budget,
+            reservation: None,
             cancel: CancelToken::new(),
         }
     }
 
     pub fn with_budget(budget: Arc<Mutex<DelegationBudget>>) -> Self {
         Self::new(budget)
+    }
+
+    /// Consume turns/tool calls/output from a shared parent reservation instead
+    /// of the per-run budget (true parent-wide accounting).
+    pub fn with_reservation(
+        mut self,
+        reservation: Arc<Mutex<crate::resources::Reservation>>,
+    ) -> Self {
+        self.reservation = Some(reservation);
+        self
     }
 
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
@@ -401,6 +662,12 @@ impl SubAgentRunner {
     }
 
     fn consume_turn(&self) -> Result<bool, String> {
+        if let Some(reservation) = &self.reservation {
+            let mut reservation = reservation
+                .lock()
+                .map_err(|_| "resource reservation lock poisoned".to_string())?;
+            return Ok(reservation.try_consume_turn());
+        }
         let mut budget = self
             .budget
             .lock()
@@ -409,11 +676,28 @@ impl SubAgentRunner {
     }
 
     fn consume_tool_call(&self) -> Result<bool, String> {
+        if let Some(reservation) = &self.reservation {
+            let mut reservation = reservation
+                .lock()
+                .map_err(|_| "resource reservation lock poisoned".to_string())?;
+            return Ok(reservation.try_consume_tool_call());
+        }
         let mut budget = self
             .budget
             .lock()
             .map_err(|_| "delegation budget lock poisoned".to_string())?;
         Ok(budget.try_consume_tool_call())
+    }
+
+    fn record_summary(&self, summary: &str) {
+        if let Some(reservation) = &self.reservation {
+            if let Ok(mut reservation) = reservation.lock() {
+                let bytes = summary.len() as u64;
+                let _ = reservation.try_record_output(bytes);
+                let _ = reservation.try_record_estimated_tokens(bytes.div_ceil(4));
+                let _ = reservation.try_record_actual_tokens(bytes.div_ceil(4));
+            }
+        }
     }
 
     /// Run one sub-agent conversation to a bounded stop.
@@ -456,6 +740,34 @@ impl SubAgentRunner {
         on_steer: &mut dyn FnMut(u64),
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> SubAgentResult {
+        let result = self
+            .run_inner(
+                spec,
+                task,
+                client,
+                executor,
+                control,
+                on_checkpoint,
+                on_steer,
+                on_event,
+            )
+            .await;
+        self.record_summary(&result.summary);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_inner(
+        &self,
+        spec: &SubAgentSpec,
+        task: &str,
+        client: &dyn ModelClient,
+        executor: &mut dyn ToolExecutor,
+        control: &RunControl,
+        on_checkpoint: &mut dyn FnMut(&SubAgentCheckpoint),
+        on_steer: &mut dyn FnMut(u64),
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> SubAgentResult {
         let max_turns = spec.max_turns.min(MAX_SUBAGENT_TURNS);
         let (mut messages, base_turns, base_tool_calls, mut delivered_steer_seq, resumed) =
             match control.resume.clone() {
@@ -487,23 +799,29 @@ impl SubAgentRunner {
                         checkpoint.resumed.saturating_add(1),
                     )
                 }
-                None => (
-                    vec![
-                        json!({"role": "system", "content": spec.system_prompt}),
-                        json!({"role": "user", "content": task}),
-                    ],
-                    0u32,
-                    0u32,
-                    0u64,
-                    0u32,
-                ),
+                None => {
+                    let mut messages =
+                        vec![json!({"role": "system", "content": spec.system_prompt})];
+                    if let Some(context) = &spec.parent_context {
+                        let context = bound_tool_output(context, MAX_SUBAGENT_PARENT_CONTEXT_BYTES);
+                        if !context.is_empty() {
+                            messages.push(json!({
+                                "role": "user",
+                                "content": format!("[bounded parent context]\n{context}"),
+                            }));
+                        }
+                    }
+                    messages.push(json!({"role": "user", "content": task}));
+                    (messages, 0u32, 0u32, 0u64, 0u32)
+                }
             };
         let mut turns = 0u32;
         let mut tool_calls = 0u32;
         let mut last_text = String::new();
         let mut last_tool: Option<String> = None;
 
-        let mut filtered = FilteredToolExecutor::new(executor, &spec.allowed_tools);
+        let effective_tools = spec.effective_allowed_tools();
+        let mut filtered = FilteredToolExecutor::new(executor, &effective_tools);
         let tools = openai_tool_schemas(&filtered.specs());
 
         loop {
@@ -1719,5 +2037,95 @@ mod tests {
                     .as_str()
                     .is_some_and(|content| content.contains("not replayed"))
         }));
+    }
+
+    #[test]
+    fn typed_toolset_intersects_parent_exposed_policy() {
+        // Parent exposes read_file + status only.
+        let model = FakeModel::new(vec![
+            Script::Events(tool_events(&[
+                ("c1", "write_file", r#"{"path":"x","content":"y"}"#),
+                ("c2", "web_fetch", r#"{"url":"https://example.com"}"#),
+            ])),
+            Script::Events(text_events("done")),
+        ]);
+        let mut exec = FakeExecutor::new();
+        let runner = runner(DelegationBudget::new(10, 10));
+        let spec = SubAgentSpec::new("worker", "sys")
+            .with_toolset(AgentToolset::Engineering)
+            .with_allowed_tools(vec![
+                "read_file".to_string(),
+                "write_file".to_string(),
+                "web_fetch".to_string(),
+            ]);
+
+        let result = block_on(runner.run(&spec, "task", &model, &mut exec, &mut |_| {}));
+
+        assert_eq!(result.stopped, SubAgentStop::Completed);
+        assert_eq!(result.tool_calls, 2);
+        assert!(
+            exec.calls.is_empty(),
+            "parent must never execute hidden tools"
+        );
+        let tools = model.last_tools();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["function"]["name"], "read_file");
+        let messages = model.last_messages();
+        let denials: Vec<&str> = messages
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
+        assert!(denials[0].contains("not granted"), "{:?}", denials);
+        assert!(denials[1].contains("not allowed"), "{:?}", denials);
+    }
+
+    #[test]
+    fn toolset_allowlist_cannot_exceed_toolset() {
+        let spec = SubAgentSpec::new("r", "sys").with_toolset(AgentToolset::Research);
+        assert!(spec
+            .effective_allowed_tools()
+            .contains(&"web_fetch".to_string()));
+        assert!(!spec
+            .effective_allowed_tools()
+            .contains(&"write_file".to_string()));
+        let spec = spec.with_allowed_tools(vec![
+            "read_file".to_string(),
+            "write_file".to_string(),
+            "delegate_agents".to_string(),
+        ]);
+        assert_eq!(
+            spec.effective_allowed_tools(),
+            vec!["read_file".to_string()]
+        );
+        assert!(AgentToolset::parse("engineering") == Some(AgentToolset::Engineering));
+        assert!(AgentToolset::parse("unknown").is_none());
+        assert!(AgentToolset::ReadOnly.is_read_only());
+        assert!(!AgentToolset::Engineering.is_read_only());
+    }
+
+    #[test]
+    fn parent_context_is_optional_and_bounded() {
+        // Default: exactly system + task, no parent transcript copy.
+        let model = FakeModel::new(vec![Script::Events(text_events("ok"))]);
+        let mut exec = FakeExecutor::new();
+        let runner = runner(DelegationBudget::new(10, 10));
+        let spec = SubAgentSpec::new("worker", "sys");
+        block_on(runner.run(&spec, "task", &model, &mut exec, &mut |_| {}));
+        let messages = model.last_messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["content"], "task");
+
+        // Opt-in parent context is truncated hard to the cap.
+        let big = "x".repeat(MAX_SUBAGENT_PARENT_CONTEXT_BYTES * 4);
+        let model = FakeModel::new(vec![Script::Events(text_events("ok"))]);
+        let spec = SubAgentSpec::new("worker", "sys").with_parent_context(big);
+        block_on(runner.run(&spec, "task", &model, &mut exec, &mut |_| {}));
+        let messages = model.last_messages();
+        assert_eq!(messages.len(), 3);
+        let context = messages[1]["content"].as_str().unwrap();
+        assert!(context.len() <= MAX_SUBAGENT_PARENT_CONTEXT_BYTES + 64);
+        assert!(context.contains("[truncated:"));
     }
 }

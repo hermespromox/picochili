@@ -44,9 +44,18 @@ struct PendingWrite {
 }
 
 enum PendingAction {
-    Workspace { name: String, arguments: String },
-    Terminal { arguments: String },
-    Ssh { arguments: String },
+    Workspace {
+        name: String,
+        arguments: String,
+        workspace_root: std::path::PathBuf,
+    },
+    Terminal {
+        arguments: String,
+        workspace_root: std::path::PathBuf,
+    },
+    Ssh {
+        arguments: String,
+    },
 }
 
 struct ApprovalState {
@@ -84,8 +93,14 @@ impl ApprovalBroker {
     }
 
     /// Register a pending approval for a validated mutating tool call and
-    /// queue an owner notice containing the nonce.
-    fn request(&self, tool: ToolName, args: &ValidatedArgs) -> Result<String, String> {
+    /// queue an owner notice containing the nonce. `workspace_root` binds the
+    /// exact confined directory (child workspaces never execute in the parent).
+    fn request(
+        &self,
+        tool: ToolName,
+        args: &ValidatedArgs,
+        workspace_root: std::path::PathBuf,
+    ) -> Result<String, String> {
         let description = describe_write(tool, args);
         self.enqueue(
             tool.as_str(),
@@ -94,6 +109,7 @@ impl ApprovalBroker {
             PendingAction::Workspace {
                 name: tool.as_str().to_string(),
                 arguments: args.canonical_json(),
+                workspace_root,
             },
         )
     }
@@ -101,7 +117,12 @@ impl ApprovalBroker {
     /// Register a pending approval for an approval-gated terminal call. The
     /// digest binds the canonical argument JSON; the raw command is shown in
     /// the owner notice (bounded) but never stored in approval state.
-    fn request_terminal(&self, arguments_json: &str, command: &str) -> Result<String, String> {
+    fn request_terminal(
+        &self,
+        arguments_json: &str,
+        command: &str,
+        workspace_root: std::path::PathBuf,
+    ) -> Result<String, String> {
         let digest = pico_tools::schema::sha256_hex(arguments_json.as_bytes());
         let description = format!("terminal command={}", truncate_utf8(command, 160));
         self.enqueue(
@@ -110,6 +131,7 @@ impl ApprovalBroker {
             &description,
             PendingAction::Terminal {
                 arguments: arguments_json.to_string(),
+                workspace_root,
             },
         )
     }
@@ -204,22 +226,29 @@ impl ApprovalBroker {
             (write, approval)
         };
         let (operation, outcome) = match write.action {
-            PendingAction::Workspace { name, arguments } => {
-                let mut workspace = crate::run::build_tool_workspace(&self.config, &self.paths)
+            PendingAction::Workspace {
+                name,
+                arguments,
+                workspace_root,
+            } => {
+                let mut scoped = self.config.clone();
+                scoped.workspace = workspace_root;
+                let mut workspace = crate::run::build_tool_workspace(&scoped, &self.paths)
                     .map_err(|e| format!("workspace unavailable: {}", e.message))?;
                 workspace.queue_approval(approval);
                 (name.clone(), workspace.execute(&name, &arguments))
             }
-            PendingAction::Terminal { arguments } => {
+            PendingAction::Terminal {
+                arguments,
+                workspace_root,
+            } => {
                 if approval.operation != "terminal" {
                     return Err("approval is for a different operation".to_string());
                 }
                 let tool_config =
                     crate::agent_tools::terminal_tool_config(&self.config.tools.terminal);
-                let mut terminal = pico_tools::terminal::TerminalTool::new(
-                    self.config.workspace.clone(),
-                    tool_config,
-                );
+                let mut terminal =
+                    pico_tools::terminal::TerminalTool::new(workspace_root, tool_config);
                 let outcome = terminal.execute("terminal", &arguments);
                 ("terminal".to_string(), outcome)
             }
@@ -443,7 +472,7 @@ impl ToolExecutor for GatedTerminal {
                     Ok(parsed) => parsed,
                     Err(err) => return ToolOutcome::Err(err),
                 };
-                match broker.request_terminal(&canonical, &command) {
+                match broker.request_terminal(&canonical, &command, self.inner.root().to_path_buf()) {
                     Ok(nonce) => ToolOutcome::Denied(format!(
                         "owner approval required for terminal: nonce={nonce}; the owner has been notified and the command will not execute until /approve {nonce} is received"
                     )),
@@ -590,7 +619,7 @@ impl ToolExecutor for GatedWorkspace {
                     Ok(args) => args,
                     Err(err) => return ToolOutcome::Err(err.to_string()),
                 };
-                match broker.request(tool, &args) {
+                match broker.request(tool, &args, self.inner.root().to_path_buf()) {
                     Ok(nonce) => ToolOutcome::Denied(format!(
                         "owner approval required for {name}: nonce={nonce}; the owner has been notified and the write will not execute until /approve {nonce} is received"
                     )),
@@ -667,7 +696,9 @@ storage_mib = 4
         let (tmp, config, paths) = test_setup();
         let broker = ApprovalBroker::new(&config, &paths);
         let (tool, args, _) = write_request("a.txt", "secret body\n");
-        let nonce = broker.request(tool, &args).unwrap();
+        let nonce = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
         let notices = broker.drain_notices();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].1.contains(&nonce));
@@ -687,7 +718,9 @@ storage_mib = 4
         let (tmp, config, paths) = test_setup();
         let broker = ApprovalBroker::new(&config, &paths);
         let (tool, args, _) = write_request("b.txt", "approved body\n");
-        let nonce = broker.request(tool, &args).unwrap();
+        let nonce = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
         let _ = broker.drain_notices();
         let confirmation = broker.approve("42", &nonce, now_unix()).unwrap();
         assert!(confirmation.contains(&nonce));
@@ -703,7 +736,9 @@ storage_mib = 4
         let (tmp, config, paths) = test_setup();
         let broker = ApprovalBroker::new(&config, &paths);
         let (tool, args, _) = write_request("c.txt", "late\n");
-        let nonce = broker.request(tool, &args).unwrap();
+        let nonce = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
         let _ = broker.drain_notices();
         let err = broker
             .approve("42", &nonce, now_unix() + APPROVAL_TTL_SECS + 1)
