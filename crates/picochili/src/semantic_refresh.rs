@@ -200,6 +200,19 @@ mod tests {
         }
     }
 
+    /// `runs` is bumped just before `backend.reindex()` runs, so tests that
+    /// assert embedder calls must wait on the calls themselves.
+    fn wait_for_calls(calls: &AtomicUsize, expected: usize) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if calls.load(Ordering::SeqCst) >= expected {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
     fn wait_for_runs(refresher: &SemanticRefresher, expected: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -276,6 +289,7 @@ auto_refresh = {}
             SemanticRefresher::with_embedder(config, paths, embedder, Duration::from_millis(30));
         refresher.schedule();
         assert!(wait_for_runs(&refresher, 1));
+        assert!(wait_for_calls(&calls, 1));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -330,6 +344,7 @@ auto_refresh = {}
         assert!(wait_for_runs(&refresher, 1));
         refresher.schedule();
         assert!(wait_for_runs(&refresher, 2));
+        assert!(wait_for_calls(&calls, 2));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
