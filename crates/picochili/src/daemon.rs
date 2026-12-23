@@ -12,11 +12,12 @@ use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
     chunk_text, parse_retry_after, progress_loop, AlertPayload, AlertSink, BoxFuture, Clock,
-    Command, DedupeStore, DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe,
-    ProbeOutcome, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
-    ProgressVerbosity, RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService,
-    SchedulerState, SpendCap, StopHandle, StopToken, TelegramApi, TelegramHandler, TelegramService,
-    Tokens, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT,
+    Command, CommandFeatures, DedupeStore, DurableOutbox, DurableRecord, Job, JobKind,
+    MonitorService, Probe, ProbeOutcome, ProgressEvent, ProgressHandle, ProgressOutcome,
+    ProgressSettings, ProgressVerbosity, PromptQueue, QueueCommand, QueueError, RejectionKind,
+    Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
+    StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens, DEFAULT_EDIT_INTERVAL,
+    DEFAULT_FINALIZE_TIMEOUT,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -46,14 +47,23 @@ use crate::config::{
 };
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
-use crate::paths::{
-    generate_session_id, now_unix, read_secret_file, validate_session_id, RuntimePaths,
-};
+use crate::paths::{generate_session_id, now_unix, read_secret_file, RuntimePaths};
 use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_events, TurnEvent, TurnExtras};
+use crate::session_controls::{
+    apply_model_override, apply_think_override, estimate_cost_micros, handle_model_command,
+    handle_think_command, handle_usage_command, SessionControls,
+};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
 use crate::webui_web::build_webui_with_broker;
+
+/// Shared per-turn steering buffer (owner `/steer`).
+type SteeringBuffer = Arc<Mutex<Vec<String>>>;
+/// Maximum pending steering messages kept for one active turn.
+const MAX_STEERING_MESSAGES: usize = 4;
+/// Maximum bytes accepted for one steering message.
+const MAX_STEERING_BYTES: usize = 2048;
 
 #[derive(Debug)]
 pub struct DaemonError {
@@ -106,6 +116,9 @@ struct TurnRequest {
     prompt: String,
     session: Option<String>,
     notify: TurnNotify,
+    /// `/retry` attempt: runs with read-only config and denied writes so
+    /// side-effecting tools are not replayed automatically.
+    retry: bool,
 }
 
 #[derive(Debug)]
@@ -123,6 +136,159 @@ fn status_update(status: &Arc<Mutex<StatusSnapshot>>, f: impl FnOnce(&mut Status
     if let Ok(mut snapshot) = status.lock() {
         f(&mut snapshot);
         snapshot.updated_at = now_unix();
+    }
+}
+
+fn preview_text(text: &str, max_chars: usize) -> String {
+    let one_line = text.replace(['\n', '\r'], " ");
+    let trimmed = one_line.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn sessions_page_reply(config: &Config, paths: &RuntimePaths, page: usize) -> String {
+    match crate::sessions::paged_sessions(config, paths, page, crate::sessions::SESSIONS_PAGE_SIZE)
+    {
+        Ok((items, total)) => {
+            if total == 0 {
+                return "no sessions".to_string();
+            }
+            if items.is_empty() {
+                return format!("no sessions on page {} (total {total})", page + 1);
+            }
+            let mut out = format!(
+                "sessions page {} ({} of {total} tracked; metadata only):",
+                page + 1,
+                items.len()
+            );
+            for item in items {
+                out.push_str(&format!(
+                    "\n{}\tturns={}\tlast={}",
+                    item.session, item.turns, item.last
+                ));
+                if let Some(name) = item.display_name {
+                    out.push_str(&format!("\tname={name}"));
+                }
+            }
+            if (page + 1) * crate::sessions::SESSIONS_PAGE_SIZE < total {
+                out.push_str(&format!("\nnext: /sessions {}", page + 2));
+            }
+            out
+        }
+        Err(err) => format!("error: could not list sessions: {err}"),
+    }
+}
+
+fn sessions_search_reply(
+    config: &Config,
+    paths: &RuntimePaths,
+    query: &str,
+    cursor: Option<u64>,
+) -> String {
+    if query.trim().is_empty() {
+        return "usage: /sessions search <text> [cursor]".to_string();
+    }
+    match crate::sessions::search_sessions(config, paths, query.trim(), cursor, 5) {
+        Ok(page) => {
+            if page.matches.is_empty() {
+                return "no matching session events".to_string();
+            }
+            let mut out = format!("session search results ({}):", page.matches.len());
+            for item in page.matches {
+                out.push_str(&format!(
+                    "\n{} turn={} {}: {}",
+                    item.session,
+                    item.turn,
+                    item.kind.as_str(),
+                    item.snippet
+                ));
+            }
+            if let Some(next) = page.next_cursor {
+                out.push_str(&format!("\nnext cursor: {next} (pass as last argument)"));
+            }
+            out
+        }
+        Err(err) => format!("error: session search failed: {err}"),
+    }
+}
+
+fn sessions_command_reply(config: &Config, paths: &RuntimePaths, arg: Option<&str>) -> String {
+    let arg = arg.map(str::trim).filter(|s| !s.is_empty());
+    match arg {
+        None => sessions_page_reply(config, paths, 0),
+        Some(text) if text.eq_ignore_ascii_case("search") => {
+            "usage: /sessions search <text> [cursor]".to_string()
+        }
+        Some(text) if text.to_ascii_lowercase().starts_with("search ") => {
+            let rest = text[7..].trim();
+            let (query, cursor) = match rest.rsplit_once(char::is_whitespace) {
+                Some((head, tail)) if tail.parse::<u64>().is_ok() => {
+                    (head.trim(), Some(tail.parse::<u64>().unwrap_or(0)))
+                }
+                _ => (rest, None),
+            };
+            sessions_search_reply(config, paths, query, cursor)
+        }
+        Some(text) => match text.parse::<usize>() {
+            Ok(page) if page >= 1 => sessions_page_reply(config, paths, page - 1),
+            _ => "usage: /sessions [page|search <text> [cursor]]".to_string(),
+        },
+    }
+}
+
+fn rename_command_reply(paths: &RuntimePaths, current: &str, name: Option<&str>) -> String {
+    match name.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            let display = crate::sessions::load_display_names(paths)
+                .get(current)
+                .cloned();
+            match display {
+                Some(name) => format!("session {current} name: {name}"),
+                None => format!("session {current} has no display name; use /rename <name>"),
+            }
+        }
+        Some(name) => match crate::sessions::set_display_name(paths, current, name) {
+            Ok(name) => format!("renamed session {current} to {name}"),
+            Err(err) => format!("error: {err}"),
+        },
+    }
+}
+
+fn resume_reference_reply(
+    config: &Config,
+    paths: &RuntimePaths,
+    reference: &str,
+) -> Result<String, String> {
+    let reference = reference.trim();
+    if crate::paths::validate_session_id(reference).is_ok()
+        && crate::sessions::session_exists(config, paths, reference).unwrap_or(false)
+    {
+        return Ok(reference.to_string());
+    }
+    if let Some(id) = crate::sessions::resolve_display_name(paths, reference) {
+        if crate::sessions::session_exists(config, paths, &id).unwrap_or(false) {
+            crate::paths::validate_session_id(&id).map_err(|(_, _, msg)| msg)?;
+            return Ok(id);
+        }
+    }
+    match crate::paths::validate_session_id(reference) {
+        Err((_, _, message)) => Err(message),
+        Ok(()) => Err(format!("session not found: {reference}")),
+    }
+}
+
+fn undo_command_reply(config: &Config, paths: &RuntimePaths, session: &str) -> String {
+    match crate::sessions::undo_last_turn(config, paths, session) {
+        Ok(Some(turn)) => format!(
+            "undid turn {turn} from context for session {session}; history records are retained append-only (reversible/backed up) and external actions already performed are NOT reverted"
+        ),
+        Ok(None) => format!("nothing to undo in session {session}"),
+        Err(err) => format!("error: undo failed: {err}"),
     }
 }
 
@@ -288,10 +454,13 @@ impl TelegramApi for BotApi {
         })
     }
 
-    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+    fn set_my_commands(
+        &self,
+        commands: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), String>> {
         let bot = self.bot.clone();
         Box::pin(async move {
-            bot.set_my_commands()
+            bot.set_my_commands_list(&commands)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -326,6 +495,12 @@ struct DaemonTelegramHandler {
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    config: Config,
+    controls: Arc<Mutex<SessionControls>>,
+    queue: Arc<Mutex<PromptQueue>>,
+    queue_notify: Arc<tokio::sync::Notify>,
+    active_steer: Arc<Mutex<Option<SteeringBuffer>>>,
+    paths: RuntimePaths,
 }
 
 impl DaemonTelegramHandler {
@@ -369,34 +544,52 @@ impl TelegramHandler for DaemonTelegramHandler {
     fn on_text(&mut self, text: &str) -> BoxFuture<'_, Result<Vec<String>, String>> {
         let prompt = text.to_string();
         let session = self.current_session();
-        let request = TurnRequest {
-            prompt,
-            session: Some(session),
-            notify: TurnNotify::TelegramOutbox {
-                chat_id: self.chat_id,
-                voice_reply: false,
-            },
-        };
-        let turn_tx = self.turn_tx.clone();
+        let queue = self.queue.clone();
+        let notify = self.queue_notify.clone();
         let outbox_tx = self.outbox_tx.clone();
         let chat_id = self.chat_id;
         Box::pin(async move {
-            match turn_tx.try_send(request) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    let busy = "PicoChili is busy: the turn queue is full. Health checks continue.";
+            let enqueue = match queue.lock() {
+                Ok(mut guard) => Some(guard.enqueue(&prompt, &session)),
+                Err(_) => None,
+            };
+            let Some(result) = enqueue else {
+                let _ = enqueue_outbox(
+                    &outbox_tx,
+                    chat_id,
+                    "control:error",
+                    "error: prompt queue is unavailable",
+                    false,
+                )
+                .await;
+                return Ok(Vec::new());
+            };
+            match result {
+                Ok(_) => notify.notify_one(),
+                Err(QueueError::Full { depth, capacity }) => {
+                    let busy = format!(
+                        "PicoChili is busy: the turn queue is full ({depth}/{capacity} pending). Health checks continue."
+                    );
                     let _ = enqueue_outbox(&outbox_tx, chat_id, "control:busy", busy, false).await;
                 }
-                Err(TrySendError::Closed(_)) => {
+                Err(QueueError::EmptyText) => {
                     let _ = enqueue_outbox(
                         &outbox_tx,
                         chat_id,
                         "control:error",
-                        "error: turn worker is unavailable",
+                        "error: empty prompt was not queued",
                         false,
                     )
                     .await;
                 }
+                Err(QueueError::TooLong { bytes, max }) => {
+                    let message = format!(
+                        "error: prompt is {bytes} bytes, exceeds the {max}-byte queue limit"
+                    );
+                    let _ =
+                        enqueue_outbox(&outbox_tx, chat_id, "control:error", message, false).await;
+                }
+                Err(QueueError::NotFound(_)) => {}
             }
             // Every reply is routed through the canonical durable outbox actor.
             Ok(Vec::new())
@@ -411,6 +604,13 @@ impl TelegramHandler for DaemonTelegramHandler {
         let progress_settings = self.progress_settings.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let config = self.config.clone();
+        let controls = self.controls.clone();
+        let queue = self.queue.clone();
+        let queue_notify = self.queue_notify.clone();
+        let active_steer = self.active_steer.clone();
+        let paths = self.paths.clone();
+        let turn_tx = self.turn_tx.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -442,15 +642,22 @@ impl TelegramHandler for DaemonTelegramHandler {
                     }
                     ("control:new", format!("new session: {fresh}"))
                 }
+                Command::Reset => {
+                    let fresh = generate_session_id("telegram");
+                    if let Ok(mut guard) = session_handle.lock() {
+                        *guard = fresh.clone();
+                    }
+                    ("control:reset", format!("reset session: {fresh}"))
+                }
                 Command::Resume { session } => match session {
-                    Some(id) => match validate_session_id(&id) {
-                        Ok(()) => {
+                    Some(id) => match resume_reference_reply(&config, &paths, &id) {
+                        Ok(id) => {
                             if let Ok(mut guard) = session_handle.lock() {
                                 *guard = id.clone();
                             }
                             ("control:resume", format!("resumed session: {id}"))
                         }
-                        Err((_, _, message)) => ("control:resume", format!("error: {message}")),
+                        Err(message) => ("control:resume", format!("error: {message}")),
                     },
                     None => ("control:resume", format!("current session: {current}")),
                 },
@@ -493,8 +700,233 @@ impl TelegramHandler for DaemonTelegramHandler {
                 }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
-                        .to_string(),
+                    pico_gateway::command_help_text(&CommandFeatures::default(), None),
+                ),
+                Command::HelpTopic(topic) => (
+                    "control:help",
+                    pico_gateway::command_help_text(&CommandFeatures::default(), Some(&topic)),
+                ),
+                Command::Start => (
+                    "control:start",
+                    format!(
+                        "PicoChili {} ready. Send a message to start a turn, or /help for commands.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                ),
+                Command::Version => (
+                    "control:version",
+                    format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
+                ),
+                Command::Model { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(mut guard) => handle_model_command(
+                            &config,
+                            &mut guard,
+                            &current,
+                            arg.as_deref(),
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:model", reply)
+                }
+                Command::Think { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(mut guard) => handle_think_command(
+                            &config,
+                            &mut guard,
+                            &current,
+                            arg.as_deref(),
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:think", reply)
+                }
+                Command::Usage { arg } => {
+                    let reply = match controls.lock() {
+                        Ok(guard) => handle_usage_command(
+                            &guard,
+                            &current,
+                            arg.as_deref(),
+                            now_unix() / 86_400,
+                        ),
+                        Err(_) => "error: session controls are unavailable".to_string(),
+                    };
+                    ("control:usage", reply)
+                }
+                Command::Queue(action) => {
+                    let reply = match queue.lock() {
+                        Ok(mut guard) => match action {
+                            QueueCommand::List => {
+                                let items = guard.list();
+                                if items.is_empty() {
+                                    format!(
+                                        "queue is empty (0/{} pending; /queue add <text>)",
+                                        guard.capacity()
+                                    )
+                                } else {
+                                    let mut out = format!(
+                                        "queue ({}/{} pending, FIFO):",
+                                        items.len(),
+                                        guard.capacity()
+                                    );
+                                    for item in items {
+                                        out.push_str(&format!(
+                                            "\n#{} [{}] {}",
+                                            item.id,
+                                            item.session,
+                                            preview_text(&item.text, 80)
+                                        ));
+                                    }
+                                    out
+                                }
+                            }
+                            QueueCommand::Add(text) => match guard.enqueue(&text, &current) {
+                                Ok(id) => {
+                                    let position = guard.position(id).unwrap_or(guard.len());
+                                    queue_notify.notify_one();
+                                    format!(
+                                        "queued as #{} at position {}/{} pending",
+                                        id,
+                                        position,
+                                        guard.capacity()
+                                    )
+                                }
+                                Err(QueueError::Full { depth, capacity }) => format!(
+                                    "queue is full ({depth}/{capacity} pending); prompt rejected"
+                                ),
+                                Err(QueueError::EmptyText) => "error: empty prompt".to_string(),
+                                Err(QueueError::TooLong { bytes, max }) => format!(
+                                    "error: prompt is {bytes} bytes, exceeds the {max}-byte queue limit"
+                                ),
+                                Err(QueueError::NotFound(_)) => {
+                                    "error: queued prompt not found".to_string()
+                                }
+                            },
+                            QueueCommand::Edit { id, text } => match guard.edit(id, &text) {
+                                Ok(()) => format!("queue entry #{id} updated (pending only)"),
+                                Err(QueueError::NotFound(_)) => format!(
+                                    "error: queued prompt #{id} not found (in-flight and finished prompts cannot be edited)"
+                                ),
+                                Err(QueueError::EmptyText) => "error: empty prompt".to_string(),
+                                Err(QueueError::TooLong { bytes, max }) => format!(
+                                    "error: prompt is {bytes} bytes, exceeds the {max}-byte queue limit"
+                                ),
+                                Err(QueueError::Full { depth, capacity }) => {
+                                    format!("queue is full ({depth}/{capacity} pending)")
+                                }
+                            },
+                            QueueCommand::Remove(id) => match guard.remove(id) {
+                                Ok(item) => format!(
+                                    "removed queue entry #{}: {}",
+                                    item.id,
+                                    preview_text(&item.text, 80)
+                                ),
+                                Err(QueueError::NotFound(_)) => format!(
+                                    "error: queued prompt #{id} not found (in-flight prompts cannot be removed; use /stop)"
+                                ),
+                                Err(_) => "error: could not remove queue entry".to_string(),
+                            },
+                            QueueCommand::Clear => {
+                                let removed = guard.clear();
+                                format!(
+                                    "cleared {removed} queued prompt(s); the in-flight turn is not cancelled (use /stop)"
+                                )
+                            }
+                            QueueCommand::Invalid => {
+                                "usage: /queue list|add <text>|edit <id> <text>|rm <id>|clear"
+                                    .to_string()
+                            }
+                        },
+                        Err(_) => "error: prompt queue is unavailable".to_string(),
+                    };
+                    ("control:queue", reply)
+                }
+                Command::Steer { message } => {
+                    let reply = match message.map(|m| m.trim().to_string()) {
+                        None => "usage: /steer <message>".to_string(),
+                        Some(text) if text.is_empty() => "usage: /steer <message>".to_string(),
+                        Some(text) if text.len() > MAX_STEERING_BYTES => format!(
+                            "error: steering message is {} bytes, exceeds the {MAX_STEERING_BYTES}-byte limit",
+                            text.len()
+                        ),
+                        Some(text) => match active_steer.lock() {
+                            Ok(guard) => match guard.as_ref() {
+                                Some(buffer) => match buffer.lock() {
+                                    Ok(mut pending) => {
+                                        if pending.len() >= MAX_STEERING_MESSAGES {
+                                            format!(
+                                                "steering buffer full ({MAX_STEERING_MESSAGES} pending); existing steering kept"
+                                            )
+                                        } else {
+                                            pending.push(text);
+                                            "steering queued for the next safe tool/model boundary"
+                                                .to_string()
+                                        }
+                                    }
+                                    Err(_) => "error: steering buffer is unavailable".to_string(),
+                                },
+                                None => {
+                                    "no active turn to steer; send it as a normal message".to_string()
+                                }
+                            },
+                            Err(_) => "error: steering state is unavailable".to_string(),
+                        },
+                    };
+                    ("control:steer", reply)
+                }
+                Command::Sessions { arg } => (
+                    "control:sessions",
+                    sessions_command_reply(&config, &paths, arg.as_deref()),
+                ),
+                Command::Rename { name } => (
+                    "control:rename",
+                    rename_command_reply(&paths, &current, name.as_deref()),
+                ),
+                Command::Retry => {
+                    let (incident, reply) = match crate::sessions::last_user_prompt(
+                        &config, &paths, &current,
+                    ) {
+                        Ok(Some(prompt)) => {
+                            let request = TurnRequest {
+                                prompt,
+                                session: Some(current.clone()),
+                                notify: TurnNotify::TelegramOutbox {
+                                    chat_id,
+                                    voice_reply: false,
+                                },
+                                retry: true,
+                            };
+                            match turn_tx.try_send(request) {
+                                Ok(()) => (
+                                    "control:retry",
+                                    "retrying the last prompt (read-only: side-effecting tools are disabled to avoid duplicate actions)".to_string(),
+                                ),
+                                Err(TrySendError::Full(_)) => (
+                                    "control:busy",
+                                    "PicoChili is busy: the turn queue is full; retry not started"
+                                        .to_string(),
+                                ),
+                                Err(TrySendError::Closed(_)) => (
+                                    "control:error",
+                                    "error: turn worker is unavailable".to_string(),
+                                ),
+                            }
+                        }
+                        Ok(None) => (
+                            "control:retry",
+                            format!("no previous prompt to retry in session {current}"),
+                        ),
+                        Err(err) => ("control:retry", format!("error: retry lookup failed: {err}")),
+                    };
+                    (incident, reply)
+                }
+                Command::Undo => (
+                    "control:undo",
+                    undo_command_reply(&config, &paths, &current),
+                ),
+                Command::Compact => (
+                    "control:compact",
+                    crate::sessions::compact_entry_point(&config, &paths, &current),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -609,6 +1041,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                     chat_id,
                     voice_reply: voice_replies,
                 },
+                retry: false,
             };
             match turn_tx.try_send(request) {
                 Ok(()) => {}
@@ -665,6 +1098,9 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    config: Config,
+    controls: Arc<Mutex<SessionControls>>,
+    paths: RuntimePaths,
 }
 
 impl DaemonChatHandler {
@@ -711,6 +1147,7 @@ impl ChatHandler for DaemonChatHandler {
             prompt: text.to_string(),
             session: Some(self.current_session()),
             notify: TurnNotify::ChatReply { reply: reply_tx },
+            retry: false,
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
@@ -743,6 +1180,9 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let config = self.config.clone();
+        let controls = self.controls.clone();
+        let paths = self.paths.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -771,21 +1211,28 @@ impl ChatHandler for DaemonChatHandler {
                     }
                     format!("new session: {fresh}")
                 }
+                Command::Reset => {
+                    let fresh = generate_session_id(&channel_name);
+                    if let Ok(mut guard) = session_handle.lock() {
+                        *guard = fresh.clone();
+                    }
+                    format!("reset session: {fresh}")
+                }
                 Command::Resume { session } => match session {
-                    Some(id) => match validate_session_id(&id) {
-                        Ok(()) => {
+                    Some(id) => match resume_reference_reply(&config, &paths, &id) {
+                        Ok(id) => {
                             if let Ok(mut guard) = session_handle.lock() {
                                 *guard = id.clone();
                             }
                             format!("resumed session: {id}")
                         }
-                        Err((_, _, message)) => format!("error: {message}"),
+                        Err(message) => format!("error: {message}"),
                     },
                     None => format!("current session: {current}"),
                 },
-                Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
-                        .to_string()
+                Command::Help => pico_gateway::command_help_text(&CommandFeatures::default(), None),
+                Command::HelpTopic(topic) => {
+                    pico_gateway::command_help_text(&CommandFeatures::default(), Some(&topic))
                 }
                 Command::Verbose { .. } => {
                     "progress verbosity is configured per Telegram chat".to_string()
@@ -793,6 +1240,42 @@ impl ChatHandler for DaemonChatHandler {
                 Command::Streaming { .. } => {
                     "streaming progress is configured per Telegram chat".to_string()
                 }
+                Command::Start => format!(
+                    "PicoChili {} ready. Send a message to start a turn, or /help for commands.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                Command::Version => format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
+                Command::Model { arg } => match controls.lock() {
+                    Ok(mut guard) => {
+                        handle_model_command(&config, &mut guard, &current, arg.as_deref())
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
+                Command::Think { arg } => match controls.lock() {
+                    Ok(mut guard) => {
+                        handle_think_command(&config, &mut guard, &current, arg.as_deref())
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
+                Command::Usage { arg } => match controls.lock() {
+                    Ok(guard) => {
+                        handle_usage_command(&guard, &current, arg.as_deref(), now_unix() / 86_400)
+                    }
+                    Err(_) => "error: session controls are unavailable".to_string(),
+                },
+                Command::Queue(_) => {
+                    "queue management is only available on the Telegram channel".to_string()
+                }
+                Command::Steer { .. } => {
+                    "mid-turn steering is only available on the Telegram channel".to_string()
+                }
+                Command::Sessions { arg } => {
+                    sessions_command_reply(&config, &paths, arg.as_deref())
+                }
+                Command::Rename { name } => rename_command_reply(&paths, &current, name.as_deref()),
+                Command::Retry => "retry is only available on the Telegram channel".to_string(),
+                Command::Undo => undo_command_reply(&config, &paths, &current),
+                Command::Compact => crate::sessions::compact_entry_point(&config, &paths, &current),
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))
@@ -842,6 +1325,10 @@ struct TelegramTaskArgs {
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    controls: Arc<Mutex<SessionControls>>,
+    queue: Arc<Mutex<PromptQueue>>,
+    queue_notify: Arc<tokio::sync::Notify>,
+    active_steer: Arc<Mutex<Option<SteeringBuffer>>>,
     stop: StopToken,
 }
 
@@ -857,6 +1344,10 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         status,
         broker,
         progress_settings,
+        controls,
+        queue,
+        queue_notify,
+        active_steer,
         stop,
     } = args;
     let mut stop = stop;
@@ -894,6 +1385,12 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
         progress_settings,
+        config: config.clone(),
+        controls,
+        queue,
+        queue_notify,
+        active_steer,
+        paths: paths.clone(),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -908,8 +1405,10 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         }
     };
     status_update(&status, |s| s.telegram_polling = true);
-    // Publish the bot command menu (best effort; polling works without it).
-    if let Err(err) = api.set_my_commands().await {
+    // Publish the bot command menu from the typed registry (best effort;
+    // polling works without it).
+    let menu = pico_gateway::command_menu_entries(&CommandFeatures::default());
+    if let Err(err) = api.set_my_commands(menu).await {
         eprintln!("telegram setMyCommands failed: {err}");
     }
     loop {
@@ -1166,6 +1665,7 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                         prompt,
                         session: Some("scheduler".to_string()),
                         notify: TurnNotify::None,
+                        retry: false,
                     };
                     turn_tx.try_send(request).map_err(|e| match e {
                         TrySendError::Full(_) => "turn queue is full".to_string(),
@@ -1466,11 +1966,59 @@ async fn run_turn_worker(
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
     telegram_bot: Option<Bot>,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    controls: Arc<Mutex<SessionControls>>,
+    queue: Arc<Mutex<PromptQueue>>,
+    queue_notify: Arc<tokio::sync::Notify>,
+    active_steer: Arc<Mutex<Option<SteeringBuffer>>>,
 ) {
-    while let Some(request) = rx.recv().await {
+    loop {
+        let queued = match queue.lock() {
+            Ok(mut guard) => guard.pop_next(),
+            Err(_) => None,
+        };
+        let request = match queued {
+            Some(prompt) => TurnRequest {
+                prompt: prompt.text,
+                session: Some(prompt.session),
+                notify: TurnNotify::TelegramOutbox {
+                    chat_id: config.telegram.chat_id,
+                    voice_reply: false,
+                },
+                retry: false,
+            },
+            None => loop {
+                tokio::select! {
+                    req = rx.recv() => match req {
+                        Some(req) => break req,
+                        None => return,
+                    },
+                    _ = queue_notify.notified() => {
+                        let next = match queue.lock() {
+                            Ok(mut guard) => guard.pop_next(),
+                            Err(_) => None,
+                        };
+                        if let Some(prompt) = next {
+                            break TurnRequest {
+                                prompt: prompt.text,
+                                session: Some(prompt.session),
+                                notify: TurnNotify::TelegramOutbox {
+                                    chat_id: config.telegram.chat_id,
+                                    voice_reply: false,
+                                },
+                                retry: false,
+                            };
+                        }
+                    }
+                }
+            },
+        };
         let cancel = CancelToken::new();
         if let Ok(mut guard) = active_cancel.lock() {
             *guard = Some(cancel.clone());
+        }
+        let steering = Arc::new(Mutex::new(Vec::<String>::new()));
+        if let Ok(mut guard) = active_steer.lock() {
+            *guard = Some(steering.clone());
         }
         status_update(&status, |s| {
             s.active_turn = true;
@@ -1502,36 +2050,84 @@ async fn run_turn_worker(
         };
         let extras = TurnExtras {
             attachments: None,
-            mcp: mcp.clone(),
+            mcp: if request.retry { None } else { mcp.clone() },
             preconnected_mcp: true,
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
+            steering: Some(steering.clone()),
+        };
+        // Per-session overrides apply only to this turn's effective config;
+        // other sessions keep the configured defaults.
+        let mut turn_config = if request.retry {
+            crate::turn_runner::read_only_config(&config)
+        } else {
+            config.clone()
+        };
+        if let Some(session) = request.session.as_deref() {
+            if let Ok(guard) = controls.lock() {
+                if let Some(ov) = guard.model_override(session) {
+                    if let Some(effective) = apply_model_override(&turn_config, &ov) {
+                        turn_config = effective;
+                    }
+                }
+                if let Some(level) = guard.think_level(session) {
+                    apply_think_override(&mut turn_config, &level);
+                }
+            }
+        }
+        let mut turn_usage: Option<(u64, u64)> = None;
+        let write_gate = if request.retry {
+            WriteGate::Denied
+        } else {
+            WriteGate::Broker(broker.clone())
         };
         let result = {
-            let mut on_event = |event: TurnEvent| {
-                if let Some(progress) = &progress {
-                    let compact = match event {
-                        TurnEvent::TextDelta(delta) => ProgressEvent::TextDelta(delta),
-                        TurnEvent::ToolStarted { name } => ProgressEvent::ToolStarted(name),
-                        TurnEvent::ToolSucceeded { name } => ProgressEvent::ToolSucceeded(name),
-                        TurnEvent::ToolFailed { name } => ProgressEvent::ToolFailed(name),
-                    };
-                    progress.push(compact);
+            let mut on_event = |event: TurnEvent| match event {
+                TurnEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    let totals = turn_usage.get_or_insert((0, 0));
+                    totals.0 = totals.0.saturating_add(input_tokens);
+                    totals.1 = totals.1.saturating_add(output_tokens);
+                }
+                other => {
+                    if let Some(progress) = &progress {
+                        let compact = match other {
+                            TurnEvent::TextDelta(delta) => ProgressEvent::TextDelta(delta),
+                            TurnEvent::ToolStarted { name } => ProgressEvent::ToolStarted(name),
+                            TurnEvent::ToolSucceeded { name } => ProgressEvent::ToolSucceeded(name),
+                            TurnEvent::ToolFailed { name } => ProgressEvent::ToolFailed(name),
+                            TurnEvent::Usage { .. } => return,
+                        };
+                        progress.push(compact);
+                    }
                 }
             };
             execute_turn_events(
-                &config,
+                &turn_config,
                 &paths,
                 request.session.as_deref(),
                 &request.prompt,
                 Some(cancel),
-                WriteGate::Broker(broker.clone()),
+                write_gate,
                 extras,
                 &mut on_event,
             )
             .await
         };
+        if let Some(session) = request.session.as_deref() {
+            let cost = turn_usage.and_then(|(input, output)| {
+                estimate_cost_micros(&turn_config.provider, input, output)
+            });
+            if let Ok(mut guard) = controls.lock() {
+                let _ = guard.record_turn_usage(session, now_unix() / 86_400, turn_usage, cost);
+            }
+        }
         if let Ok(mut guard) = active_cancel.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = active_steer.lock() {
             *guard = None;
         }
         // Stop the typing indicator before reporting the result.
@@ -1570,6 +2166,7 @@ async fn run_turn_worker(
                 s.last_error = Some(format!("turn {}: {}", err.kind, err.message));
             }
         });
+        let is_retry = request.retry;
         match request.notify {
             TurnNotify::None => {}
             TurnNotify::TelegramOutbox {
@@ -1592,7 +2189,10 @@ async fn run_turn_worker(
                         .await;
                     }
                 }
-                let text = telegram_reply_text(result);
+                let mut text = telegram_reply_text(result);
+                if is_retry {
+                    text = format!("retry (read-only, side-effecting tools disabled):\n{text}");
+                }
                 let mut sent_voice = false;
                 if voice_reply {
                     match crate::telegram_voice::send_voice_reply(&config, chat_id, &text).await {
@@ -1621,6 +2221,9 @@ async fn run_turn_worker(
                         .final_text
                         .unwrap_or_else(|| format!("error: {}", err.message)),
                 };
+                if is_retry {
+                    text = format!("retry (read-only, side-effecting tools disabled):\n{text}");
+                }
                 for notice in &notices {
                     if notice.starts_with("pending memory proposal")
                         || notice.starts_with("pending skill proposal")
@@ -1730,6 +2333,7 @@ fn channel_state_path(paths: &RuntimePaths, name: &str) -> PathBuf {
         .join(format!("{name}-state.json"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_chat_handler(
     channel_name: &str,
     config: &Config,
@@ -1737,6 +2341,8 @@ fn make_chat_handler(
     active_cancel: &Arc<Mutex<Option<CancelToken>>>,
     status: &Arc<Mutex<StatusSnapshot>>,
     broker: &Arc<ApprovalBroker>,
+    controls: &Arc<Mutex<SessionControls>>,
+    paths: &RuntimePaths,
 ) -> DaemonChatHandler {
     DaemonChatHandler {
         turn_tx: turn_tx.clone(),
@@ -1746,6 +2352,9 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        config: config.clone(),
+        controls: controls.clone(),
+        paths: paths.clone(),
     }
 }
 
@@ -1756,6 +2365,7 @@ struct ChannelRuntime<'a> {
     turn_tx: &'a mpsc::Sender<TurnRequest>,
     active_cancel: &'a Arc<Mutex<Option<CancelToken>>>,
     broker: &'a Arc<ApprovalBroker>,
+    controls: &'a Arc<Mutex<SessionControls>>,
     stop: &'a StopToken,
     webhook_stop: &'a Arc<AtomicBool>,
 }
@@ -1895,6 +2505,8 @@ fn start_webhook_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
+        ctx.paths,
     );
     let (tx, rx) = mpsc::channel::<Vec<ChatMessage>>(WEBHOOK_MESSAGE_QUEUE);
     let webhook_handler: Arc<dyn WebhookHandler + Send + Sync> =
@@ -1953,6 +2565,8 @@ fn start_polling_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
+        ctx.paths,
     );
     let service = ChatService::new(
         name.to_string(),
@@ -2164,6 +2778,8 @@ fn start_irc_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.controls,
+        ctx.paths,
     );
     let stop = ctx.stop.clone();
     let status = ctx.status.clone();
@@ -2366,6 +2982,12 @@ async fn run_daemon_async(
         verbosity: config.channels.telegram.progress,
         streaming: config.channels.telegram.streaming,
     }));
+    let controls = Arc::new(Mutex::new(SessionControls::open(
+        paths.data_dir.join("session-controls.json"),
+    )));
+    let prompt_queue = Arc::new(Mutex::new(PromptQueue::new(config.limits.queue_depth)));
+    let queue_notify = Arc::new(tokio::sync::Notify::new());
+    let active_steer: Arc<Mutex<Option<SteeringBuffer>>> = Arc::new(Mutex::new(None));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
     let refresher =
         crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
@@ -2418,6 +3040,10 @@ async fn run_daemon_async(
             refresher.clone(),
             bot.clone(),
             worker_progress,
+            controls.clone(),
+            prompt_queue.clone(),
+            queue_notify.clone(),
+            active_steer.clone(),
         )));
     }
     {
@@ -2459,6 +3085,10 @@ async fn run_daemon_async(
                 status,
                 broker: telegram_broker,
                 progress_settings: telegram_progress,
+                controls: controls.clone(),
+                queue: prompt_queue.clone(),
+                queue_notify: queue_notify.clone(),
+                active_steer: active_steer.clone(),
                 stop,
             },
         )));
@@ -2510,6 +3140,9 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            config: config.clone(),
+            controls: controls.clone(),
+            paths: paths.clone(),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2531,6 +3164,7 @@ async fn run_daemon_async(
             turn_tx: &turn_tx,
             active_cancel: &active_cancel,
             broker: &broker,
+            controls: &controls,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
         };
@@ -2756,6 +3390,9 @@ successes_to_close = 4
         )));
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            tmp.path().join("session-controls.json"),
+        )));
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));
         let (_stop_handle, stop_token) = StopToken::new();
         let webhook_stop = Arc::new(AtomicBool::new(false));
@@ -2766,6 +3403,7 @@ successes_to_close = 4
             turn_tx: &turn_tx,
             active_cancel: &active_cancel,
             broker: &broker,
+            controls: &controls,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
         };
@@ -2901,6 +3539,14 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            controls: Arc::new(Mutex::new(SessionControls::open(
+                paths.data_dir.join("session-controls.json"),
+            ))),
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+            paths: paths.clone(),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();
@@ -2958,6 +3604,14 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: settings.clone(),
+            config: config.clone(),
+            controls: Arc::new(Mutex::new(SessionControls::open(
+                paths.data_dir.join("session-controls.json"),
+            ))),
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+            paths: paths.clone(),
         };
         let next_text = |rx: &mut mpsc::Receiver<OutboxCommand>| -> String {
             match rx.try_recv().unwrap() {
@@ -3015,6 +3669,398 @@ successes_to_close = 4
     }
 
     #[tokio::test]
+    async fn telegram_handler_model_think_usage_controls_are_per_session() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("session-a".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            controls: controls.clone(),
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+            paths: paths.clone(),
+        };
+        let reply = |rx: &mut mpsc::Receiver<OutboxCommand>| match rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+
+        handler
+            .on_command(Command::Model {
+                arg: Some("openai-compatible:switched-model".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("model set"));
+        assert_eq!(
+            controls
+                .lock()
+                .unwrap()
+                .model_override("session-a")
+                .unwrap()
+                .model,
+            "switched-model"
+        );
+
+        handler
+            .on_command(Command::Think {
+                arg: Some("high".to_string()),
+            })
+            .await
+            .unwrap();
+        let think = reply(&mut outbox_rx);
+        assert!(think.contains("unsupported"), "{think}");
+        assert!(controls.lock().unwrap().think_level("session-a").is_none());
+
+        handler
+            .on_command(Command::Usage {
+                arg: Some("session".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("missing"));
+
+        // Switching sessions does not leak the previous session's override.
+        handler.on_command(Command::New).await.unwrap();
+        assert!(reply(&mut outbox_rx).contains("new session:"));
+        let new_session = handler.current_session();
+        assert!(controls
+            .lock()
+            .unwrap()
+            .model_override(&new_session)
+            .is_none());
+        handler
+            .on_command(Command::Model { arg: None })
+            .await
+            .unwrap();
+        let current = reply(&mut outbox_rx);
+        assert!(current.contains("qwen3-8b-instruct"), "{current}");
+        assert!(current.contains("config default"), "{current}");
+    }
+
+    #[tokio::test]
+    async fn telegram_handler_queue_and_steer_respect_bounds_and_active_turn() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let queue = Arc::new(Mutex::new(PromptQueue::new(2)));
+        let queue_notify = Arc::new(tokio::sync::Notify::new());
+        let active_steer: Arc<Mutex<Option<SteeringBuffer>>> = Arc::new(Mutex::new(None));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(16);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("session-a".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            controls,
+            queue: queue.clone(),
+            queue_notify,
+            active_steer: active_steer.clone(),
+            paths: paths.clone(),
+        };
+        let mut reply_index = 0usize;
+        let mut reply = |rx: &mut mpsc::Receiver<OutboxCommand>| {
+            reply_index += 1;
+            match rx.try_recv() {
+                Ok(OutboxCommand::Enqueue { text, .. }) => text,
+                Err(err) => panic!("missing reply {reply_index}: {err}"),
+            }
+        };
+
+        handler
+            .on_command(Command::Queue(QueueCommand::Add("first".to_string())))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("queued as #1 at position 1/2"));
+        handler
+            .on_command(Command::Queue(QueueCommand::Add("second".to_string())))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("#2"));
+        handler
+            .on_command(Command::Queue(QueueCommand::Add("third".to_string())))
+            .await
+            .unwrap();
+        let full = reply(&mut outbox_rx);
+        assert!(
+            full.contains("2/2 pending") && full.contains("rejected"),
+            "{full}"
+        );
+
+        // Switching the active session does not retarget pending entries.
+        handler.on_command(Command::New).await.unwrap();
+        assert!(reply(&mut outbox_rx).contains("new session:"));
+        assert_eq!(queue.lock().unwrap().list()[0].session, "session-a");
+
+        handler
+            .on_command(Command::Queue(QueueCommand::Edit {
+                id: 2,
+                text: "second edited".to_string(),
+            }))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("#2 updated"));
+        handler
+            .on_command(Command::Queue(QueueCommand::List))
+            .await
+            .unwrap();
+        let list = reply(&mut outbox_rx);
+        assert!(list.contains("#1 [session-a] first"), "{list}");
+        assert!(list.contains("#2 [session-a] second edited"), "{list}");
+        handler
+            .on_command(Command::Queue(QueueCommand::Edit {
+                id: 1,
+                text: "cannot mutate in-flight".to_string(),
+            }))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("updated"));
+        // Pop #1 (in-flight); edits to it are rejected.
+        let popped = queue.lock().unwrap().pop_next().unwrap();
+        assert_eq!(popped.id, 1);
+        handler
+            .on_command(Command::Queue(QueueCommand::Edit {
+                id: 1,
+                text: "mutate in-flight".to_string(),
+            }))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("not found"));
+        handler
+            .on_command(Command::Queue(QueueCommand::Remove(2)))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("removed queue entry #2"));
+        handler
+            .on_command(Command::Queue(QueueCommand::Clear))
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("not cancelled"));
+
+        // Plain text overflow reports the count instead of dropping silently.
+        queue
+            .lock()
+            .unwrap()
+            .enqueue("filler-1", "session-a")
+            .unwrap();
+        queue
+            .lock()
+            .unwrap()
+            .enqueue("filler-2", "session-a")
+            .unwrap();
+        handler.on_text("overflow text").await.unwrap();
+        let busy = reply(&mut outbox_rx);
+        assert!(
+            busy.contains("turn queue is full") && busy.contains("2/2 pending"),
+            "{busy}"
+        );
+        assert_eq!(
+            queue.lock().unwrap().len(),
+            2,
+            "overflow must not mutate queue"
+        );
+        queue.lock().unwrap().clear();
+
+        // Steering requires an active turn and a bounded buffer.
+        handler
+            .on_command(Command::Steer {
+                message: Some("early".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("no active turn to steer"));
+        let buffer: SteeringBuffer = Arc::new(Mutex::new(Vec::new()));
+        *active_steer.lock().unwrap() = Some(buffer.clone());
+        for index in 0..MAX_STEERING_MESSAGES {
+            handler
+                .on_command(Command::Steer {
+                    message: Some(format!("steer {index}")),
+                })
+                .await
+                .unwrap();
+            assert!(reply(&mut outbox_rx).contains("steering queued"));
+        }
+        handler
+            .on_command(Command::Steer {
+                message: Some("overflow".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("steering buffer full"));
+        assert_eq!(buffer.lock().unwrap().len(), MAX_STEERING_MESSAGES);
+        // Oversized steering is rejected without touching the buffer.
+        handler
+            .on_command(Command::Steer {
+                message: Some("x".repeat(MAX_STEERING_BYTES + 1)),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("exceeds"));
+        assert_eq!(buffer.lock().unwrap().len(), MAX_STEERING_MESSAGES);
+    }
+
+    #[tokio::test]
+    async fn telegram_handler_sessions_rename_resume_undo_detail() {
+        use pico_store::{RecordKind, Store, TerminalState};
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        // Seed a persisted session with one complete turn (as if before reboot).
+        {
+            let mut store =
+                Store::open(&paths.sessions_dir, crate::paths::store_config(&config)).unwrap();
+            store
+                .append(
+                    "persisted-1",
+                    1,
+                    RecordKind::User,
+                    serde_json::json!({"role": "user", "content": "remember the milk"}),
+                )
+                .unwrap();
+            store
+                .append(
+                    "persisted-1",
+                    1,
+                    RecordKind::Assistant,
+                    serde_json::json!({"role": "assistant", "content": "noted"}),
+                )
+                .unwrap();
+            store
+                .commit_turn("persisted-1", 1, TerminalState::Completed)
+                .unwrap();
+        }
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let (turn_tx, mut turn_rx) = mpsc::channel::<TurnRequest>(4);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(16);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("persisted-1".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            controls,
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+            paths: paths.clone(),
+        };
+        let mut reply_index = 0usize;
+        let mut reply = |rx: &mut mpsc::Receiver<OutboxCommand>| {
+            reply_index += 1;
+            match rx.try_recv() {
+                Ok(OutboxCommand::Enqueue { text, .. }) => text,
+                Err(err) => panic!("missing reply {reply_index}: {err}"),
+            }
+        };
+
+        handler
+            .on_command(Command::Sessions { arg: None })
+            .await
+            .unwrap();
+        let list = reply(&mut outbox_rx);
+        assert!(
+            list.contains("persisted-1") && list.contains("turns=1"),
+            "{list}"
+        );
+        assert!(
+            !list.contains("remember the milk"),
+            "list must be metadata only"
+        );
+
+        handler
+            .on_command(Command::Rename {
+                name: Some("Home".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("renamed session persisted-1 to Home"));
+
+        // Resume by display alias and reject missing sessions.
+        handler
+            .on_command(Command::Resume {
+                session: Some("home".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("resumed session: persisted-1"));
+        handler
+            .on_command(Command::Resume {
+                session: Some("missing-session".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("session not found: missing-session"));
+
+        // Retry uses the last user prompt and runs read-only.
+        handler.on_command(Command::Retry).await.unwrap();
+        assert!(reply(&mut outbox_rx).contains("read-only"));
+        let request = turn_rx.try_recv().unwrap();
+        assert!(request.retry);
+        assert_eq!(request.prompt, "remember the milk");
+        assert_eq!(request.session.as_deref(), Some("persisted-1"));
+
+        // Undo appends a reversible marker and states the limitation.
+        handler.on_command(Command::Undo).await.unwrap();
+        let undo = reply(&mut outbox_rx);
+        assert!(undo.contains("undid turn 1"), "{undo}");
+        assert!(undo.contains("NOT reverted"), "{undo}");
+        handler.on_command(Command::Undo).await.unwrap();
+        assert!(reply(&mut outbox_rx).contains("nothing to undo"));
+
+        // Compact is a disabled entry point until PC-21 lands.
+        handler.on_command(Command::Compact).await.unwrap();
+        let compact = reply(&mut outbox_rx);
+        assert!(compact.contains("disabled"), "{compact}");
+        assert!(compact.contains("PC-21"), "{compact}");
+    }
+
+    #[tokio::test]
     async fn telegram_dedupe_and_offset_survive_restart() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("telegram-state.json");
@@ -3066,6 +4112,8 @@ successes_to_close = 4
 mod bot_menu_tests {
     #[test]
     fn published_telegram_menu_matches_supported_commands() {
+        let features = pico_gateway::CommandFeatures::default();
+        let menu = pico_gateway::command_menu_entries(&features);
         for (name, description) in pico_wire::telegram::BOT_COMMANDS {
             assert!(!description.is_empty(), "{name} needs a description");
             let cmd = pico_gateway::telegram::command::parse_command(&format!("/{name}"))
@@ -3078,5 +4126,12 @@ mod bot_menu_tests {
         assert!(pico_wire::telegram::BOT_COMMANDS
             .iter()
             .any(|(n, _)| *n == "status"));
+        // The wire default table and the gateway registry stay in sync.
+        let registry: Vec<(String, String)> = menu;
+        let wire: Vec<(String, String)> = pico_wire::telegram::BOT_COMMANDS
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+        assert_eq!(registry, wire, "BOT_COMMANDS drifted from command registry");
     }
 }

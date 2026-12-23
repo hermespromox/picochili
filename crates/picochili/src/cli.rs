@@ -517,6 +517,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 preconnected_mcp: true,
                 channel: "cli".to_string(),
                 refresh: None,
+                steering: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,

@@ -30,6 +30,7 @@ fn request() -> ChatRequest {
         })],
         max_tokens: Some(64),
         user_content: None,
+        reasoning_effort: None,
     }
 }
 
@@ -100,6 +101,26 @@ fn streams_text_two_tool_calls_and_usage_through_mock_completions() {
         assert_eq!(calls[1].2, "{\"path\":\"/\"}");
         assert_eq!(usage, Some((10, 5)));
         assert_eq!(completion, Some(Some("tool_calls".to_owned())));
+        assert_eq!(server.requests().len(), 1);
+    });
+}
+
+#[test]
+fn sends_reasoning_effort_only_when_requested() {
+    block_on(async {
+        let server = TestServer::start(|req| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["reasoning_effort"], "high");
+            MockResponse::text(200, "text/event-stream", SSE_STREAM.as_bytes().to_vec())
+        })
+        .await;
+        let openai = OpenAiClient::new(server.client(), server.url("/v1"), "test-key".to_owned());
+        let mut req = request();
+        req.reasoning_effort = Some("high".to_owned());
+        openai
+            .stream_chat(req, &mut |_| {})
+            .await
+            .expect("stream_chat");
         assert_eq!(server.requests().len(), 1);
     });
 }

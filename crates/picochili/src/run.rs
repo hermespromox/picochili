@@ -2,7 +2,7 @@
 //! durable persistence. Used by `run`, the daemon worker and model schedules.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::context::{
@@ -338,6 +338,8 @@ fn read_history(
             Ok(())
         })
         .map_err(|e| RunError::storage(e.to_string()))?;
+    let undone = crate::sessions::undone_turns(&store, session)
+        .map_err(|e| RunError::storage(e.to_string()))?;
     // Bounded scan: enough recent complete turns to find an older prefix that
     // needs summarizing without unbounded store reads.
     let recent = store
@@ -345,7 +347,7 @@ fn read_history(
         .map_err(|e| RunError::storage(e.to_string()))?;
     let filtered: Vec<CompleteTurn> = recent
         .into_iter()
-        .filter(|turn| turn.session == session)
+        .filter(|turn| turn.session == session && !undone.contains(&turn.turn))
         .collect();
     let history = history_from_complete(&filtered);
     Ok((max_turn + 1, history))
@@ -518,6 +520,7 @@ pub async fn execute_turn_with(
             preconnected_mcp: false,
             channel: "cli".to_string(),
             refresh: None,
+            steering: None,
         },
         &mut |_| {},
         None,
@@ -534,6 +537,9 @@ pub struct TurnExtras {
     pub channel: String,
     /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
     pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional mid-turn steering buffer (owner `/steer`); appended at safe
+    /// boundaries and never changes tool permissions.
+    pub steering: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl TurnExtras {
@@ -544,6 +550,7 @@ impl TurnExtras {
             preconnected_mcp: false,
             channel: channel.to_string(),
             refresh: None,
+            steering: None,
         }
     }
 }
@@ -554,9 +561,21 @@ impl TurnExtras {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnEvent {
     TextDelta(String),
-    ToolStarted { name: String },
-    ToolSucceeded { name: String },
-    ToolFailed { name: String },
+    ToolStarted {
+        name: String,
+    },
+    ToolSucceeded {
+        name: String,
+    },
+    ToolFailed {
+        name: String,
+    },
+    /// Provider-reported token usage for one model call. Forwarded so surfaces
+    /// can keep cumulative per-session counters without seeing hidden fields.
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
 }
 
 /// Wraps the concrete tool executor to report tool lifecycle around dispatch.
@@ -618,12 +637,17 @@ pub async fn execute_turn_events(
     let bridge = EventBridge {
         on_event: std::cell::RefCell::new(on_event),
     };
-    let mut stream_event = |event: StreamEvent| {
-        if let StreamEvent::TextDelta(delta) = event {
+    let mut stream_event = |event: StreamEvent| match event {
+        StreamEvent::TextDelta(delta) => {
             if !delta.is_empty() {
                 bridge.emit(TurnEvent::TextDelta(delta));
             }
         }
+        StreamEvent::Usage(usage) => bridge.emit(TurnEvent::Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+        }),
+        _ => {}
     };
     let mut tool_event = |event: TurnEvent| bridge.emit(event);
     execute_turn_core(
@@ -787,6 +811,9 @@ async fn execute_turn_core(
         .with_deadline(Duration::from_secs(config.limits.turn_timeout_secs));
     if let Some(token) = cancel {
         input = input.with_cancel(token);
+    }
+    if let Some(steering) = extras.steering.clone() {
+        input = input.with_steering(steering);
     }
     let outcome = {
         let mut observed = ObservedTools {

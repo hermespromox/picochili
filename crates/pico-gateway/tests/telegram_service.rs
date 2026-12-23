@@ -147,6 +147,40 @@ async fn dedupe_persisted_before_offset_and_repeat_not_dispatched() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn unauthorized_command_is_rejected_before_dispatch() {
+    let dir = tempdir().unwrap();
+    let mut outbox = DurableOutbox::open(dir.path().join("o.jsonl")).unwrap();
+    let clock = Arc::new(TestClock::new(100));
+    let mut svc = service_with_clock(&clock);
+    let api = FakeApi::default();
+    api.push_updates(Ok(vec![
+        update(51, 999, CHAT, "private", "/start"),
+        update(52, OWNER, 888, "private", "/help@my_pico_bot"),
+    ]));
+    let mut dedupe = FakeDedupe::default();
+    let mut handler = FakeHandler::default();
+    let report = svc
+        .poll_once(&api, &mut dedupe, &mut handler, &mut outbox)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.statuses,
+        vec![
+            UpdateStatus::Rejected {
+                update_id: 51,
+                kind: RejectionKind::Unauthorized
+            },
+            UpdateStatus::Rejected {
+                update_id: 52,
+                kind: RejectionKind::Unauthorized
+            }
+        ]
+    );
+    assert!(handler.commands.is_empty());
+    assert!(outbox.records().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn command_is_parsed_and_dispatched_to_callback() {
     let dir = tempdir().unwrap();
     let mut outbox = DurableOutbox::open(dir.path().join("o.jsonl")).unwrap();

@@ -38,11 +38,14 @@ pub use scheduler::{
 };
 pub use scheduler_service::{ScheduledRun, SchedulerHandler, SchedulerService, TickReport};
 pub use telegram::{
-    chunk_text, parse_approval_command, parse_command, progress_loop, utf16_len, ApprovalCommand,
-    ApprovalParse, BatchOutcome, Chat, ChatKind, Command, DedupeStore, DeliveryReport,
-    IgnoreReason, Message, PollReport, ProgressEvent, ProgressHandle, ProgressOutcome,
-    ProgressSettings, ProgressVerbosity, RawUpdate, RejectionKind, StoreError, TelegramApi,
-    TelegramHandler, TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus, UpdateStore,
-    User, DEFAULT_EDIT_INTERVAL, DEFAULT_FINALIZE_TIMEOUT, DEFAULT_MAX_UPDATE_BYTES,
-    MAX_APPROVAL_NONCE_BYTES, MAX_PROGRESS_BODY_UTF16, MAX_TOOL_SUMMARY_LINES, TELEGRAM_MAX_UTF16,
+    chunk_text, find_spec as find_command_spec, help_text as command_help_text,
+    menu_entries as command_menu_entries, parse_approval_command, parse_command, progress_loop,
+    utf16_len, ApprovalCommand, ApprovalParse, BatchOutcome, Chat, ChatKind, Command,
+    CommandCapability, CommandFeatures, DedupeStore, DeliveryReport, IgnoreReason, Message,
+    PollReport, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,
+    ProgressVerbosity, PromptQueue, QueueCommand, QueueError, QueuedPrompt, RawUpdate,
+    RejectionKind, StoreError, TelegramApi, TelegramHandler, TelegramProcessor, TelegramService,
+    UpdateHandler, UpdateStatus, UpdateStore, User, DEFAULT_EDIT_INTERVAL,
+    DEFAULT_FINALIZE_TIMEOUT, DEFAULT_MAX_UPDATE_BYTES, MAX_APPROVAL_NONCE_BYTES,
+    MAX_PROGRESS_BODY_UTF16, MAX_TOOL_SUMMARY_LINES, TELEGRAM_MAX_UTF16,
 };
