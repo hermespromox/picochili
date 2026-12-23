@@ -5,10 +5,17 @@
 //! pending approvals from the shared [`ApprovalBroker`], and approve/deny
 //! decisions routed to that same broker (the Telegram store).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pico_agent::ToolExecutor;
-use pico_ext::webui::{WebApproval, WebChatBackend, WebToolInfo, WebUi, WebUiConfig};
+use pico_ext::webui::{
+    WebApproval, WebChatBackend, WebTaskEntry, WebTaskPage, WebToolInfo, WebUi, WebUiConfig,
+    MAX_TASKS_PAGE, MAX_TASKS_PAGE_SIZE, MAX_TASK_DETAIL_BYTES, MAX_TASK_ID_BYTES,
+    MAX_TASK_STATUS_BYTES, MAX_TASK_TITLE_BYTES,
+};
+use pico_store::tasks::TaskStore;
+use pico_store::workflow::{NodeStatus, WorkflowStore, MAX_WORKFLOW_PAGE, MAX_WORKFLOW_PAGE_SIZE};
 
 use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::Config;
@@ -48,6 +55,7 @@ pub struct TurnWebChatBackend {
     runner: Arc<dyn ReadOnlyTurnRunner>,
     tools: Vec<WebToolInfo>,
     broker: Option<Arc<ApprovalBroker>>,
+    data_dir: Option<PathBuf>,
 }
 
 impl TurnWebChatBackend {
@@ -56,6 +64,7 @@ impl TurnWebChatBackend {
             runner,
             tools: Vec::new(),
             broker: None,
+            data_dir: None,
         }
     }
 
@@ -68,6 +77,12 @@ impl TurnWebChatBackend {
     /// Attach the tool registry entries listed in the web UI.
     pub fn with_tools(mut self, tools: Vec<WebToolInfo>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    /// Attach the data directory backing the bounded task/workflow board.
+    pub fn with_board(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
         self
     }
 }
@@ -140,6 +155,112 @@ impl WebChatBackend for TurnWebChatBackend {
         };
         broker.decide(id, approve)
     }
+
+    fn task_page(&self, page: usize, page_size: usize) -> WebTaskPage {
+        let Some(data_dir) = &self.data_dir else {
+            return WebTaskPage {
+                entries: Vec::new(),
+                page,
+                page_size,
+                total: 0,
+            };
+        };
+        let page = page.min(MAX_TASKS_PAGE);
+        let page_size = page_size.clamp(1, MAX_TASKS_PAGE_SIZE);
+        let mut entries: Vec<(u64, String, WebTaskEntry)> = Vec::new();
+        if let Ok(store) = TaskStore::new(data_dir.join("tasks")) {
+            for task in store.list() {
+                let status = match task.status {
+                    pico_store::tasks::TaskStatus::Pending => "pending",
+                    pico_store::tasks::TaskStatus::Running => "running",
+                    pico_store::tasks::TaskStatus::Paused => "paused",
+                    pico_store::tasks::TaskStatus::Done => "done",
+                    pico_store::tasks::TaskStatus::Failed => "failed",
+                    pico_store::tasks::TaskStatus::Interrupted => "interrupted",
+                    pico_store::tasks::TaskStatus::Blocked => "blocked",
+                };
+                entries.push((
+                    task.updated_at,
+                    format!("task:{}", task.id),
+                    WebTaskEntry {
+                        id: bound_utf8(&task.id, MAX_TASK_ID_BYTES),
+                        kind: "task".to_string(),
+                        title: bound_utf8(&task.title, MAX_TASK_TITLE_BYTES),
+                        status: bound_utf8(status, MAX_TASK_STATUS_BYTES),
+                        detail: bound_utf8(
+                            &format!("attempts={}", task.attempts),
+                            MAX_TASK_DETAIL_BYTES,
+                        ),
+                    },
+                ));
+            }
+        }
+        if let Ok(store) = WorkflowStore::new(data_dir.join("workflows")) {
+            let mut workflows = Vec::new();
+            let mut wf_page = 0usize;
+            loop {
+                let listing = store.list_page(wf_page, MAX_WORKFLOW_PAGE_SIZE);
+                let fetched = listing.workflows.len();
+                let total = listing.total;
+                workflows.extend(listing.workflows);
+                wf_page += 1;
+                if workflows.len() >= total || wf_page > MAX_WORKFLOW_PAGE || fetched == 0 {
+                    break;
+                }
+            }
+            for workflow in workflows {
+                let done = workflow
+                    .nodes
+                    .iter()
+                    .filter(|n| n.status == NodeStatus::Done)
+                    .count();
+                let detail = workflow
+                    .nodes
+                    .iter()
+                    .find(|n| {
+                        matches!(
+                            n.status,
+                            NodeStatus::Blocked | NodeStatus::WaitingApproval | NodeStatus::Failed
+                        )
+                    })
+                    .map(|n| {
+                        format!(
+                            "{}({})",
+                            n.id,
+                            n.blocked_reason
+                                .as_deref()
+                                .unwrap_or_else(|| n.status.as_str())
+                        )
+                    })
+                    .unwrap_or_else(|| format!("{done}/{} done", workflow.nodes.len()));
+                entries.push((
+                    workflow.updated_at,
+                    format!("workflow:{}", workflow.id),
+                    WebTaskEntry {
+                        id: bound_utf8(&workflow.id, MAX_TASK_ID_BYTES),
+                        kind: "workflow".to_string(),
+                        title: bound_utf8(&workflow.title, MAX_TASK_TITLE_BYTES),
+                        status: bound_utf8(workflow.status().as_str(), MAX_TASK_STATUS_BYTES),
+                        detail: bound_utf8(&detail, MAX_TASK_DETAIL_BYTES),
+                    },
+                ));
+            }
+        }
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let total = entries.len();
+        let start = page.saturating_mul(page_size).min(total);
+        let end = start.saturating_add(page_size).min(total);
+        let page_entries = entries[start..end]
+            .iter()
+            .map(|(_, _, entry)| entry.clone())
+            .collect();
+        WebTaskPage {
+            entries: page_entries,
+            page,
+            page_size,
+            total,
+        }
+    }
 }
 
 /// Translate `[webui]` config + resolved secret into the crate config.
@@ -169,7 +290,9 @@ pub fn build_webui_with_broker(
 ) -> WebUi {
     let paths = RuntimePaths::from_config(config);
     let tools = tool_infos(config, &paths);
-    let mut backend = TurnWebChatBackend::new(runner).with_tools(tools);
+    let mut backend = TurnWebChatBackend::new(runner)
+        .with_tools(tools)
+        .with_board(config.data_dir.clone());
     if let Some(broker) = broker {
         backend = backend.with_broker(broker);
     }
@@ -352,5 +475,74 @@ storage_mib = 4
         let backend = TurnWebChatBackend::new(Arc::new(FakeRunner));
         assert!(backend.pending_approvals().is_empty());
         assert!(backend.decide_approval("x", true).is_err());
+    }
+
+    #[test]
+    fn backend_task_page_combines_tasks_and_workflows_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = format!(
+            r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+[provider]
+kind = "openai-compatible"
+base_url = "https://llm.internalhost.net/v1"
+model = "m"
+key_file = "/nonexistent/key"
+context_tokens = 8192
+reserve_output_tokens = 1024
+[telegram]
+token_file = "/nonexistent/token"
+owner_id = 42
+chat_id = 77
+[limits]
+active_turns = 1
+queue_depth = 4
+turn_timeout_secs = 15
+max_calls = 4
+storage_mib = 4
+"#,
+            tmp.path().join("data").display(),
+            tmp.path().join("work").display()
+        );
+        let config = Config::parse_str(&text).unwrap();
+        let paths = RuntimePaths::from_config(&config);
+        crate::tasks_cli::add(&config.data_dir, "Persistent task").unwrap();
+        crate::workflow_cli::add_from_json(
+            &paths,
+            None,
+            None,
+            r#"{"id":"ship","title":"Ship","nodes":[{"id":"a","title":"A"}]}"#,
+        )
+        .unwrap();
+        let backend =
+            TurnWebChatBackend::new(Arc::new(FakeRunner)).with_board(config.data_dir.clone());
+        let page = backend.task_page(0, 100);
+        assert_eq!(page.page_size, MAX_TASKS_PAGE_SIZE);
+        assert_eq!(page.total, 2);
+        assert_eq!(page.entries.len(), 2);
+        assert!(page
+            .entries
+            .iter()
+            .any(|e| e.kind == "workflow" && e.id == "ship"));
+        assert!(page.entries.iter().any(|e| e.kind == "task"));
+        let second = backend.task_page(1, 1);
+        assert_eq!(second.entries.len(), 1);
+        assert_eq!(second.total, 2);
+        let empty = TurnWebChatBackend::new(Arc::new(FakeRunner)).task_page(0, 10);
+        assert_eq!(empty.total, 0);
+
+        // End-to-end through the WebUi endpoint.
+        let ui = build_webui_with_broker(&config, "secret".to_string(), Arc::new(FakeRunner), None);
+        let req = WebhookRequest {
+            method: "GET".to_string(),
+            path: "/api/tasks/0/10".to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let response = ui.respond(&req);
+        assert_eq!(response.status, 200);
+        let value: Value = serde_json::from_slice(&response.body).expect("json");
+        assert_eq!(value["total"], 2);
     }
 }

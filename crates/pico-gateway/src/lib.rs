@@ -34,7 +34,8 @@ pub use outbox::{
 };
 pub use runtime::{parse_retry_after, BoxFuture, StopHandle, StopToken};
 pub use scheduler::{
-    DueBatch, DueRun, Job, JobKind, Requests, Schedule, Scheduler, SchedulerState, SpendCap, Tokens,
+    format_utc, CronExpr, DueBatch, DueRun, Job, JobKind, MissedPolicy, Requests, Schedule,
+    Scheduler, SchedulerState, SpendCap, TimeZone, Tokens, MAX_CRON_EXPR_BYTES,
 };
 pub use scheduler_service::{ScheduledRun, SchedulerHandler, SchedulerService, TickReport};
 pub use telegram::{

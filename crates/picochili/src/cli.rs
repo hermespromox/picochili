@@ -159,6 +159,20 @@ pub enum Command {
         #[command(subcommand)]
         command: TasksCommand,
     },
+    /// User-managed schedule operations (`/cron`).
+    Cron {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: CronCommand,
+    },
+    /// Lightweight workflow DAG operations (`/tasks` board).
+    Workflow {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
@@ -202,6 +216,144 @@ pub enum TasksCommand {
         deny: bool,
         #[arg(long)]
         note: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CronCommand {
+    List,
+    Show {
+        id: String,
+    },
+    Add {
+        /// Optional positional prompt (alternative to --prompt).
+        prompt: Option<String>,
+        #[arg(long = "prompt")]
+        prompt_flag: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        every: Option<u64>,
+        #[arg(long)]
+        daily: Option<String>,
+        #[arg(long)]
+        cron: Option<String>,
+        #[arg(long)]
+        tz: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        #[arg(long)]
+        notify_chat_id: Option<i64>,
+        #[arg(long)]
+        budget_tokens: Option<u64>,
+        #[arg(long)]
+        missed: Option<String>,
+        #[arg(long)]
+        external: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        disabled: bool,
+    },
+    Update {
+        id: String,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        every: Option<u64>,
+        #[arg(long)]
+        daily: Option<String>,
+        #[arg(long)]
+        cron: Option<String>,
+        #[arg(long)]
+        tz: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        #[arg(long)]
+        notify_chat_id: Option<i64>,
+        #[arg(long)]
+        budget_tokens: Option<u64>,
+        #[arg(long)]
+        missed: Option<String>,
+        #[arg(long)]
+        external: bool,
+        #[arg(long)]
+        no_external: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        disabled: bool,
+    },
+    Pause {
+        id: String,
+    },
+    Resume {
+        id: String,
+    },
+    Run {
+        id: String,
+    },
+    Confirm {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorkflowCommand {
+    /// List workflows (paged).
+    List {
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+    },
+    Show {
+        id: String,
+    },
+    /// Add a workflow from a bounded JSON definition file.
+    Add {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Execute eligible workflow steps.
+    Run {
+        id: String,
+    },
+    /// Recover interrupted nodes and resume eligible steps.
+    Resume {
+        id: String,
+    },
+    Block {
+        id: String,
+        node: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Unblock {
+        id: String,
+        node: String,
+    },
+    Approve {
+        id: String,
+        node: String,
+    },
+    Deny {
+        id: String,
+        node: String,
+    },
+    Remove {
+        id: String,
     },
 }
 
@@ -452,6 +604,24 @@ fn run_error(error: crate::run::RunError) -> CliError {
         cli = cli.with_stdout(stdout);
     }
     cli
+}
+
+fn cron_cli_error(error: crate::cron_cli::CronError) -> CliError {
+    match error {
+        crate::cron_cli::CronError::Invalid(message) => CliError::usage("usage", message),
+        crate::cron_cli::CronError::Store(message) => {
+            CliError::new(ExitCode::StorageRecovery, "storage", message)
+        }
+        crate::cron_cli::CronError::Turn(error) => run_error(error),
+    }
+}
+
+fn workflow_cli_error(error: crate::workflow_cli::WorkflowError) -> CliError {
+    match error {
+        crate::workflow_cli::WorkflowError::Store(error) => store_cli_error(error),
+        crate::workflow_cli::WorkflowError::Invalid(message) => CliError::usage("usage", message),
+        crate::workflow_cli::WorkflowError::Turn(error) => run_error(error),
+    }
 }
 
 fn task_run_cli_error(error: crate::tasks_cli::TaskRunError) -> CliError {
@@ -834,6 +1004,153 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         .map_err(store_cli_error)
                 }
             }
+        }
+        Command::Cron { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let missed =
+                |value: &Option<String>| -> Result<Option<pico_gateway::MissedPolicy>, CliError> {
+                    match value {
+                        Some(text) => crate::cron_cli::parse_missed(text)
+                            .map(Some)
+                            .map_err(|message| CliError::usage("usage", message)),
+                        None => Ok(None),
+                    }
+                };
+            let result = match command {
+                CronCommand::List => crate::cron_cli::list(&cfg, &paths),
+                CronCommand::Show { id } => crate::cron_cli::show(&cfg, &paths, id),
+                CronCommand::Add {
+                    prompt,
+                    prompt_flag,
+                    id,
+                    every,
+                    daily,
+                    cron,
+                    tz,
+                    session,
+                    skills,
+                    notify_chat_id,
+                    budget_tokens,
+                    missed: missed_flag,
+                    external,
+                    confirm,
+                    disabled,
+                } => {
+                    let spec = crate::cron_cli::AddSpec {
+                        id: id.clone(),
+                        prompt: prompt_flag
+                            .clone()
+                            .or_else(|| prompt.clone())
+                            .unwrap_or_default(),
+                        every: *every,
+                        daily: daily.clone(),
+                        cron: cron.clone(),
+                        tz: tz.clone(),
+                        session: session.clone(),
+                        skills: skills.clone(),
+                        notify_chat_id: *notify_chat_id,
+                        budget_tokens: *budget_tokens,
+                        missed: missed(missed_flag)?,
+                        external: *external,
+                        confirm: *confirm,
+                        disabled: *disabled,
+                    };
+                    crate::cron_cli::add_from_spec(&cfg, &paths, &spec)
+                }
+                CronCommand::Update {
+                    id,
+                    prompt,
+                    every,
+                    daily,
+                    cron,
+                    tz,
+                    session,
+                    skills,
+                    notify_chat_id,
+                    budget_tokens,
+                    missed: missed_flag,
+                    external,
+                    no_external,
+                    confirm,
+                    enable,
+                    disabled,
+                } => {
+                    let external = if *external {
+                        Some(true)
+                    } else if *no_external {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    let disabled = if *disabled {
+                        Some(true)
+                    } else if *enable {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    let spec = crate::cron_cli::UpdateSpec {
+                        prompt: prompt.clone(),
+                        every: *every,
+                        daily: daily.clone(),
+                        cron: cron.clone(),
+                        tz: tz.clone(),
+                        session: session.clone(),
+                        skills: if skills.is_empty() {
+                            None
+                        } else {
+                            Some(skills.clone())
+                        },
+                        notify_chat_id: *notify_chat_id,
+                        budget_tokens: *budget_tokens,
+                        missed: missed(missed_flag)?,
+                        external,
+                        confirm: *confirm,
+                        disabled,
+                    };
+                    crate::cron_cli::update_from_spec(&cfg, &paths, id, &spec)
+                }
+                CronCommand::Pause { id } => crate::cron_cli::pause(&cfg, &paths, id),
+                CronCommand::Resume { id } => crate::cron_cli::resume(&cfg, &paths, id),
+                CronCommand::Confirm { id } => crate::cron_cli::confirm(&cfg, &paths, id),
+                CronCommand::Remove { id } => crate::cron_cli::remove(&cfg, &paths, id),
+                CronCommand::Run { id } => {
+                    let runtime = current_thread_runtime()?;
+                    runtime.block_on(crate::cron_cli::run_once(&cfg, &paths, id))
+                }
+            };
+            result.map_err(cron_cli_error)
+        }
+        Command::Workflow { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let result = match command {
+                WorkflowCommand::List { page } => crate::workflow_cli::list(&paths, *page),
+                WorkflowCommand::Show { id } => crate::workflow_cli::show(&paths, id),
+                WorkflowCommand::Add { file, id, title } => crate::workflow_cli::add_from_file(
+                    &paths,
+                    id.as_deref(),
+                    title.as_deref(),
+                    file,
+                ),
+                WorkflowCommand::Run { id } | WorkflowCommand::Resume { id } => {
+                    let runtime = current_thread_runtime()?;
+                    runtime.block_on(crate::workflow_cli::run(&cfg, &paths, id))
+                }
+                WorkflowCommand::Block { id, node, reason } => {
+                    crate::workflow_cli::block(&paths, id, node, reason.as_deref().unwrap_or(""))
+                }
+                WorkflowCommand::Unblock { id, node } => {
+                    crate::workflow_cli::unblock(&paths, id, node)
+                }
+                WorkflowCommand::Approve { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, true)
+                }
+                WorkflowCommand::Deny { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, false)
+                }
+                WorkflowCommand::Remove { id } => crate::workflow_cli::remove(&paths, id),
+            };
+            result.map_err(workflow_cli_error)
         }
         Command::Probe {
             host,
