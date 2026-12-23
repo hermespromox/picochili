@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-11 / issue #9 (scoped child toolsets/provider/workspaces)
+
+- Typed `AgentToolset` (`read_only` default, `research`, `reviewer`, owner-authorized `engineering`) with parent-exposed policy intersection in `FilteredToolExecutor`; delegation tools always denied; children never widen parent permissions or receive parent transcript (opt-in bounded parent context <= 4 KiB).
+- Per-run provider/model override validated against `[tools.subagent] allowed_models` / `allowed_providers` and the configured parent provider before any network/process/file effect; denied toolsets/models fail closed before workspace creation.
+- Isolated child workspace (`<workspace>/.picochili/agents/<child>` or confined `workspace_subdir`, symlink components refused), isolated session/memory data directory, confined terminal cwd; no global CWD mutation. MCP servers cleared unless engineering + `allow_mcp`.
+- Child approvals route through the parent owner `ApprovalBroker` retaining canonical argument digest and binding the exact child workspace root; read-only stays `WriteGate::Denied` by default.
+- Tests: toolset authorization/model override, research web tools, reviewer confinement/symlink refusal, engineering owner-approval write confinement, read-only denial, parent policy intersection, bounded context. Footprint: no new crates/runtime; only small config fields and lazily built child tools.

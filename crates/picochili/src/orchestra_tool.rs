@@ -14,9 +14,12 @@ use pico_agent::{ToolOutcome, ToolSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::paths::RuntimePaths;
-use crate::subagent_tool::{execute_subagent, subagent_spec_from_config};
+use crate::subagent_tool::{
+    execute_subagent, subagent_spec_from_config, subagent_spec_from_request, DelegateRequest,
+};
 
 /// Maximum byte length of an orchestrated agent name.
 pub const MAX_AGENT_NAME_BYTES: usize = 32;
@@ -57,6 +60,18 @@ pub fn delegate_agents_spec() -> ToolSpec {
 struct AgentEntry {
     name: String,
     prompt: String,
+    #[serde(default)]
+    toolset: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    workspace_subdir: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,11 +88,25 @@ fn valid_agent_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Parse and validate `delegate_agents` arguments.
-pub fn parse_agents_args(
+fn validate_agent_prompt(index: usize, prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err(format!("agents[{index}].prompt must not be empty"));
+    }
+    if prompt.len() > MAX_AGENT_PROMPT_BYTES {
+        return Err(format!(
+            "agents[{index}].prompt is {} bytes, limit is {MAX_AGENT_PROMPT_BYTES}",
+            prompt.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Parse and validate `delegate_agents` arguments, including typed per-run
+/// toolset/provider/model/workspace fields.
+pub fn parse_agents_requests(
     arguments_json: &str,
     max_agents: usize,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<DelegateRequest>, String> {
     if arguments_json.len() > pico_tools::schema::MAX_ARGS_BYTES {
         return Err(format!(
             "serialized arguments are {} bytes, limit is {}",
@@ -105,18 +134,36 @@ pub fn parse_agents_args(
                 agent.name
             ));
         }
-        if agent.prompt.trim().is_empty() {
-            return Err(format!("agents[{index}].prompt must not be empty"));
-        }
-        if agent.prompt.len() > MAX_AGENT_PROMPT_BYTES {
-            return Err(format!(
-                "agents[{index}].prompt is {} bytes, limit is {MAX_AGENT_PROMPT_BYTES}",
-                agent.prompt.len()
-            ));
-        }
-        parsed.push((agent.name, agent.prompt));
+        validate_agent_prompt(index, &agent.prompt)?;
+        let toolset = match agent.toolset.as_deref() {
+            Some(value) => pico_agent::subagent::AgentToolset::parse(value)
+                .ok_or_else(|| format!("agents[{index}].toolset `{value}` is not recognized"))?,
+            None => pico_agent::subagent::AgentToolset::ReadOnly,
+        };
+        parsed.push(DelegateRequest {
+            name: agent.name,
+            task: agent.prompt,
+            toolset,
+            model: agent.model.filter(|value| !value.trim().is_empty()),
+            provider: agent.provider.filter(|value| !value.trim().is_empty()),
+            workspace_subdir: agent.workspace_subdir,
+            cwd_subdir: agent.cwd,
+            session_id: agent.session_id,
+        });
     }
     Ok(parsed)
+}
+
+/// Parse and validate `delegate_agents` arguments, returning `(name, prompt)`.
+pub fn parse_agents_args(
+    arguments_json: &str,
+    max_agents: usize,
+) -> Result<Vec<(String, String)>, String> {
+    let requests = parse_agents_requests(arguments_json, max_agents)?;
+    Ok(requests
+        .into_iter()
+        .map(|request| (request.name, request.task))
+        .collect())
 }
 
 fn mode_from_config(config: &Config) -> OrchestratorMode {
@@ -135,6 +182,44 @@ fn failure_policy_from_config(config: &Config) -> FailurePolicy {
 
 /// Build an orchestration plan from validated agents and configuration.
 pub fn build_plan(config: &Config, agents: Vec<(String, String)>) -> OrchestrationPlan {
+    let requests: Vec<DelegateRequest> = agents
+        .into_iter()
+        .map(|(name, task)| DelegateRequest {
+            name,
+            task,
+            toolset: pico_agent::subagent::AgentToolset::ReadOnly,
+            ..DelegateRequest::default()
+        })
+        .collect();
+    build_plan_from_requests(config, requests.clone()).unwrap_or_else(|_| {
+        let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
+        let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
+        let count = requests.len() as u32;
+        let entries = requests
+            .into_iter()
+            .map(|request| {
+                let spec = subagent_spec_from_config(config, &request.name);
+                OrchestratedAgent::new(request.name, request.task, spec)
+            })
+            .collect();
+        OrchestrationPlan::new(
+            entries,
+            mode_from_config(config),
+            failure_policy_from_config(config),
+            DelegationBudget::new(
+                max_turns.saturating_mul(count),
+                max_calls.saturating_mul(count),
+            ),
+        )
+    })
+}
+
+/// Build a validated plan from typed per-run requests. Authorization failures
+/// are returned before any child starts.
+pub fn build_plan_from_requests(
+    config: &Config,
+    agents: Vec<DelegateRequest>,
+) -> Result<OrchestrationPlan, String> {
     let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
     let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
     let count = agents.len() as u32;
@@ -142,19 +227,17 @@ pub fn build_plan(config: &Config, agents: Vec<(String, String)>) -> Orchestrati
         max_turns.saturating_mul(count),
         max_calls.saturating_mul(count),
     );
-    let entries = agents
-        .into_iter()
-        .map(|(name, prompt)| {
-            let spec = subagent_spec_from_config(config, &name);
-            OrchestratedAgent::new(name, prompt, spec)
-        })
-        .collect();
-    OrchestrationPlan::new(
+    let mut entries = Vec::with_capacity(agents.len());
+    for request in agents {
+        let spec = subagent_spec_from_request(config, &request, None)?;
+        entries.push(OrchestratedAgent::new(request.name, request.task, spec));
+    }
+    Ok(OrchestrationPlan::new(
         entries,
         mode_from_config(config),
         failure_policy_from_config(config),
         budget,
-    )
+    ))
 }
 
 /// Execute a plan with an injected runner and map outcomes to the tool JSON.
@@ -181,6 +264,7 @@ pub(crate) fn execute_plan_with_runner(
 struct SubagentRunnerAdapter {
     config: Config,
     paths: RuntimePaths,
+    gate: WriteGate,
 }
 
 impl AgentRunner for SubagentRunnerAdapter {
@@ -191,6 +275,7 @@ impl AgentRunner for SubagentRunnerAdapter {
             &agent.name,
             &agent.prompt,
             &agent.spec,
+            &self.gate,
         )
     }
 }
@@ -199,13 +284,19 @@ impl AgentRunner for SubagentRunnerAdapter {
 pub struct DelegateAgentsTool {
     config: Config,
     paths: RuntimePaths,
+    gate: WriteGate,
 }
 
 impl DelegateAgentsTool {
     pub fn new(config: &Config, paths: &RuntimePaths) -> Self {
+        Self::new_with_gate(config, paths, WriteGate::Denied)
+    }
+
+    pub fn new_with_gate(config: &Config, paths: &RuntimePaths, gate: WriteGate) -> Self {
         Self {
             config: config.clone(),
             paths: paths.clone(),
+            gate,
         }
     }
 
@@ -220,15 +311,19 @@ impl DelegateAgentsTool {
         if !self.config.tools.orchestra.enabled {
             return ToolOutcome::Denied("delegate_agents tool is disabled".to_string());
         }
-        let agents = match parse_agents_args(arguments_json, self.config.tools.orchestra.max_agents)
-        {
-            Ok(agents) => agents,
-            Err(message) => return ToolOutcome::Err(message),
+        let requests =
+            match parse_agents_requests(arguments_json, self.config.tools.orchestra.max_agents) {
+                Ok(requests) => requests,
+                Err(message) => return ToolOutcome::Err(message),
+            };
+        let plan = match build_plan_from_requests(&self.config, requests) {
+            Ok(plan) => plan,
+            Err(message) => return ToolOutcome::Denied(message),
         };
-        let plan = build_plan(&self.config, agents);
         let runner = SubagentRunnerAdapter {
             config: self.config.clone(),
             paths: self.paths.clone(),
+            gate: self.gate.clone(),
         };
         execute_plan_with_runner(plan, &runner)
     }

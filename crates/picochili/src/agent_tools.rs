@@ -31,7 +31,7 @@ use crate::paths::RuntimePaths;
 use crate::run::{build_tool_workspace, RunError};
 use crate::semantic_cli::MemorySearchTool;
 use crate::skill_tool::SkillToolBackend;
-use crate::subagent_tool::{delegate_spec, run_delegate};
+use crate::subagent_tool::{delegate_spec, run_delegate_with_gate};
 
 /// Executor exposed to the model for one turn.
 pub struct AgentTools {
@@ -51,6 +51,7 @@ pub struct AgentTools {
     subagent_enabled: bool,
     config: Option<Config>,
     paths: Option<RuntimePaths>,
+    gate: WriteGate,
 }
 
 impl AgentTools {
@@ -64,7 +65,7 @@ impl AgentTools {
         let memory = MemoryTool::new(MemoryToolBackend::new(paths.clone(), notices.clone()));
         let skill = SkillTool::new(SkillToolBackend::new(paths.clone(), notices.clone()));
         Self {
-            workspace: GatedWorkspace::new(workspace, gate, owner),
+            workspace: GatedWorkspace::new(workspace, gate.clone(), owner),
             memory,
             skill,
             web: None,
@@ -80,6 +81,7 @@ impl AgentTools {
             subagent_enabled: false,
             config: None,
             paths: Some(paths),
+            gate,
         }
     }
 
@@ -105,7 +107,9 @@ impl AgentTools {
                 return ToolOutcome::Denied("sub-agent tool is disabled".to_string());
             }
             return match (&self.config, &self.paths) {
-                (Some(config), Some(paths)) => run_delegate(config, paths, arguments_json),
+                (Some(config), Some(paths)) => {
+                    run_delegate_with_gate(config, paths, arguments_json, &self.gate)
+                }
                 _ => ToolOutcome::Err("sub-agent configuration is unavailable".to_string()),
             };
         }
@@ -399,7 +403,7 @@ fn build_agent_tools_inner(
 
     if config.tools.ssh.enabled {
         let ssh = SshTool::new(ssh_tool_config(&config.tools.ssh));
-        tools.ssh = Some(GatedSsh::new(ssh, gate));
+        tools.ssh = Some(GatedSsh::new(ssh, gate.clone()));
     }
 
     if config.tools.browser.enabled {
@@ -417,7 +421,11 @@ fn build_agent_tools_inner(
     }
 
     if config.tools.orchestra.enabled {
-        tools.orchestra = Some(DelegateAgentsTool::new(config, paths));
+        tools.orchestra = Some(DelegateAgentsTool::new_with_gate(
+            config,
+            paths,
+            gate.clone(),
+        ));
     }
 
     if config.memory.semantic.enabled {
