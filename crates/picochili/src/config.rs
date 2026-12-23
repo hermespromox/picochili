@@ -60,6 +60,9 @@ pub struct Config {
     /// Persistent task runner settings (`[tasks]`).
     #[serde(default)]
     pub tasks: TasksConfig,
+    /// Bounded post-task feedback and optional rate-limited reflection (`[learning]`).
+    #[serde(default)]
+    pub learning: LearningConfig,
 }
 
 fn default_tasks_max_attempts() -> u32 {
@@ -89,6 +92,59 @@ impl TasksConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         if self.max_attempts == 0 {
             return Err(validation("tasks.max_attempts must be at least 1"));
+        }
+        Ok(())
+    }
+}
+
+fn default_reflection_min_interval_secs() -> u64 {
+    300
+}
+
+fn default_reflection_max_per_day() -> u32 {
+    8
+}
+
+/// `[learning]`: compact post-task feedback is stored bounded; reflection
+/// proposals are optional, rate-limited and disabled by default. Learning
+/// never edits executable code, policy or permissions and never calls the
+/// model on its own (no extra model call per routine message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningConfig {
+    #[serde(default)]
+    pub reflection_enabled: bool,
+    #[serde(default = "default_reflection_min_interval_secs")]
+    pub reflection_min_interval_secs: u64,
+    #[serde(default = "default_reflection_max_per_day")]
+    pub reflection_max_per_day: u32,
+    /// When true, learning never creates memory proposals (opt-out).
+    #[serde(default)]
+    pub memory_opt_out: bool,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            reflection_enabled: false,
+            reflection_min_interval_secs: default_reflection_min_interval_secs(),
+            reflection_max_per_day: default_reflection_max_per_day(),
+            memory_opt_out: false,
+        }
+    }
+}
+
+impl LearningConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.reflection_min_interval_secs == 0 {
+            return Err(validation(
+                "learning.reflection_min_interval_secs must be at least 1",
+            ));
+        }
+        if self.reflection_max_per_day == 0 || self.reflection_max_per_day > 64 {
+            return Err(validation(
+                "learning.reflection_max_per_day must be between 1 and 64",
+            ));
         }
         Ok(())
     }
@@ -2387,6 +2443,7 @@ impl Config {
         self.memory.semantic.validate()?;
         self.voice.validate()?;
         self.tasks.validate()?;
+        self.learning.validate()?;
         self.a2a.validate()?;
         self.webui.validate()?;
         if self.provider.context_tokens == 0

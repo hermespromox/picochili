@@ -403,3 +403,12 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - Duplicate skill names are reported by `list` and refused for `show`/`run`; versioned approve creates vN and `rollback` restores the parent; imported skills stay inactive until reviewed.
 - Footprint: lazy Markdown loading only, pending proposal body <= 4 KiB, catalog paging unchanged (8 KiB excerpt cap); no embeddings/always-on worker.
 - Tests: workflow proposal review/approve/reuse/rollback, inactive skill refusal, duplicate/conflict detection, failure correction candidate stays pending, unavailable runtime dependency refusal.
+
+### Parity backlog — PC-23 / issue #23 (post-task feedback, rate-limited reflection, evaluation)
+
+- New `[learning]` config (`reflection_enabled = false` by default, `reflection_min_interval_secs = 300`, `reflection_max_per_day = 8`, `memory_opt_out = false`), validated at config load.
+- `learning.rs`: every finished turn records a compact bounded `TaskFeedback` (success/failure, correction cue, reusable flag, 240-char observation/prompt excerpt, <= 8 tool names, atomic JSON ring of 200 records). No model call and no always-on worker.
+- Optional reflection runs only when `reflection_enabled = true`, is rate-limited by interval and per-day count, and only on eligible tasks (user correction, failed task, reusable tool success). It creates pending memory/skill proposals for owner approval only; it never edits executable code, policy or permissions, and `memory_opt_out` suppresses memory proposals. Wired into `run.rs` post-task path; pending notices flow to Telegram/channel replies.
+- Evaluation helper `learning::evaluate_responses` over `REPEATABLE_TASK_SET` reports before/after success, estimated extra tokens and negatives/regressions honestly. Known gap: the evaluation suite is exercised in unit tests with fixture responses; no live-model CLI eval runner is wired.
+- Tests: disabled-by-default reflection + bounded feedback ring, approved correction changes visible memory (rejected stays inactive), rate-limit/daily cap/disable/memory opt-out, failed-task skill correction proposal, evaluation report with a negative regression.
+- Footprint: feedback/reflection JSON files are small and bounded; reflection is deterministic and local; no local training, embeddings or extra worker.

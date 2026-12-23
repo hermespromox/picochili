@@ -19,6 +19,7 @@ pub mod env_compat;
 pub mod exit;
 pub mod import_cli;
 pub mod import_openclaw;
+pub mod learning;
 pub mod mcp;
 pub mod memory_cli;
 pub mod memory_tool;
@@ -46,9 +47,9 @@ pub mod webui_web;
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{
     A2aConfig, A2aSkillConfig, BrowserToolsConfig, ChannelConfig, ChannelsConfig, Config,
-    ConfigError, DocumentsToolsConfig, HostConfig, LimitsConfig, MemoryConfig, ModelTurnsStatus,
-    OrchestraToolsConfig, ProviderConfig, SemanticConfig, TasksConfig, TelegramChannelConfig,
-    TelegramConfig, VoiceConfig, WebUiConfig as WebUiSectionConfig,
+    ConfigError, DocumentsToolsConfig, HostConfig, LearningConfig, LimitsConfig, MemoryConfig,
+    ModelTurnsStatus, OrchestraToolsConfig, ProviderConfig, SemanticConfig, TasksConfig,
+    TelegramChannelConfig, TelegramConfig, VoiceConfig, WebUiConfig as WebUiSectionConfig,
 };
 pub use exit::ExitCode;
 pub use redact::{redact_secrets, Redactor, REDACTED};

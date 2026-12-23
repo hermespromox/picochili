@@ -932,8 +932,8 @@ async fn execute_turn_core(
         }
     }
 
-    let report = RunReport {
-        session,
+    let mut report = RunReport {
+        session: session.clone(),
         turn,
         terminal: outcome.terminal.clone(),
         final_text: outcome.final_text.clone(),
@@ -942,6 +942,24 @@ async fn execute_turn_core(
         omitted_turns: context.omitted_turns,
         notices,
     };
+
+    // Record compact post-task feedback and run optional rate-limited
+    // reflection proposals (disabled by default; no model call). Proposals are
+    // pending-only and never modify code, policy or permissions.
+    let tool_names: Vec<String> = outcome
+        .tool_calls
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    report.notices.extend(crate::learning::record_post_task(
+        config,
+        paths,
+        &session,
+        prompt,
+        &outcome.terminal,
+        &tool_names,
+        &outcome.final_text,
+    ));
 
     if outcome.terminal == pico_agent::terminal::COMPLETED {
         // Schedule a debounced background semantic re-index; never block the
