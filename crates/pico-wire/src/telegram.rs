@@ -23,6 +23,14 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "usage",
         "Show provider-reported token usage and estimated cost",
     ),
+    (
+        "queue",
+        "Manage queued prompts (clear never cancels the active turn)",
+    ),
+    (
+        "steer",
+        "Inject guidance at the next safe tool/model boundary",
+    ),
 ];
 
 /// Telegram Bot API client bound to one bot token.

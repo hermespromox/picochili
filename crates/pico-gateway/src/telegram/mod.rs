@@ -5,6 +5,7 @@ pub mod activity;
 pub mod api;
 pub mod chunk;
 pub mod command;
+pub mod queue;
 pub mod service;
 
 pub use api::{DedupeStore, TelegramApi, TelegramHandler};
@@ -12,7 +13,10 @@ pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
     find_spec, help_text, menu_entries, parse_approval_command, parse_command, ApprovalCommand,
     ApprovalParse, Command, CommandCapability, CommandFeatures, CommandHandler, CommandSpec,
-    COMMANDS, LEGACY_HELP_PREFIX, MAX_APPROVAL_NONCE_BYTES,
+    QueueCommand, COMMANDS, LEGACY_HELP_PREFIX, MAX_APPROVAL_NONCE_BYTES,
+};
+pub use queue::{
+    PromptQueue, QueueError, QueuedPrompt, MAX_QUEUED_PROMPT_BYTES, MAX_QUEUE_CAPACITY,
 };
 pub use service::{DeliveryReport, PollReport, TelegramService};
 

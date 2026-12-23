@@ -95,6 +95,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             preconnected_mcp: true,
                             channel,
                             refresh,
+                            steering: None,
                         },
                         &mut on_event,
                     );

@@ -2,7 +2,7 @@
 //! durable persistence. Used by `run`, the daemon worker and model schedules.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::context::{
@@ -516,6 +516,7 @@ pub async fn execute_turn_with(
             preconnected_mcp: false,
             channel: "cli".to_string(),
             refresh: None,
+            steering: None,
         },
         &mut |_| {},
     )
@@ -531,6 +532,9 @@ pub struct TurnExtras {
     pub channel: String,
     /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
     pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional mid-turn steering buffer (owner `/steer`); appended at safe
+    /// boundaries and never changes tool permissions.
+    pub steering: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl TurnExtras {
@@ -541,6 +545,7 @@ impl TurnExtras {
             preconnected_mcp: false,
             channel: channel.to_string(),
             refresh: None,
+            steering: None,
         }
     }
 }
@@ -691,6 +696,9 @@ async fn execute_turn_core(
         .with_deadline(Duration::from_secs(config.limits.turn_timeout_secs));
     if let Some(token) = cancel {
         input = input.with_cancel(token);
+    }
+    if let Some(steering) = extras.steering.clone() {
+        input = input.with_steering(steering);
     }
     let outcome = run_turn(model.as_ref(), &mut tools, input, on_event).await;
     if let Some(registry) = &hooks {

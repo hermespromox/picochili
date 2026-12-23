@@ -278,6 +278,7 @@ pub async fn run_task(
         preconnected_mcp: true,
         channel: "task".to_string(),
         refresh: None,
+        steering: None,
     };
     let result = execute_turn_streaming(
         config,

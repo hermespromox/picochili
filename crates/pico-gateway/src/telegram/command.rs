@@ -28,7 +28,20 @@ pub enum Command {
     Model { arg: Option<String> },
     Think { arg: Option<String> },
     Usage { arg: Option<String> },
+    Queue(QueueCommand),
+    Steer { message: Option<String> },
     Unknown(String),
+}
+
+/// Structured argument for `/queue <action>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueCommand {
+    List,
+    Add(String),
+    Edit { id: u64, text: String },
+    Remove(u64),
+    Clear,
+    Invalid,
 }
 
 /// Approval command recognized in owner chat alongside regular commands.
@@ -109,6 +122,8 @@ pub enum CommandHandler {
     Model,
     Think,
     Usage,
+    Queue,
+    Steer,
 }
 
 /// Static description of one Telegram command.
@@ -160,7 +175,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "cancel",
-        aliases: &[],
+        aliases: &["stop"],
         usage: "",
         help: "Cancel the active turn",
         capability: CommandCapability::Core,
@@ -213,6 +228,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "Show provider-reported token usage and estimated cost",
         capability: CommandCapability::Core,
         handler: CommandHandler::Usage,
+    },
+    CommandSpec {
+        name: "queue",
+        aliases: &[],
+        usage: "list|add <text>|edit <id> <text>|rm <id>|clear",
+        help: "Manage queued prompts (clear never cancels the active turn)",
+        capability: CommandCapability::Queue,
+        handler: CommandHandler::Queue,
+    },
+    CommandSpec {
+        name: "steer",
+        aliases: &[],
+        usage: "<message>",
+        help: "Inject guidance at the next safe tool/model boundary",
+        capability: CommandCapability::Queue,
+        handler: CommandHandler::Steer,
     },
 ];
 
@@ -393,8 +424,59 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(rest.to_string())
             },
         },
+        CommandHandler::Queue => Command::Queue(parse_queue_arg(rest)),
+        CommandHandler::Steer => Command::Steer {
+            message: if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
     };
     Some(cmd)
+}
+
+fn parse_queue_arg(rest: &str) -> QueueCommand {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return QueueCommand::List;
+    }
+    let (action, tail) = match rest.split_once(char::is_whitespace) {
+        Some((action, tail)) => (action.to_ascii_lowercase(), tail.trim()),
+        None => (rest.to_ascii_lowercase(), ""),
+    };
+    match action.as_str() {
+        "list" => QueueCommand::List,
+        "add" => {
+            if tail.is_empty() {
+                QueueCommand::Invalid
+            } else {
+                QueueCommand::Add(tail.to_string())
+            }
+        }
+        "edit" => {
+            let Some((id_text, text)) = tail.split_once(char::is_whitespace) else {
+                return QueueCommand::Invalid;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                return QueueCommand::Invalid;
+            }
+            match id_text.parse::<u64>() {
+                Ok(id) if id > 0 => QueueCommand::Edit {
+                    id,
+                    text: text.to_string(),
+                },
+                _ => QueueCommand::Invalid,
+            }
+        }
+        "rm" | "remove" => match tail.parse::<u64>() {
+            Ok(id) if id > 0 => QueueCommand::Remove(id),
+            _ => QueueCommand::Invalid,
+        },
+        "clear" => QueueCommand::Clear,
+        _ => QueueCommand::Invalid,
+    }
 }
 
 #[cfg(test)]
@@ -470,7 +552,7 @@ mod tests {
         }
         for required in [
             "status", "new", "reset", "resume", "cancel", "help", "start", "version", "model",
-            "think", "usage",
+            "think", "usage", "queue", "steer",
         ] {
             assert!(names.contains_key(required), "menu missing /{required}");
         }
@@ -504,6 +586,56 @@ mod tests {
         };
         let menu = menu_entries(&features);
         assert!(menu.iter().any(|(name, _)| name == "status"));
+    }
+
+    #[test]
+    fn stop_alias_and_queue_commands_parse_safely() {
+        assert_eq!(parse_command("/stop"), Some(Command::Cancel));
+        assert_eq!(
+            parse_command("/queue"),
+            Some(Command::Queue(QueueCommand::List))
+        );
+        assert_eq!(
+            parse_command("/queue add  follow up "),
+            Some(Command::Queue(QueueCommand::Add("follow up".to_string())))
+        );
+        assert_eq!(
+            parse_command("/queue edit 3 new text"),
+            Some(Command::Queue(QueueCommand::Edit {
+                id: 3,
+                text: "new text".to_string()
+            }))
+        );
+        assert_eq!(
+            parse_command("/queue rm 3"),
+            Some(Command::Queue(QueueCommand::Remove(3)))
+        );
+        assert_eq!(
+            parse_command("/queue clear"),
+            Some(Command::Queue(QueueCommand::Clear))
+        );
+        for malformed in [
+            "/queue add",
+            "/queue edit x text",
+            "/queue rm 0",
+            "/queue nope",
+        ] {
+            assert_eq!(
+                parse_command(malformed),
+                Some(Command::Queue(QueueCommand::Invalid)),
+                "{malformed}"
+            );
+        }
+        assert_eq!(
+            parse_command("/steer focus on logs"),
+            Some(Command::Steer {
+                message: Some("focus on logs".to_string())
+            })
+        );
+        assert_eq!(
+            parse_command("/steer"),
+            Some(Command::Steer { message: None })
+        );
     }
 
     #[test]
