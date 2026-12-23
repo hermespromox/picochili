@@ -395,3 +395,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - CLI: `memory edit`, `memory forget`, `memory recall`; `pico-store::SearchMatch` now exposes event timestamps for dated source results.
 - Known gap: normal session lookup still uses the existing bounded streaming keyword search (`Store::search`), not a separate full-text index; the semantic index remains atomic/opt-in.
 - Tests: add/edit/forget/search with sources and dates, cross-owner refusal, tombstone filtering across memory + sessions, output caps, corrupt tombstone fail-closed.
+
+### Parity backlog — PC-20 / issue #20 (`/skills`, workflow proposals, review and rollback)
+
+- `/skills list|show|diff|approve|rollback|run` wired in Telegram + generic chat commands (`Command::Skills`) and CLI (`skills show`, `skills run`); `show`/`run` load one `SKILL.md` on demand (32 KiB cap), refuse inactive skills and skills requiring unavailable runtimes; `list` reports conflicts and active/inactive state.
+- Verified completed turns with tool evidence automatically create a pending Markdown-only skill proposal (`propose_verified_workflow`, deterministic `workflow-<hash>` name, body capped at 4 KiB with scope/evidence/procedure, no executable assets). Failed tool turns referenced against an active skill create a bounded correction candidate (`propose_failure_correction`) instead of auto-running anything. Bootstrapped via `run.rs` owner notices; approval/rejection/rollback remain owner-controlled.
+- Duplicate skill names are reported by `list` and refused for `show`/`run`; versioned approve creates vN and `rollback` restores the parent; imported skills stay inactive until reviewed.
+- Footprint: lazy Markdown loading only, pending proposal body <= 4 KiB, catalog paging unchanged (8 KiB excerpt cap); no embeddings/always-on worker.
+- Tests: workflow proposal review/approve/reuse/rollback, inactive skill refusal, duplicate/conflict detection, failure correction candidate stays pending, unavailable runtime dependency refusal.

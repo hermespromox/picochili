@@ -442,7 +442,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                 },
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory /skills"
                         .to_string(),
                 ),
                 Command::Compact => {
@@ -467,6 +467,13 @@ impl TelegramHandler for DaemonTelegramHandler {
                         Err(err) => format!("memory failed: {err}"),
                     };
                     ("control:memory", text)
+                }
+                Command::Skills { args } => {
+                    let text = match crate::skills_cli::handle_command(&compact_paths, &args) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("skills failed: {err}"),
+                    };
+                    ("control:skills", text)
                 }
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -761,7 +768,7 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory /skills"
                         .to_string()
                 }
                 Command::Compact => {
@@ -778,6 +785,10 @@ impl ChatHandler for DaemonChatHandler {
                 ) {
                     Ok(lines) => lines.join("\n"),
                     Err(err) => format!("memory failed: {err}"),
+                },
+                Command::Skills { args } => match crate::skills_cli::handle_command(&compact_paths, &args) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("skills failed: {err}"),
                 },
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };

@@ -176,9 +176,9 @@ picochili tui [--session ID] [--config PATH]
 picochili daemon --config /etc/picochili/config.toml
 picochili status --json
 picochili sessions list | sessions show <id>
-picochili skills list | skills propose <name> <file> | skills diff <id> | skills approve <id> | skills rollback <name>
+picochili skills list | skills show <name> | skills run <name> | skills diff <id> | skills approve <id> | skills rollback <name> | skills propose <name> <file>
 picochili tasks list|show|add|run|resume|abandon
-picochili memory show | add|replace|remove <text> | index | search "query"
+picochili memory show | add|replace|edit|forget <text> | index | search "query" | recall "query"
 picochili voice transcribe FILE | voice speak "text" --out FILE [--force]
 picochili auth login [PROVIDER] | auth status | auth logout [PROVIDER]
 picochili import-hermes --from DIR [--apply | --rollback]

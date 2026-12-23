@@ -894,6 +894,44 @@ async fn execute_turn_core(
     persist_outcome(config, paths, &session, turn, prior_len, &outcome)
         .map_err(|error| error.with_notices(notices.clone()))?;
 
+    // Post-task skill learning: propose a reusable Markdown skill after a
+    // verified (completed with tool evidence) workflow, or a bounded correction
+    // candidate after a failed procedure. Proposals stay pending until the
+    // owner approves them; no executable assets or privilege changes occur.
+    if !outcome.tool_calls.is_empty() {
+        let tool_names: Vec<String> = outcome
+            .tool_calls
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        let proposal = if outcome.terminal == pico_agent::terminal::COMPLETED
+            && !outcome.final_text.trim().is_empty()
+        {
+            crate::skills_cli::propose_verified_workflow(
+                paths,
+                &session,
+                prompt,
+                &outcome.final_text,
+                &tool_names,
+            )
+        } else if outcome.terminal != pico_agent::terminal::COMPLETED {
+            crate::skills_cli::propose_failure_correction(paths, &session, prompt, &tool_names)
+        } else {
+            Ok(None)
+        };
+        match proposal {
+            Ok(Some(pending)) => notices.push(format!(
+                "pending skill proposal {}: name={}; review with `picochili skills diff {}` and confirm with `picochili skills approve {}`",
+                pending.id, pending.name, pending.id, pending.id
+            )),
+            Ok(None) => {}
+            Err(err) => notices.push(format!(
+                "warning: skill proposal skipped: {}",
+                crate::memory_tool::truncate_notice(&err.to_string(), 200)
+            )),
+        }
+    }
+
     let report = RunReport {
         session,
         turn,

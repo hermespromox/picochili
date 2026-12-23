@@ -14,6 +14,12 @@ fn parses_all_supported_commands() {
         })
     );
     assert_eq!(
+        parse_command("/skills list"),
+        Some(Command::Skills {
+            args: "list".to_string()
+        })
+    );
+    assert_eq!(
         parse_command("/resume"),
         Some(Command::Resume { session: None })
     );

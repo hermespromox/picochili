@@ -12,6 +12,7 @@ pub enum Command {
     Help,
     Compact,
     Memory { args: String },
+    Skills { args: String },
     Unknown(String),
 }
 
@@ -101,6 +102,9 @@ pub fn parse_command(text: &str) -> Option<Command> {
         "help" => Command::Help,
         "compact" => Command::Compact,
         "memory" => Command::Memory {
+            args: rest.to_string(),
+        },
+        "skills" => Command::Skills {
             args: rest.to_string(),
         },
         _ => Command::Unknown(name),

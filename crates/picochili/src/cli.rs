@@ -220,6 +220,12 @@ pub enum SessionsCommand {
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
     List,
+    Show {
+        name: String,
+    },
+    Run {
+        name: String,
+    },
     Diff {
         id: String,
     },
@@ -695,6 +701,18 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             let (_cfg, paths) = config_and_paths(config.as_deref())?;
             match command {
                 SkillsCommand::List => crate::skills_cli::list(&paths).map_err(store_cli_error),
+                SkillsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::show(&paths, name).map_err(store_cli_error)
+                }
+                SkillsCommand::Run { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "skill name must not be empty"));
+                    }
+                    crate::skills_cli::run_skill(&paths, name).map_err(store_cli_error)
+                }
                 SkillsCommand::Diff { id } => {
                     if id.trim().is_empty() {
                         return Err(CliError::usage(
