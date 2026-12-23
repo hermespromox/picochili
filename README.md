@@ -37,7 +37,7 @@ prebuilt binary from the latest GitHub release, verifies SHA-256 against
 `SHA256SUMS`, and installs to `${XDG_BIN_HOME:-$HOME/.local/bin}`. Flags, manual
 checksum verification and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
 
-### Prebuilt binaries (`v0.2.1`)
+### Prebuilt binaries (sizes verified on `v0.2.1`; current tree is `v0.2.2`)
 
 | Asset | Size |
 |---|---|
@@ -128,6 +128,7 @@ RSS in the 95 MiB reference VM.
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
 - Upstream pins / compat: [`docs/pinned-references.md`](docs/pinned-references.md), [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
 - Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md), [`docs/reports/memory-baseline.md`](docs/reports/memory-baseline.md), [`docs/reports/low-memory-vm-live.md`](docs/reports/low-memory-vm-live.md)
+- Profiles, safe upgrades and regression gates: [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md)
 
 ## What works
 
@@ -149,14 +150,14 @@ RSS in the 95 MiB reference VM.
 | AWS Bedrock provider | `[providers.bedrock]` (`region`, `model_id`, credentials from `AWS_*` env or a 0600 `key_file`, optional `ca_file`); SigV4-signed Converse API (`pico-wire::sigv4` tested against the AWS vector) — non-streaming replies, tools not forwarded yet |
 | Browser (CDP) | `browser_navigate` / `browser_eval` through a loopback-only CDP client (HTTP discovery + RFC 6455 WebSocket, 16 MiB frame cap) |
 | MCP | stdio + Streamable HTTP client and server (`pico-mcp`); tools exposed as `mcp__{server}__{tool}`, JSON-RPC frames capped at 1 MiB |
-| TUI | `picochili tui`: scrollback (2000 lines), streaming events, tool/approval event rendering, `/approve <id>` / `/deny <id>` routed to the approval broker |
+| TUI | `picochili tui`: scrollback (2000 lines), streaming events, tool/approval rendering, `/approve` / `/deny`, dashboard views (`/sessions`, `/tasks`, `/agents`, `/approvals`, `/usage`, `/capabilities`, paginated; Ctrl+1..5), `/debug local` redacted diagnostics |
 | Hooks & plugins | external command hooks on 5 lifecycle events (fail-open, 1-60 s timeout), plugin directory detection (`pico-ext`) |
 | Sub-agents | bounded delegation (4 turns, 8 KiB results), filtered tool executor, delegation budget |
 | Attachments | multimodal user content for OpenAI / Anthropic / Gemini shapes, `AttachmentStore` (5 MiB, SHA-256 ids, 0600) |
 | Semantic memory | embeddings client + cosine index (`pico-store`): `memory index`, `memory search`, optional `memory_search` tool, debounced auto-refresh after turns |
 | Voice | `voice transcribe FILE` (multipart STT) and `voice speak TEXT --out FILE` (TTS, 0600, no overwrite without `--force`), custom PEM CA support |
 | A2A | agent card + `/tasks` endpoints served by the daemon (`[a2a]`), optional bounded read-only turn per task |
-| Web UI | single-page inline chat + tools panel + approval buttons (`[webui]`), secret-protected, served by the built-in loopback HTTP server |
+| Web UI | single-page inline chat + tools + approvals + paginated sessions/tasks + agents/usage/capabilities panels + `/debug local` diagnostics (`[webui]`), secret-protected, optional, served by the built-in loopback HTTP server; static assets only (no bundler/runtime) |
 | OAuth | device-code (`xai-oauth`) and authorization-code + PKCE S256 (`openai-codex`) flows, loopback callback listener, 0600 token store, refresh |
 | Setup | `picochili setup` wizard: interactive or `--non-interactive` (`PICOCHILI_*` env), validates everything, writes 0600 config + secret files atomically, then runs doctor |
 | Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/tools [list\|show <name>]`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
@@ -187,6 +188,7 @@ picochili auth login [PROVIDER] | auth status | auth logout [PROVIDER]
 picochili import-hermes --from DIR [--apply | --rollback]
 picochili import-openclaw --from DIR [--apply | --rollback] [--force]
 picochili probe --host ALIAS --once [--json]
+picochili update --check [--version TAG] | update --apply | update --rollback
 ```
 
 Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavailable,
@@ -219,8 +221,14 @@ recipes: [`docs/HARDWARE.md`](docs/HARDWARE.md).
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --release --locked --bin picochili
+cargo build --release --locked --bin picochili                         # standard profile (default)
+cargo build --release --locked --no-default-features --features minimal --bin picochili
+scripts/regression-gates.sh size --binary target/release/picochili --target x86_64-unknown-linux-musl
 ```
+
+Profiles (`minimal` / `standard` / `workstation`), the opt-in update lifecycle
+and memory/size regression budgets are documented in
+[`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md).
 
 Host harness (`xtask`, not shipped): `xtask inventory`, `xtask cgroup`,
 `xtask negative-control`, `xtask replay <fixture>`, `xtask mem`.
@@ -271,6 +279,11 @@ See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md)
 - `vertex` and `azure-foundry` native auth are detected but not implemented (`bedrock` is implemented via SigV4).
 - Physical 64 MB board validation (Milk-V Duo, Luckfox Pico) is pending; the
   prebuilt cross binaries and the 64 MiB QEMU run are verified.
+- Minimal profile removes TUI and native SSH only; MCP/extensions/channels/
+  browser/voice/A2A remain compiled in the umbrella crate (reported honestly by
+  `doctor`) and are config-disabled rather than feature-removed.
+- Idle memory/startup comparisons do not prove functional parity; mock vs live
+  provider evidence is labelled in reports and CI logs.
 
 ## License
 

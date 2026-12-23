@@ -66,6 +66,46 @@ pub struct Config {
     /// Bounded post-task feedback and optional rate-limited reflection (`[learning]`).
     #[serde(default)]
     pub learning: LearningConfig,
+    /// Optional runtime capability preset (`[profile] preset = ...`).
+    #[serde(default)]
+    pub profile: ProfileConfig,
+}
+
+/// Runtime preset names exposed by the documented profiles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfilePreset {
+    Minimal,
+    #[default]
+    Standard,
+    Workstation,
+}
+
+impl ProfilePreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Standard => "standard",
+            Self::Workstation => "workstation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "standard" => Some(Self::Standard),
+            "workstation" => Some(Self::Workstation),
+            _ => None,
+        }
+    }
+}
+
+/// `[profile]`: runtime preset. Defaults to `standard` for compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileConfig {
+    #[serde(default)]
+    pub preset: ProfilePreset,
 }
 
 fn default_tasks_max_attempts() -> u32 {

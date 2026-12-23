@@ -8,7 +8,10 @@
 use std::sync::Arc;
 
 use pico_agent::ToolExecutor;
-use pico_ext::webui::{WebApproval, WebChatBackend, WebToolInfo, WebUi, WebUiConfig};
+use pico_ext::webui::{
+    WebAgent, WebApproval, WebCapability, WebChatBackend, WebSession, WebTask, WebToolInfo, WebUi,
+    WebUiConfig, WebUsage,
+};
 
 use crate::approvals::{ApprovalBroker, WriteGate};
 use crate::config::Config;
@@ -48,6 +51,8 @@ pub struct TurnWebChatBackend {
     runner: Arc<dyn ReadOnlyTurnRunner>,
     tools: Vec<WebToolInfo>,
     broker: Option<Arc<ApprovalBroker>>,
+    config: Option<Config>,
+    paths: Option<RuntimePaths>,
 }
 
 impl TurnWebChatBackend {
@@ -56,7 +61,16 @@ impl TurnWebChatBackend {
             runner,
             tools: Vec::new(),
             broker: None,
+            config: None,
+            paths: None,
         }
+    }
+
+    /// Attach config/paths so dashboard and local diagnostics views work.
+    pub fn with_context(mut self, config: Config, paths: RuntimePaths) -> Self {
+        self.config = Some(config);
+        self.paths = Some(paths);
+        self
     }
 
     /// Attach the shared approval broker (daemon/Telegram store).
@@ -140,6 +154,89 @@ impl WebChatBackend for TurnWebChatBackend {
         };
         broker.decide(id, approve)
     }
+
+    fn sessions(&self) -> Vec<WebSession> {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return Vec::new();
+        };
+        crate::ops::sessions(config, paths)
+            .into_iter()
+            .map(|row| WebSession {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                summary: bound_utf8(&row.summary, MAX_TOOL_DESCRIPTION_BYTES),
+            })
+            .collect()
+    }
+
+    fn tasks(&self) -> Vec<WebTask> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        crate::ops::tasks(&config.data_dir)
+            .into_iter()
+            .map(|row| WebTask {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                title: bound_utf8(&row.title, MAX_TOOL_DESCRIPTION_BYTES),
+                status: bound_utf8(&row.status, MAX_TOOL_NAME_BYTES),
+            })
+            .collect()
+    }
+
+    fn agents(&self) -> Vec<WebAgent> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        let status = self.paths.as_ref().and_then(crate::ops::status_snapshot);
+        let pending = self
+            .broker
+            .as_ref()
+            .map(|broker| broker.pending().len())
+            .unwrap_or(0);
+        crate::ops::agents(config, status.as_ref(), pending)
+            .into_iter()
+            .map(|row| WebAgent {
+                id: bound_utf8(&row.id, MAX_TOOL_NAME_BYTES),
+                role: bound_utf8(&row.role, MAX_TOOL_NAME_BYTES),
+                state: bound_utf8(&row.state, MAX_TOOL_NAME_BYTES),
+                detail: bound_utf8(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
+            })
+            .collect()
+    }
+
+    fn usage(&self) -> WebUsage {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return WebUsage::default();
+        };
+        let usage = crate::ops::usage(config, paths);
+        WebUsage {
+            turns: usage.turns,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            detail: bound_utf8(&usage.detail, MAX_TOOL_DESCRIPTION_BYTES),
+        }
+    }
+
+    fn capabilities(&self) -> Vec<WebCapability> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        crate::ops::capabilities(config)
+            .into_iter()
+            .map(|row| WebCapability {
+                name: bound_utf8(&row.name, MAX_TOOL_NAME_BYTES),
+                enabled: row.enabled,
+                detail: bound_utf8(&row.detail, MAX_TOOL_DESCRIPTION_BYTES),
+            })
+            .collect()
+    }
+
+    fn local_diagnostics(&self) -> String {
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return String::new();
+        };
+        let config_path = crate::paths::resolve_config_path(None);
+        crate::diagnostics::local_report(config, paths, Some(&config_path))
+    }
 }
 
 /// Translate `[webui]` config + resolved secret into the crate config.
@@ -169,7 +266,9 @@ pub fn build_webui_with_broker(
 ) -> WebUi {
     let paths = RuntimePaths::from_config(config);
     let tools = tool_infos(config, &paths);
-    let mut backend = TurnWebChatBackend::new(runner).with_tools(tools);
+    let mut backend = TurnWebChatBackend::new(runner)
+        .with_tools(tools)
+        .with_context(config.clone(), paths.clone());
     if let Some(broker) = broker {
         backend = backend.with_broker(broker);
     }

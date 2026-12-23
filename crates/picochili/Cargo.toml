@@ -15,16 +15,28 @@ pico-core = { path = "../pico-core" }
 pico-store = { path = "../pico-store" }
 pico-wire = { path = "../pico-wire" }
 pico-agent = { path = "../pico-agent" }
-pico-tools = { path = "../pico-tools" }
+pico-tools = { path = "../pico-tools", default-features = false }
 pico-gateway = { path = "../pico-gateway" }
 pico-mcp = { path = "../pico-mcp" }
-pico-tui = { path = "../pico-tui" }
+pico-tui = { path = "../pico-tui", optional = true }
 pico-ext = { path = "../pico-ext" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "signal", "net", "io-util", "fs"] }
+
+[features]
+default = ["standard"]
+# Minimal: core CLI/daemon/doctor without TUI or native SSH.
+minimal = []
+# Standard: minimal plus the interactive TUI and native SSH.
+standard = ["tui", "ssh"]
+# Workstation: every currently splittable optional capability.
+workstation = ["standard"]
+tui = ["dep:pico-tui"]
+ssh = ["pico-tools/ssh"]
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

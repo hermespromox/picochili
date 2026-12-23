@@ -11,6 +11,7 @@ pub enum Command {
     Resume {
         session: Option<String>,
     },
+    Update,
     /// `/verbose [off|summary|tools]` — query or set streaming verbosity.
     Verbose {
         mode: Option<String>,
@@ -131,6 +132,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(rest.to_ascii_lowercase())
             },
         },
+        "update" => Command::Update,
         "help" => Command::Help,
         "compact" => Command::Compact,
         "memory" => Command::Memory {

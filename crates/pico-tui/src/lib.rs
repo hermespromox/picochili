@@ -9,7 +9,10 @@ pub use app::{
     is_approval_command, TuiAction, TuiApp, MAX_MESSAGE_BYTES, MAX_MESSAGE_LINES,
     MAX_SCROLLBACK_LINES,
 };
-pub use backend::{BackendEvent, ChatBackend};
+pub use backend::{
+    BackendEvent, ChatBackend, DashboardAgent, DashboardApproval, DashboardCapability,
+    DashboardSession, DashboardSnapshot, DashboardTask, DashboardUsage,
+};
 pub use run::{handle_command, run};
 
 #[cfg(test)]
@@ -433,5 +436,144 @@ mod tests {
         assert!(app.last_message_text().expect("message").len() <= MAX_MESSAGE_BYTES);
         let rendered = app.render_lines(80).join("\n");
         assert!(rendered.contains("[truncated]"));
+    }
+
+    struct DashboardBackend {
+        snapshot: DashboardSnapshot,
+        diagnostics: Result<String, String>,
+    }
+
+    impl ChatBackend for DashboardBackend {
+        fn submit(&mut self, _prompt: &str, _on_event: &mut dyn FnMut(BackendEvent)) {}
+
+        fn dashboard(&mut self) -> DashboardSnapshot {
+            self.snapshot.clone()
+        }
+
+        fn diagnostics(&mut self, scope: &str) -> Result<String, String> {
+            if scope != "local" {
+                return Err("only local diagnostics are supported".to_string());
+            }
+            self.diagnostics.clone()
+        }
+    }
+
+    fn dashboard_backend() -> DashboardBackend {
+        DashboardBackend {
+            snapshot: DashboardSnapshot {
+                sessions: (1..=25)
+                    .map(|i| DashboardSession {
+                        id: format!("s-{i}"),
+                        summary: format!("turns={i}"),
+                    })
+                    .collect(),
+                tasks: vec![DashboardTask {
+                    id: "t-1".to_string(),
+                    title: "demo task".to_string(),
+                    status: "running".to_string(),
+                }],
+                agents: vec![DashboardAgent {
+                    id: "main".to_string(),
+                    role: "primary".to_string(),
+                    state: "blocked (approval pending)".to_string(),
+                    detail: "pending_approvals=1".to_string(),
+                }],
+                approvals: vec![DashboardApproval {
+                    id: "a-1".to_string(),
+                    summary: "terminal: echo hi".to_string(),
+                }],
+                usage: DashboardUsage {
+                    turns: 25,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    detail: "tokens not persisted".to_string(),
+                },
+                capabilities: vec![DashboardCapability {
+                    name: "webui".to_string(),
+                    enabled: false,
+                    detail: "disabled in config".to_string(),
+                }],
+            },
+            diagnostics: Ok("LOCAL DIAGNOSTICS token=[REDACTED]".to_string()),
+        }
+    }
+
+    #[test]
+    fn dashboard_views_paginate_and_show_agents_usage_capabilities() {
+        let mut app = TuiApp::new();
+        let mut backend = dashboard_backend();
+        handle_command(&mut app, &mut backend, "/sessions");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("page 1/3"), "{rendered}");
+        assert!(rendered.contains("s-1 — turns=1"), "{rendered}");
+        assert!(!rendered.contains("s-11"), "{rendered}");
+
+        handle_command(&mut app, &mut backend, "/sessions 3");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("page 3/3"), "{rendered}");
+        assert!(rendered.contains("s-25 — turns=25"), "{rendered}");
+        assert!(!rendered.contains("s-21 — turns=21\ns-31"), "{rendered}");
+
+        handle_command(&mut app, &mut backend, "/sessions 0");
+        assert!(app
+            .render_lines(120)
+            .join("\n")
+            .contains("page must be a positive integer"));
+
+        handle_command(&mut app, &mut backend, "/tasks");
+        handle_command(&mut app, &mut backend, "/agents");
+        handle_command(&mut app, &mut backend, "/approvals");
+        handle_command(&mut app, &mut backend, "/usage");
+        handle_command(&mut app, &mut backend, "/capabilities");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("t-1 [running] demo task"), "{rendered}");
+        assert!(rendered.contains("main [primary] blocked"), "{rendered}");
+        assert!(rendered.contains("a-1: terminal: echo hi"), "{rendered}");
+        assert!(rendered.contains("Usage: turns=25"), "{rendered}");
+        assert!(rendered.contains("webui: disabled"), "{rendered}");
+    }
+
+    #[test]
+    fn debug_local_requires_explicit_scope_and_shows_review_notice() {
+        let mut app = TuiApp::new();
+        let mut backend = dashboard_backend();
+        handle_command(&mut app, &mut backend, "/debug");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("usage: /debug local"), "{rendered}");
+
+        handle_command(&mut app, &mut backend, "/debug remote");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("only local diagnostics"), "{rendered}");
+
+        handle_command(&mut app, &mut backend, "/debug local");
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("LOCAL DIAGNOSTICS"), "{rendered}");
+        assert!(rendered.contains("never uploaded"), "{rendered}");
+    }
+
+    #[test]
+    fn ctrl_number_shortcuts_open_dashboard_views_and_help_lists_commands() {
+        let mut app = TuiApp::new();
+        assert_eq!(
+            app.on_key(ctrl('1')),
+            TuiAction::Command("/sessions 1".to_string())
+        );
+        assert_eq!(
+            app.on_key(ctrl('2')),
+            TuiAction::Command("/tasks 1".to_string())
+        );
+        assert_eq!(
+            app.on_key(ctrl('4')),
+            TuiAction::Command("/approvals 1".to_string())
+        );
+        assert_eq!(
+            app.on_key(ctrl('5')),
+            TuiAction::Command("/usage".to_string())
+        );
+        type_str(&mut app, "/help");
+        assert_eq!(app.on_key(key(KeyCode::Enter)), TuiAction::None);
+        let rendered = app.render_lines(120).join("\n");
+        assert!(rendered.contains("/debug local"), "{rendered}");
+        assert!(rendered.contains("Ctrl+1..5"), "{rendered}");
     }
 }

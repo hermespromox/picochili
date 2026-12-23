@@ -497,13 +497,21 @@ impl TelegramHandler for DaemonTelegramHandler {
                     };
                     ("control:streaming", reply)
                 }
+                Command::Update => {
+                    let text = tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        });
+                    ("control:update", text)
+                }
                 Command::ToolsList => ("control:tools", broker.tools_report(None)),
                 Command::ToolsShow { name } => {
                     ("control:tools", broker.tools_report(Some(&name)))
                 }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
                         .to_string(),
                 ),
                 Command::Compact => {
@@ -833,10 +841,17 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::Update => {
+                    tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                        .await
+                        .unwrap_or_else(|error| {
+                            format!("update check failed: {error} (system not modified)")
+                        })
+                }
                 Command::ToolsList => broker.tools_report(None),
                 Command::ToolsShow { name } => broker.tools_report(Some(&name)),
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /update /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
                         .to_string()
                 }
                 Command::Verbose { .. } => {

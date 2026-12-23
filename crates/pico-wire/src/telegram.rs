@@ -21,6 +21,10 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "tools",
         "List or inspect available tools: /tools show <name>",
     ),
+    (
+        "update",
+        "Check for a safe update (never applies automatically)",
+    ),
     ("help", "Show available commands"),
 ];
 
