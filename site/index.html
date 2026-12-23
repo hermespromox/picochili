@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PicoChili — Ultra-Lightweight Rust AI Agent</title>
-  <meta name="description" content="PicoChili is an ultra-lightweight, open-source Rust AI agent for the smallest computers: one binary, 2.93 MiB idle RSS in a VM, persistent memory, tools, channels and MCP. Small size. Serious heat.">
+  <meta name="description" content="PicoChili is an ultra-lightweight, open-source Rust AI agent for the smallest computers: one binary, 4.4 MiB idle RAM, verified in a 64 MiB RAM VM, persistent memory, tools, channels and MCP. Small size. Serious heat.">
   <meta name="theme-color" content="#101014">
   <link rel="canonical" href="https://hermespromox.github.io/picochili/">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="PicoChili">
   <meta property="og:title" content="PicoChili — Ultra-Lightweight Rust AI Agent">
-  <meta property="og:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.93 MiB idle RSS in a VM, open source and MIT licensed.">
+  <meta property="og:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 4.4 MiB idle RAM, verified in a 64 MiB RAM VM, open source and MIT licensed.">
   <meta property="og:url" content="https://hermespromox.github.io/picochili/">
   <meta property="og:image" content="https://hermespromox.github.io/picochili/assets/img/og.png">
   <meta property="og:image:width" content="1200">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="PicoChili pixel chili pepper mascot beside the words PicoChili — Small size. Serious heat.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="PicoChili — Ultra-Lightweight Rust AI Agent">
-  <meta name="twitter:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 2.93 MiB idle RSS in a VM. Small size. Serious heat.">
+  <meta name="twitter:description" content="Your personal AI agent, engineered for the smallest computers. One Rust binary, 4.4 MiB idle RAM, runs in a 64 MiB RAM VM. Small size. Serious heat.">
   <meta name="twitter:image" content="https://hermespromox.github.io/picochili/assets/img/og.png">
 
   <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
@@ -61,6 +61,10 @@
       <div class="container hero-grid">
         <div class="hero-copy">
           <p class="eyebrow"><span class="pixel-dot" aria-hidden="true"></span> Open source · MIT · Rust</p>
+          <a class="hero-64" href="https://github.com/hermespromox/picochili/blob/main/docs/reports/vm-64mb-demo.md" rel="noopener">
+            <span class="hero-64-tag">64 MiB VM ✓</span>
+            <span>Boots, runs a full agent turn over TLS, idles at 4.5 MiB — 38 MB still free.</span>
+          </a>
           <h1 id="hero-title">Small size.<br><span class="heat">Serious heat.</span></h1>
           <p class="lede">Your personal AI agent, engineered for the smallest computers.</p>
           <p class="hero-sub">One stripped Rust binary with an agent loop, persistent memory, tools, scheduler and chat channels — running locally on Linux, with inference wherever you point it.</p>
@@ -80,16 +84,16 @@
 
           <dl class="hero-stats">
             <div class="stat">
-              <dt>2.93 MiB</dt>
-              <dd>Idle RSS in VM <span>v18 · 95 MiB reference VM</span></dd>
+              <dt>4.42 MiB</dt>
+              <dd>Idle RSS <span>head-to-head · minimal daemon</span></dd>
             </div>
             <div class="stat">
-              <dt>~5.9 MB</dt>
-              <dd>Release binary <span>v18 host · 5,912,160 B</span></dd>
+              <dt>6.0 MB</dt>
+              <dd>Single static binary <span>v0.2.0 · 5.74 MiB musl</span></dd>
             </div>
             <div class="stat">
-              <dt>1.45 ms</dt>
-              <dd>CLI startup median <span>--version · 20 runs</span></dd>
+              <dt>1.95 ms</dt>
+              <dd>CLI startup median <span>20 runs · same harness</span></dd>
             </div>
           </dl>
         </div>
@@ -108,7 +112,7 @@
               <img class="hero-mascot" src="assets/mascot/picochili-idle.svg" width="256" height="256" alt="">
             </div>
             <div class="stage-foot">
-              <span>RSS 2.93 MiB</span>
+              <span>RSS 4.42 MiB</span>
               <span>0700 data</span>
               <span>v0.2.0</span>
             </div>
@@ -510,6 +514,9 @@
           <p class="fineprint vs-fineprint">Same host, same harness (2026-12-22), pinned release artifacts. Runtime floors noted in parentheses are not counted in the footprint bar. Turns/one-shots not measured (credentials required). Full table, method and caveats: <a href="https://github.com/hermespromox/picochili/blob/main/docs/BENCHMARK-COMPARATORS.md" rel="noopener">docs/BENCHMARK-COMPARATORS.md</a> · <a href="https://github.com/hermespromox/picochili/blob/main/scripts/compare-bench.sh" rel="noopener">scripts/compare-bench.sh</a>.</p>
         </div>
 
+        <h3 class="bench-subhead">PicoChili solo harness — <code>scripts/bench.sh</code> on the host build</h3>
+        <p class="bench-sublead">The tiles and bars above use the shared comparator harness (<code>scripts/compare-bench.sh</code>, release musl binary). This second table is PicoChili's own deeper host measurement — doctor, cgroup, one-shot mock turn — and is not meant to be compared row-for-row with the tiles.</p>
+
         <div class="bench-grid">
           <div class="bench-table-wrap">
             <table class="bench-table">
@@ -574,7 +581,7 @@
                 <text x="426" y="196" fill="#FF8261">5.91</text>
               </g>
             </svg>
-            <p class="fineprint">Host build · latest measured: v18 (5,912,160 B) · Docker v18: 5,903,800 B.</p>
+            <p class="fineprint">Host build · latest measured: v18 (5,912,160 B) · Docker v18: 5,903,800 B · release musl asset used in the head-to-head: 6,019,392 B (5.74 MiB).</p>
             <p class="fineprint">Sources: <a href="https://github.com/hermespromox/picochili/blob/main/docs/HARDWARE.md" rel="noopener">docs/HARDWARE.md</a> (v11–v16) and <a href="https://github.com/hermespromox/picochili/blob/main/docs/STATUS.md" rel="noopener">docs/STATUS.md</a> (v17, v17b host builds).</p>
           </figure>
         </div>
@@ -632,6 +639,61 @@
 <span class="t-ok">✓ Done in 1.8 s</span></pre>
             </div>
             <p class="fineprint">Simulated session for the demo — output is illustrative, not a benchmark or real log. Motion is skipped when your system requests reduced motion.</p>
+          </div>
+
+          <div class="real-capture">
+            <details>
+              <summary>Prefer the real thing? Open a real terminal capture of v0.2.0 (not simulated)</summary>
+              <pre tabindex="0" aria-label="Real terminal capture of picochili 0.2.0"><code># Real terminal capture — picochili 0.2.0 (published x86_64 musl release binary, sha256 d0fcb9d8…)
+# Recorded 2026-12-22 with the real binary. The one-shot run talks to a local TLS mock LLM endpoint
+# (no API key required); doctor uses a minimal config with a placeholder endpoint.
+
+$ picochili --version
+picochili 0.2.0
+
+$ picochili doctor --config ~/picochili-demo/doctor.toml
+picochili 0.2.0
+config: ok (~/picochili-demo/doctor.toml)
+data_dir: ~/picochili-demo/data
+workspace: ~/picochili-demo/ws
+provider: kind=openai-compatible preset=none base_url=https://llm.internalhost.net/v1 model=qwen3-8b-instruct model_turns=enabled
+telegram: configured (owner identity present)
+channels: telegram
+hosts: 0 ()
+tools.web: disabled
+tools.terminal: disabled
+tools.ssh: disabled
+memory.semantic: disabled
+voice: disabled
+telegram.voice: voice_replies=off voice=disabled
+a2a: disabled
+tools.browser: disabled
+tools.documents: disabled
+tools.orchestra: disabled
+tasks: dir=~/picochili-demo/data/tasks auto_resume=off max_attempts=2
+approvals: wired (telegram /approve /deny, webui)
+webui: disabled
+tui: available
+mcp: 0 enabled servers
+hooks: 0
+oauth: xai-oauth stored=false
+oauth: openai-codex stored=no
+failover: openai-compatible:qwen3-8b-instruct
+subagent: disabled
+attachments_dir: ~/picochili-demo/data/attachments
+crate: pico-core
+crate: pico-store
+crate: pico-wire
+crate: pico-agent
+crate: pico-tools
+crate: pico-gateway
+
+$ picochili run --prompt Reply with OK --config ~/picochili-demo/run.toml
+OK.
+
+</code></pre>
+              <p class="fineprint">Verbatim output of the published x86_64 release binary, recorded 2026-12-22; the one-shot reply comes from a local TLS mock LLM endpoint. Raw file: <a href="assets/demo-capture.txt">assets/demo-capture.txt</a>. The animated terminal above remains a scripted illustration.</p>
+            </details>
           </div>
         </div>
       </div>

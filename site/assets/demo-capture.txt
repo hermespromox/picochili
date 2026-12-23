@@ -1,0 +1,47 @@
+# Real terminal capture — picochili 0.2.0 (published x86_64 musl release binary, sha256 d0fcb9d8…)
+# Recorded 2026-12-22 with the real binary. The one-shot run talks to a local TLS mock LLM endpoint
+# (no API key required); doctor uses a minimal config with a placeholder endpoint.
+
+$ picochili --version
+picochili 0.2.0
+
+$ picochili doctor --config ~/picochili-demo/doctor.toml
+picochili 0.2.0
+config: ok (~/picochili-demo/doctor.toml)
+data_dir: ~/picochili-demo/data
+workspace: ~/picochili-demo/ws
+provider: kind=openai-compatible preset=none base_url=https://llm.internalhost.net/v1 model=qwen3-8b-instruct model_turns=enabled
+telegram: configured (owner identity present)
+channels: telegram
+hosts: 0 ()
+tools.web: disabled
+tools.terminal: disabled
+tools.ssh: disabled
+memory.semantic: disabled
+voice: disabled
+telegram.voice: voice_replies=off voice=disabled
+a2a: disabled
+tools.browser: disabled
+tools.documents: disabled
+tools.orchestra: disabled
+tasks: dir=~/picochili-demo/data/tasks auto_resume=off max_attempts=2
+approvals: wired (telegram /approve /deny, webui)
+webui: disabled
+tui: available
+mcp: 0 enabled servers
+hooks: 0
+oauth: xai-oauth stored=false
+oauth: openai-codex stored=no
+failover: openai-compatible:qwen3-8b-instruct
+subagent: disabled
+attachments_dir: ~/picochili-demo/data/attachments
+crate: pico-core
+crate: pico-store
+crate: pico-wire
+crate: pico-agent
+crate: pico-tools
+crate: pico-gateway
+
+$ picochili run --prompt Reply with OK --config ~/picochili-demo/run.toml
+OK.
+

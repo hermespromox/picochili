@@ -2,31 +2,132 @@
 
 # PicoChili
 
-**A full-featured, ultra-lightweight AI agent framework written in Rust,
-designed to run on devices with as little as 100 MB of RAM.**
+**Small size. Serious heat.** — a full-featured, ultra-lightweight AI agent framework written in Rust, designed to run on devices with as little as 64 MB of RAM.
 
-The PicoChili Agent is a standalone binary built from 100% Rust code (`#![forbid(unsafe_code)]`
-in its crates). Third-party crates may use C/assembly when they are well-maintained,
-security-critical and standard: TLS uses `rustls` + `ring` (the default), and SSH uses
-`russh` + `ring`. Audited, maintained dependencies are preferred over language purity.
-The pure-Rust `rustcrypto` TLS provider is kept as an opt-in experimental feature.
+[**Website**](https://hermespromox.github.io/picochili/) · [Documentation](docs/) · [Benchmarks](docs/BENCHMARK-COMPARATORS.md) · [Releases](https://github.com/hermespromox/picochili/releases) · MIT · Rust
 
-General-purpose agent (CLI, TUI, channels, tools, MCP, providers) — not tied to one
-use case. The core stays within 100 MB of physical RAM (reference guest 95 MiB,
-agent cgroup `memory.max = 32 MiB`, swap disabled); heavier capabilities are opt-in
-Cargo features and may run remotely. Host monitoring is one optional extension.
+[![CI](https://github.com/hermespromox/picochili/actions/workflows/ci.yml/badge.svg)](https://github.com/hermespromox/picochili/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/hermespromox/picochili)](https://github.com/hermespromox/picochili/releases)
+
+One standalone Rust binary (`#![forbid(unsafe_code)]` in project crates; third-party
+crates may use C/assembly when well-maintained and security-critical — TLS uses
+`rustls` + `ring`, SSH uses `russh` + `ring`) with the agent loop, persistent memory,
+skills, tools, MCP, scheduler, approvals, multi-agent delegation and 12+ chat
+channels. Heavier capabilities are opt-in Cargo features or remote services.
+
+## 64 MB. Boots. Thinks. Shuts down clean.
+
+A real **64 MiB RAM** Linux VM (QEMU `-m 64`, custom 2 MB kernel, BusyBox initramfs)
+boots the static binary, runs `doctor`, completes a full agent turn over TLS to a
+remote LLM endpoint and idles at **4.5 MiB RSS** with a clean SIGTERM — 38 MB still
+free. Raw console output: [`docs/reports/vm-64mb-demo.md`](docs/reports/vm-64mb-demo.md);
+reproduce with [`scripts/vm-64mb-demo.sh`](scripts/vm-64mb-demo.sh). Physical board
+validation (Milk-V Duo, Luckfox Pico) is still pending.
+
+## Install
+
+### One-command install (Linux)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh | sh
+```
+
+Detects the architecture (x86_64, aarch64, armv7, riscv64), downloads the matching
+prebuilt binary from the latest GitHub release, verifies SHA-256 against
+`SHA256SUMS`, and installs to `${XDG_BIN_HOME:-$HOME/.local/bin}`. Flags, manual
+checksum verification and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
+
+### Prebuilt binaries (`v0.2.0`)
+
+| Asset | Size |
+|---|---|
+| `picochili-x86_64-unknown-linux-musl` | 6,019,392 B |
+| `picochili-aarch64-unknown-linux-musl` | 4,798,184 B |
+| `picochili-armv7-unknown-linux-musleabihf` | 4,774,228 B |
+| `picochili-riscv64gc-unknown-linux-gnu` | 4,567,592 B |
+
+Plus `SHA256SUMS` on the
+[latest release](https://github.com/hermespromox/picochili/releases/latest) (how
+releases are cut: [`docs/RELEASE.md`](docs/RELEASE.md)). Binaries are not
+code-signed; verify the checksum before running. Windows and macOS builds are not
+provided yet. The `v0.1.0` release keeps the historical `picohermes-*` names.
+
+### From source (Cargo)
+
+```sh
+cargo install --git https://github.com/hermespromox/picochili --locked
+```
+
+Installs `picochili` from the workspace (Rust 1.100.1, pinned in
+`rust-toolchain.toml`). Equivalent from a checkout:
+`cargo install --path crates/picochili --locked`.
+
+### Docker
+
+```sh
+docker build -t picochili .
+docker run --rm -it \
+  -v "$PWD/config.toml:/etc/picochili/config.toml:ro" \
+  -v "$PWD/secrets:/etc/picochili/secrets:ro" \
+  -v picochili-data:/var/lib/picochili \
+  picochili daemon --config /etc/picochili/config.toml
+```
+
+The image is a multi-stage build (`rust:1.85-slim` → `debian:bookworm-slim`)
+running as non-root user `picochili` (uid 1000). It contains the binary and
+`/etc/picochili/config.example.toml`; no secrets are baked in. Mount your
+config at `/etc/picochili/config.toml`, secret files (provider key, Telegram
+token, etc.) at the paths referenced by `key_file`/`token_file` under
+`/etc/picochili/secrets/`, and persistent state at `/var/lib/picochili`.
+Set `ENTRYPOINT` overrides with `--entrypoint` for a shell. `PICOCHILI_CONFIG`
+may be set via `-e` instead of passing `--config`.
+
+## Quick start
+
+```sh
+picochili setup --non-interactive --output ~/.config/picochili/config.toml   # or omit --non-interactive for the wizard
+picochili doctor --config ~/.config/picochili/config.toml
+picochili tui --config ~/.config/picochili/config.toml        # interactive
+picochili run --prompt "Hello" --config ~/.config/picochili/config.toml   # one-shot
+picochili daemon --config ~/.config/picochili/config.toml     # Telegram + web UI + scheduler
+```
+
+Seed `PICOCHILI_API_KEY`, `PICOCHILI_MODEL` (and optionally `PICOCHILI_BASE_URL`,
+`PICOCHILI_TELEGRAM_BOT_TOKEN`, `PICOCHILI_TELEGRAM_OWNER_ID`) before
+`setup --non-interactive`. Full walkthrough (Telegram setup, systemd unit, channels):
+[`docs/INSTALL.md`](docs/INSTALL.md).
+
+## Performance, measured head-to-head
+
+Same host, same harness (`scripts/compare-bench.sh`), pinned release artifacts,
+2026-12-22. Raw output and caveats: [`docs/BENCHMARK-COMPARATORS.md`](docs/BENCHMARK-COMPARATORS.md).
+
+| Project | Footprint | Runtime required | CLI start (median) | Idle RSS |
+|---|---|---|---|---|
+| **PicoChili v0.2.0** | **6.0 MB** | none | **1.95 ms** | **4.4 MB** |
+| PicoClaw v0.3.1 | 36.8 MB | none | 20.3 ms | 29.0 MB |
+| ZeroClaw v0.9.1 | 82.4 MB | none | 28.9 ms | 38.7 MB |
+| Hermes Agent v1.0.8 | 495.9 MB | +108 MB Python | 356.4 ms | 274.5 MB |
+| OpenClaw 2026.12.18 | 630.0 MB | +202 MB Node.js | 136.8 ms | 1,728.6 MB |
+
+Method: fresh process launch, median/p95 of 20 runs; idle VmRSS 3 s after start
+of each project's minimal daemon/gateway without credentials. Not a feature-parity
+or active-workload comparison. PicoChili's own single-binary harness (`scripts/bench.sh`,
+`docs/BENCHMARK.md`) reports 1.4 ms CLI start, 6.1 MB idle host RSS and 2.93 MiB idle
+RSS in the 95 MiB reference VM.
+
+## Documentation
 
 - Roadmap & architecture: [`docs/ROADMAP.md`](docs/ROADMAP.md)
-- Brand guide (mascot pack, palette, logo usage): [`docs/BRAND.md`](docs/BRAND.md)
+- Brand guide: [`docs/BRAND.md`](docs/BRAND.md)
 - Migration from PicoHermes: [`docs/MIGRATION.md`](docs/MIGRATION.md)
-- Benchmarks (measured), 64 MB demo runbook, import guide: [`docs/BENCHMARK.md`](docs/BENCHMARK.md), [`docs/DEMO-64MB.md`](docs/DEMO-64MB.md), [`docs/IMPORT-OPENCLAW.md`](docs/IMPORT-OPENCLAW.md)
+- Benchmarks: [`docs/BENCHMARK.md`](docs/BENCHMARK.md), [`docs/BENCHMARK-COMPARATORS.md`](docs/BENCHMARK-COMPARATORS.md)
+- Hardware & 64 MB runbook: [`docs/HARDWARE.md`](docs/HARDWARE.md), [`docs/DEMO-64MB.md`](docs/DEMO-64MB.md)
+- Import from OpenClaw: [`docs/IMPORT-OPENCLAW.md`](docs/IMPORT-OPENCLAW.md)
 - Specification: [`docs/spec/PicoChili-Spec.md`](docs/spec/PicoChili-Spec.md) (rev 0.1)
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
-- Upstream pins / compat matrix: [`docs/pinned-references.md`](docs/pinned-references.md),
-  [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
-- Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md),
-  [`docs/reports/memory-baseline.md`](docs/reports/memory-baseline.md),
-  [`docs/reports/low-memory-vm-live.md`](docs/reports/low-memory-vm-live.md) (reference test VM, 95 MiB RAM)
+- Upstream pins / compat: [`docs/pinned-references.md`](docs/pinned-references.md), [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
+- Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md), [`docs/reports/memory-baseline.md`](docs/reports/memory-baseline.md), [`docs/reports/low-memory-vm-live.md`](docs/reports/low-memory-vm-live.md)
 
 ## What works
 
@@ -101,78 +202,6 @@ the new locations without ever moving, overwriting or deleting your data. See
 rollback notes. Bringing data over from upstream Hermes itself still uses
 `picochili import-hermes --from <hermes-home>`.
 
-## Installation
-
-### From source (Cargo)
-
-```sh
-cargo install --git https://github.com/hermespromox/picochili --locked
-```
-
-This installs the `picochili` binary from the workspace (requires Rust 1.100.1,
-the toolchain pinned in `rust-toolchain.toml`; locked dependencies require
-Rust > 1.85). Equivalent from a local checkout:
-`cargo install --path crates/picochili --locked`.
-
-### One-command install (Linux)
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/hermespromox/picochili/main/install.sh | sh
-```
-
-The script detects your architecture (x86_64, aarch64/arm64, armv7, riscv64),
-downloads the matching prebuilt binary from the latest GitHub Release, verifies
-its SHA-256 against the published `SHA256SUMS`, and installs it into
-`${XDG_BIN_HOME:-$HOME/.local/bin}` (override with `--dir`). Flags, manual
-checksum verification, and `--uninstall`: [`docs/INSTALL.md`](docs/INSTALL.md).
-
-### Prebuilt binaries
-
-Release `v0.2.0` ships the renamed `picochili-*` Linux binaries (musl where
-supported):
-
-| Asset | Size |
-|---|---|
-| `picochili-x86_64-unknown-linux-musl` | 6,023,488 B |
-| `picochili-aarch64-unknown-linux-musl` | 4,798,184 B |
-| `picochili-armv7-unknown-linux-musleabihf` | 4,774,228 B |
-| `picochili-riscv64gc-unknown-linux-gnu` | 4,567,592 B |
-
-(The earlier `v0.1.0` release keeps the historical `picohermes-*` asset names.)
-
-Plus `SHA256SUMS`: <https://github.com/hermespromox/picochili/releases/latest>
-(how releases are cut: [`docs/RELEASE.md`](docs/RELEASE.md)). The binaries are
-not code-signed; verify the checksum before running. Windows and macOS builds
-are not provided yet.
-
-### Docker
-
-```sh
-docker build -t picochili .
-docker run --rm -it \
-  -v "$PWD/config.toml:/etc/picochili/config.toml:ro" \
-  -v "$PWD/secrets:/etc/picochili/secrets:ro" \
-  -v picochili-data:/var/lib/picochili \
-  picochili daemon --config /etc/picochili/config.toml
-```
-
-The image is a multi-stage build (`rust:1.85-slim` → `debian:bookworm-slim`)
-running as non-root user `picochili` (uid 1000). It contains the binary and
-`/etc/picochili/config.example.toml`; no secrets are baked in. Mount your
-config at `/etc/picochili/config.toml`, secret files (provider key, Telegram
-token, etc.) at the paths referenced by `key_file`/`token_file` under
-`/etc/picochili/secrets/`, and persistent state at `/var/lib/picochili`.
-Set `ENTRYPOINT` overrides with `--entrypoint` for a shell. `PICOCHILI_CONFIG`
-may be set via `-e` instead of passing `--config`.
-
-## Verified in a 64 MiB RAM VM
-
-A real 64 MiB RAM Linux VM boots the static binary, runs a full agent turn over
-TLS to a remote LLM endpoint and idles at **4.5 MiB RSS** with a clean shutdown
-([raw output](docs/reports/vm-64mb-demo.md), reproduce with
-[`scripts/vm-64mb-demo.sh`](scripts/vm-64mb-demo.sh)). Physical board validation
-(Milk-V Duo, Luckfox Pico) is still pending.
-
 ## Where it runs
 
 PicoChili targets cheap Linux single-board computers as well as x86_64 hosts.
@@ -236,9 +265,10 @@ See [`docs/decisions/0001-tls-provider.md`](docs/decisions/0001-tls-provider.md)
 - Second provider endpoint not yet validated live (failover is unit-tested).
 - A2A and web UI turns run read-only workspace tools only; approval-gated tools
   (terminal, write, ssh) are not offered in those surfaces.
-- `bedrock`, `vertex` and `azure-foundry` native auth are detected but not implemented.
-- Cross-compiled binaries for riscv64/armv7/aarch64 are configured in CI as a
-  compile-smoke matrix, not yet built and published.
+- `vertex` and `azure-foundry` native auth are detected but not implemented (`bedrock` is implemented via SigV4).
+- Physical 64 MB board validation (Milk-V Duo, Luckfox Pico) is pending; the
+  prebuilt cross binaries and the 64 MiB QEMU run are verified.
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
