@@ -6,13 +6,18 @@
 //! `[tools.orchestra]`.
 
 use pico_agent::orchestrator::{
-    AgentRunner, FailurePolicy, OrchestratedAgent, OrchestrationPlan, Orchestrator,
-    OrchestratorMode, MAX_ORCHESTRATED_AGENTS,
+    admit_concurrency, AdmissionDecision, AgentRunner, ExecutionProfile, FailurePolicy,
+    OrchestratedAgent, OrchestrationPlan, OrchestrationResult, Orchestrator, OrchestratorMode,
+    CHILD_WALL_TIME_MS, MAX_ORCHESTRATED_AGENTS,
 };
-use pico_agent::subagent::{DelegationBudget, MAX_SUBAGENT_TURNS};
+use pico_agent::resources::{Reservation, ResourceLimits, ResourcePool, UNLIMITED};
+use pico_agent::subagent::{
+    DelegationBudget, DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES, MAX_SUBAGENT_TURNS,
+};
 use pico_agent::{ToolOutcome, ToolSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
 use crate::approvals::WriteGate;
 use crate::config::Config;
@@ -246,6 +251,10 @@ pub(crate) fn execute_plan_with_runner(
     runner: &dyn AgentRunner,
 ) -> ToolOutcome {
     let result = Orchestrator::run(plan, runner);
+    orchestration_result_to_outcome(&result)
+}
+
+fn orchestration_result_to_outcome(result: &OrchestrationResult) -> ToolOutcome {
     let outcomes: Vec<Value> = result
         .outcomes
         .iter()
@@ -258,7 +267,76 @@ pub(crate) fn execute_plan_with_runner(
             })
         })
         .collect();
-    ToolOutcome::Ok(json!({"outcomes": outcomes}).to_string())
+    let skipped: Vec<Value> = result
+        .skipped
+        .iter()
+        .map(|skipped| {
+            json!({
+                "name": skipped.name,
+                "skipped": true,
+                "reason": skipped.reason,
+            })
+        })
+        .collect();
+    ToolOutcome::Ok(
+        json!({
+            "outcomes": outcomes,
+            "skipped": skipped,
+            "running": result.running_at_end,
+        })
+        .to_string(),
+    )
+}
+
+/// Read available system RAM from `/proc/meminfo` (Linux). Returns `None` on
+/// platforms without it so admission falls back to the configured profile.
+pub fn available_ram_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+/// Build parent-wide resource limits from config for all delegate/child calls in
+/// one turn. The pool caps total turns/calls/bytes/tokens/wall-time/concurrency.
+pub fn pool_limits_from_config(config: &Config) -> ResourceLimits {
+    let max_agents = config
+        .tools
+        .orchestra
+        .max_agents
+        .clamp(1, MAX_ORCHESTRATED_AGENTS) as u64;
+    let per_child_turns = u64::from(config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS));
+    let per_child_calls = u64::from(config.tools.subagent.max_total_tool_calls.max(1));
+    let max_turns = per_child_turns.saturating_mul(max_agents).max(1);
+    ResourceLimits {
+        max_turns,
+        max_tool_calls: per_child_calls.saturating_mul(max_agents).max(1),
+        max_output_bytes: (DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES as u64).saturating_mul(max_agents),
+        max_estimated_tokens: max_turns.saturating_mul(512),
+        max_actual_tokens: max_turns.saturating_mul(512),
+        max_spend_micros: UNLIMITED,
+        max_wall_time_ms: max_agents.saturating_mul(CHILD_WALL_TIME_MS).max(1),
+        max_concurrency: config.tools.orchestra.max_parallel.max(1),
+    }
+}
+
+/// Dynamic admission for one plan using the configured profile and available
+/// RAM (injected for deterministic tests; production passes `/proc/meminfo`).
+pub fn admission_for_ram(
+    config: &Config,
+    requested_concurrency: usize,
+    available_ram: Option<u64>,
+) -> Result<AdmissionDecision, String> {
+    let profile = ExecutionProfile::from_max_parallel(config.tools.orchestra.max_parallel)?;
+    Ok(admit_concurrency(
+        profile,
+        requested_concurrency,
+        available_ram,
+    ))
 }
 
 struct SubagentRunnerAdapter {
@@ -276,6 +354,23 @@ impl AgentRunner for SubagentRunnerAdapter {
             &agent.prompt,
             &agent.spec,
             &self.gate,
+            None,
+        )
+    }
+
+    fn run_reserved(
+        &self,
+        agent: &OrchestratedAgent,
+        reservation: Option<Arc<Mutex<Reservation>>>,
+    ) -> Result<String, String> {
+        execute_subagent(
+            &self.config,
+            &self.paths,
+            &agent.name,
+            &agent.prompt,
+            &agent.spec,
+            &self.gate,
+            reservation,
         )
     }
 }
@@ -285,6 +380,7 @@ pub struct DelegateAgentsTool {
     config: Config,
     paths: RuntimePaths,
     gate: WriteGate,
+    pool: Arc<ResourcePool>,
 }
 
 impl DelegateAgentsTool {
@@ -293,11 +389,18 @@ impl DelegateAgentsTool {
     }
 
     pub fn new_with_gate(config: &Config, paths: &RuntimePaths, gate: WriteGate) -> Self {
+        let pool = Arc::new(ResourcePool::new(pool_limits_from_config(config)));
         Self {
             config: config.clone(),
             paths: paths.clone(),
             gate,
+            pool,
         }
+    }
+
+    /// Shared parent-wide resource pool used across repeated delegate calls.
+    pub fn pool(&self) -> Arc<ResourcePool> {
+        Arc::clone(&self.pool)
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -320,12 +423,24 @@ impl DelegateAgentsTool {
             Ok(plan) => plan,
             Err(message) => return ToolOutcome::Denied(message),
         };
+        if let Err(message) = plan.validate_for(self.config.tools.orchestra.max_agents) {
+            return ToolOutcome::Err(message);
+        }
+        let requested = match plan.mode {
+            OrchestratorMode::Sequential => 1,
+            OrchestratorMode::Parallel => self.config.tools.orchestra.max_parallel.max(1),
+        };
+        let admission = match admission_for_ram(&self.config, requested, available_ram_bytes()) {
+            Ok(admission) => admission,
+            Err(message) => return ToolOutcome::Denied(message),
+        };
         let runner = SubagentRunnerAdapter {
             config: self.config.clone(),
             paths: self.paths.clone(),
             gate: self.gate.clone(),
         };
-        execute_plan_with_runner(plan, &runner)
+        let result = Orchestrator::run_admitted(plan, &runner, Arc::clone(&self.pool), admission);
+        orchestration_result_to_outcome(&result)
     }
 }
 
@@ -481,6 +596,7 @@ max_total_tool_calls = 5
         let cfg = config("");
         assert!(!cfg.tools.orchestra.enabled);
         assert_eq!(cfg.tools.orchestra.max_agents, 4);
+        assert_eq!(cfg.tools.orchestra.max_parallel, 1);
         assert_eq!(cfg.tools.orchestra.mode, "parallel");
         assert_eq!(cfg.tools.orchestra.failure_policy, "continue");
         let paths = RuntimePaths::from_config(&cfg);
@@ -495,5 +611,97 @@ max_total_tool_calls = 5
         assert_eq!(specs[0].name, "delegate_agents");
         assert_eq!(specs[0].parameters["required"], json!(["agents"]));
         assert_eq!(specs[0].parameters["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn pool_and_admission_follow_configured_profile_and_ram() {
+        let minimal = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 4
+max_parallel = 1
+mode = "parallel"
+"#,
+        );
+        let limits = pool_limits_from_config(&minimal);
+        assert_eq!(limits.max_concurrency, 1);
+        assert_eq!(limits.max_turns, 16); // 4 agents * 4 turns
+        assert_eq!(limits.max_tool_calls, 64);
+        let admission = admission_for_ram(&minimal, 4, Some(1024 * 1024 * 1024)).unwrap();
+        assert_eq!(admission.admitted_concurrency, 1);
+        assert!(admission.sequential_fallback);
+
+        let standard = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 8
+max_parallel = 4
+mode = "parallel"
+"#,
+        );
+        let limits = pool_limits_from_config(&standard);
+        assert_eq!(limits.max_concurrency, 4);
+        assert_eq!(limits.max_turns, 32);
+        let admitted = admission_for_ram(&standard, 4, Some(1024 * 1024 * 1024)).unwrap();
+        assert_eq!(admitted.admitted_concurrency, 4);
+        let fallback = admission_for_ram(&standard, 4, Some(20 * 1024 * 1024)).unwrap();
+        assert_eq!(fallback.admitted_concurrency, 1);
+        assert!(fallback.sequential_fallback);
+        let refused = admission_for_ram(&standard, 4, Some(4 * 1024 * 1024)).unwrap();
+        assert_eq!(refused.admitted_concurrency, 0);
+        assert!(refused.reason.as_deref().unwrap().contains("RAM"));
+    }
+
+    #[test]
+    fn oversized_plan_is_refused_before_runner_starts() {
+        let cfg = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 2
+max_parallel = 1
+mode = "sequential"
+"#,
+        );
+        let paths = RuntimePaths::from_config(&cfg);
+        let tool = DelegateAgentsTool::new(&cfg, &paths);
+        let outcome = tool.execute(
+            "delegate_agents",
+            r#"{"agents":[
+                {"name":"a","prompt":"x"},
+                {"name":"b","prompt":"y"},
+                {"name":"c","prompt":"z"}
+            ]}"#,
+        );
+        let ToolOutcome::Err(message) = outcome else {
+            panic!("expected oversized plan error, got {outcome:?}");
+        };
+        assert!(message.contains("at most 2"), "{message}");
+    }
+
+    #[test]
+    fn shared_pool_is_reused_across_delegate_calls() {
+        let cfg = config(
+            r#"[tools.orchestra]
+enabled = true
+max_agents = 2
+max_parallel = 2
+mode = "parallel"
+"#,
+        );
+        let paths = RuntimePaths::from_config(&cfg);
+        let tool = DelegateAgentsTool::new(&cfg, &paths);
+        let pool = tool.pool();
+        let reservation = pool
+            .reserve(&pico_agent::resources::ResourceRequest {
+                turns: 4,
+                concurrency: 1,
+                ..pico_agent::resources::ResourceRequest::default()
+            })
+            .unwrap();
+        // The tool's shared pool observes the reservation.
+        assert_eq!(pool.usage().turns, 4);
+        drop(reservation);
+        assert_eq!(pool.usage().turns, 0);
+        assert_eq!(pool.usage().concurrency, 0);
     }
 }

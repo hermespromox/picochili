@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
+use pico_agent::resources::Reservation;
 use pico_agent::subagent::{
     is_delegation_tool_name, validate_relative_subdir, AgentToolset, ApprovalRoute,
     DelegationBudget, SubAgentRunner, SubAgentSpec, SubAgentStop,
@@ -312,10 +313,12 @@ fn allowed_tools_for_toolset(config: &Config, toolset: AgentToolset) -> Vec<Stri
 pub fn subagent_spec_from_config(config: &Config, name: &str) -> SubAgentSpec {
     let sub = &config.tools.subagent;
     let max_turns = sub.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
+    let max_calls = sub.max_total_tool_calls.max(1);
     let toolset = AgentToolset::ReadOnly;
     let allowed = allowed_tools_for_toolset(config, toolset);
     SubAgentSpec::new(name, DELEGATE_SYSTEM_PROMPT)
         .with_max_turns(max_turns)
+        .with_max_tool_calls(max_calls)
         .with_toolset(toolset)
         .with_allowed_tools(allowed)
         .with_max_output_bytes(DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES)
@@ -344,6 +347,7 @@ pub fn subagent_spec_from_request(
         validate_session_id(session)?;
     }
     let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
+    let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
     let allowed = allowed_tools_for_toolset(config, request.toolset);
     let approval_route = if request.toolset.is_read_only() {
         ApprovalRoute::Denied
@@ -355,6 +359,7 @@ pub fn subagent_spec_from_request(
         profile_system_prompt.unwrap_or(DELEGATE_SYSTEM_PROMPT),
     )
     .with_max_turns(max_turns)
+    .with_max_tool_calls(max_calls)
     .with_toolset(request.toolset)
     .with_allowed_tools(allowed)
     .with_max_output_bytes(DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES)
@@ -605,6 +610,7 @@ pub(crate) fn execute_subagent(
     task: &str,
     spec: &SubAgentSpec,
     gate: &WriteGate,
+    reservation: Option<Arc<Mutex<Reservation>>>,
 ) -> Result<String, String> {
     let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
     let spec = spec.clone();
@@ -616,7 +622,7 @@ pub(crate) fn execute_subagent(
     let spawned = std::thread::Builder::new()
         .name(thread_name.chars().take(32).collect())
         .spawn(move || {
-            let outcome = run_worker(&context, &spec, &task, max_calls);
+            let outcome = run_worker(&context, &spec, &task, max_calls, reservation);
             let _ = tx.send(outcome);
         });
     if let Err(err) = spawned {
@@ -662,7 +668,15 @@ pub fn run_delegate_with_gate(
         Ok(spec) => spec,
         Err(message) => return ToolOutcome::Denied(message),
     };
-    match execute_subagent(config, paths, &request.name, &request.task, &spec, gate) {
+    match execute_subagent(
+        config,
+        paths,
+        &request.name,
+        &request.task,
+        &spec,
+        gate,
+        None,
+    ) {
         Ok(text) => ToolOutcome::Ok(text),
         Err(message) => ToolOutcome::Err(message),
     }
@@ -673,6 +687,7 @@ fn run_worker(
     spec: &SubAgentSpec,
     task: &str,
     max_calls: u32,
+    reservation: Option<Arc<Mutex<Reservation>>>,
 ) -> Result<WorkerOutcome, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -684,7 +699,10 @@ fn run_worker(
         .map_err(|e| format!("cannot build sub-agent tools: {}", e.message))?;
     let max_turns = spec.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
     let budget = Arc::new(Mutex::new(DelegationBudget::new(max_turns, max_calls)));
-    let runner = SubAgentRunner::new(budget);
+    let mut runner = SubAgentRunner::new(budget);
+    if let Some(reservation) = reservation {
+        runner = runner.with_reservation(reservation);
+    }
     let result = runtime.block_on(runner.run(
         spec,
         task,

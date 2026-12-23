@@ -34,6 +34,8 @@ pub const DEFAULT_SUBAGENT_MAX_TURNS: u32 = 4;
 pub const MAX_SUBAGENT_TURNS: u32 = 8;
 /// Default byte cap for a sub-agent summary.
 pub const DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES: usize = 8192;
+/// Default tool-call cap for a sub-agent.
+pub const DEFAULT_SUBAGENT_MAX_TOOL_CALLS: u32 = 16;
 
 /// Maximum bytes of optional parent context forwarded to a child. Children never
 /// copy the complete parent transcript by default; callers must opt in and are
@@ -144,6 +146,8 @@ pub struct SubAgentSpec {
     pub allowed_tools: Vec<String>,
     /// Maximum summary byte length.
     pub max_output_bytes: usize,
+    /// Maximum tool calls for this child (used for resource reservations).
+    pub max_tool_calls: u32,
     /// Typed per-run toolset requested by the caller.
     pub toolset: AgentToolset,
     /// Optional provider identity override (must be authorized).
@@ -172,6 +176,7 @@ impl Default for SubAgentSpec {
             max_turns: DEFAULT_SUBAGENT_MAX_TURNS,
             allowed_tools: Vec::new(),
             max_output_bytes: DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES,
+            max_tool_calls: DEFAULT_SUBAGENT_MAX_TOOL_CALLS,
             toolset: AgentToolset::ReadOnly,
             provider: None,
             model: None,
@@ -241,6 +246,11 @@ impl SubAgentSpec {
 
     pub fn with_max_output_bytes(mut self, max_output_bytes: usize) -> Self {
         self.max_output_bytes = max_output_bytes;
+        self
+    }
+
+    pub fn with_max_tool_calls(mut self, max_tool_calls: u32) -> Self {
+        self.max_tool_calls = max_tool_calls;
         self
     }
 
@@ -452,6 +462,7 @@ impl ToolExecutor for FilteredToolExecutor<'_> {
 /// tool executor, enforcing a shared budget and cancellation token.
 pub struct SubAgentRunner {
     budget: Arc<Mutex<DelegationBudget>>,
+    reservation: Option<Arc<Mutex<crate::resources::Reservation>>>,
     cancel: CancelToken,
 }
 
@@ -465,12 +476,23 @@ impl SubAgentRunner {
     pub fn new(budget: Arc<Mutex<DelegationBudget>>) -> Self {
         Self {
             budget,
+            reservation: None,
             cancel: CancelToken::new(),
         }
     }
 
     pub fn with_budget(budget: Arc<Mutex<DelegationBudget>>) -> Self {
         Self::new(budget)
+    }
+
+    /// Consume turns/tool calls/output from a shared parent reservation instead
+    /// of the per-run budget (true parent-wide accounting).
+    pub fn with_reservation(
+        mut self,
+        reservation: Arc<Mutex<crate::resources::Reservation>>,
+    ) -> Self {
+        self.reservation = Some(reservation);
+        self
     }
 
     pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
@@ -487,6 +509,12 @@ impl SubAgentRunner {
     }
 
     fn consume_turn(&self) -> Result<bool, String> {
+        if let Some(reservation) = &self.reservation {
+            let mut reservation = reservation
+                .lock()
+                .map_err(|_| "resource reservation lock poisoned".to_string())?;
+            return Ok(reservation.try_consume_turn());
+        }
         let mut budget = self
             .budget
             .lock()
@@ -495,6 +523,12 @@ impl SubAgentRunner {
     }
 
     fn consume_tool_call(&self) -> Result<bool, String> {
+        if let Some(reservation) = &self.reservation {
+            let mut reservation = reservation
+                .lock()
+                .map_err(|_| "resource reservation lock poisoned".to_string())?;
+            return Ok(reservation.try_consume_tool_call());
+        }
         let mut budget = self
             .budget
             .lock()
@@ -502,8 +536,32 @@ impl SubAgentRunner {
         Ok(budget.try_consume_tool_call())
     }
 
+    fn record_summary(&self, summary: &str) {
+        if let Some(reservation) = &self.reservation {
+            if let Ok(mut reservation) = reservation.lock() {
+                let bytes = summary.len() as u64;
+                let _ = reservation.try_record_output(bytes);
+                let _ = reservation.try_record_estimated_tokens(bytes.div_ceil(4));
+                let _ = reservation.try_record_actual_tokens(bytes.div_ceil(4));
+            }
+        }
+    }
+
     /// Run one sub-agent conversation to a bounded stop.
     pub async fn run(
+        &self,
+        spec: &SubAgentSpec,
+        task: &str,
+        client: &dyn ModelClient,
+        executor: &mut dyn ToolExecutor,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> SubAgentResult {
+        let result = self.run_inner(spec, task, client, executor, on_event).await;
+        self.record_summary(&result.summary);
+        result
+    }
+
+    async fn run_inner(
         &self,
         spec: &SubAgentSpec,
         task: &str,
