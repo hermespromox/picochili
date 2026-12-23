@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.1 — 2026-12-23
+
+Pre-release audit hardening plus native on-demand observability, still within
+the 64 MiB minimal-profile contract (static x86-64 musl minimal binary
+5,989,616 B, under the 7 MiB budget; QEMU 64 MiB no-swap idle RSS median
+5,232 KiB over 3 runs against the 6 MiB budget; workspace tests 1292 passed /
+0 failed / 1 ignored).
+
+- **Observability**: `status` tool and Telegram `/status` report on-demand
+  `/proc` RSS, peak RSS, system `MemAvailable`, CPU time, uptime, active
+  subagents and retained provider usage; unknown values stay `null`. Status
+  and usage are scoped to the requesting owner+session, snapshots carry PID
+  start ticks to reject PID reuse, and the operator CLI aggregates.
+- **Updater**: follows bounded HTTPS redirects (GitHub release downloads no
+  longer fail with HTTP 302), refuses non-HTTPS/dot-dot targets, and bounds
+  the `--version` health check with kill + rollback.
+- **Telegram**: handler dispatch happens before dedupe/offset persistence (an
+  update is no longer lost when a handler fails), approval state is bounded to
+  the 64-entry queue, callback labels (`ap:`/`dn:`) must match the stored
+  action, and the turn slot is reserved before attachments are persisted.
+- **Tools and memory**: symlink aliases to secret names are denied after
+  canonicalization; `git_diff`/`git_status` ignore repository `diff.external`,
+  textconv and fsmonitor; `memory forget` rebuilds the semantic index empty,
+  filters tombstoned hits and scrubs forgotten turns from replayed context.
+- **CI and distribution**: QEMU gate builds a static musl minimal binary and
+  fails on gate errors; minimal (7/6 MiB) and distributed default-profile
+  asset (8/7 MiB) size budgets are separate and enforced in the release
+  workflow; QEMU idle-RSS baseline recorded.
+
 ## 0.3.0 — 2026-12-23
 
 Parity backlog (issues #1–#28) merged: the agent is now operable from Telegram,
