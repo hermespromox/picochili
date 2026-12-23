@@ -898,6 +898,7 @@ pub(crate) fn terminal_tool_config(
         timeout_secs: config.timeout_secs,
         max_output_bytes: config.max_output_bytes,
         cwd_subdir: config.cwd_subdir.clone(),
+        shell: config.shell,
     }
 }
 

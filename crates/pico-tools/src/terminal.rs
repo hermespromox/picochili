@@ -1,20 +1,25 @@
-//! Sandboxed `terminal` tool: allowlisted argv execution without a shell,
+//! Sandboxed `terminal` tool: allowlisted argv execution without a shell (or,
+//! when explicitly enabled with `shell = true`, `/bin/sh -c` commands),
 //! workspace-confined cwd, hard timeout and bounded output capture.
 //!
 //! Safety properties:
 //!
-//! * Arguments are split with a quote-aware tokenizer only; no shell, pipes,
-//!   redirection or environment expansion.
-//! * The first token must match an entry in `allow_commands` (exact or basename
-//!   match). Disabled tool or empty allowlist denies every call.
+//! * By default arguments are split with a quote-aware tokenizer only; no
+//!   shell, pipes, redirection or environment expansion, and the first token
+//!   must match an entry in `allow_commands` (exact or basename match).
+//!   Disabled tool or empty allowlist denies every call. With `shell = true`
+//!   the command runs through `/bin/sh -c` (owner approval still required);
+//!   the allowlist is then not consulted.
 //! * `cwd` (argument or `cwd_subdir` default) must be workspace-relative, contain
 //!   no `..` or NUL, and canonicalize to a directory inside the workspace root
 //!   (symlink escapes are denied).
-//! * The child environment is cleared and only `PATH`, `HOME`, `LANG` are set;
-//!   stdin is `/dev/null`; stdout/stderr are captured by reader threads bounded
-//!   to `max_output_bytes + 1` bytes per stream so a chatty child cannot exhaust
+//! * The child runs in its own process group and the child environment is
+//!   cleared: only `PATH`, `HOME`, `LANG` are set; stdin is `/dev/null`;
+//!   stdout/stderr are captured by reader threads bounded to
+//!   `max_output_bytes + 1` bytes per stream so a chatty child cannot exhaust
 //!   memory.
-//! * On timeout the child is killed and reaped; `timed_out` is reported.
+//! * On timeout the whole process group is killed and reaped; `timed_out` is
+//!   reported.
 
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -34,6 +39,11 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 16 * 1024;
 /// Marker appended to a truncated stream.
 pub const TRUNCATION_MARKER: &str = "\n[truncated: output limit reached]";
+/// PATH used for no-shell command execution.
+const ARGV_PATH: &str = "/usr/bin:/bin";
+/// PATH used for `shell = true` commands (matches a normal login PATH without
+/// inheriting any other environment variable).
+const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Configuration for [`TerminalTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +53,11 @@ pub struct TerminalConfig {
     pub timeout_secs: u64,
     pub max_output_bytes: usize,
     pub cwd_subdir: Option<String>,
+    /// Opt-in Hermes-like mode: run `command` through `/bin/sh -c` (pipes,
+    /// redirection, expansion) instead of an allowlisted argv list. Approval
+    /// gating, workspace cwd confinement, cleared environment, timeout and
+    /// bounded output still apply.
+    pub shell: bool,
 }
 
 impl Default for TerminalConfig {
@@ -53,6 +68,7 @@ impl Default for TerminalConfig {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             cwd_subdir: None,
+            shell: false,
         }
     }
 }
@@ -65,13 +81,18 @@ struct TerminalArgs {
     cwd: Option<String>,
 }
 
-fn parameters() -> Value {
+fn parameters(shell: bool) -> Value {
+    let command_description = if shell {
+        "Shell command line executed with `/bin/sh -c` inside the workspace (pipes, redirection and expansion allowed; owner approval required)"
+    } else {
+        "Command line to split into argv without a shell (quotes supported; no pipes/redirects/expansion)"
+    };
     json!({
         "type": "object",
         "properties": {
             "command": {
                 "type": "string",
-                "description": "Command line to split into argv without a shell (quotes supported; no pipes/redirects/expansion)"
+                "description": command_description
             },
             "cwd": {
                 "type": "string",
@@ -125,16 +146,30 @@ impl TerminalTool {
     }
 
     fn run(&self, args: TerminalArgs) -> ToolOutcome {
-        let argv = match tokenize(&args.command) {
-            Ok(argv) => argv,
-            Err(err) => return ToolOutcome::Err(format!("invalid terminal command: {err}")),
-        };
-        let Some(program) = argv.first().cloned() else {
-            return ToolOutcome::Err("terminal command is empty".to_string());
-        };
-        if !self.command_allowed(&program) {
-            return ToolOutcome::Denied(format!("command `{program}` is not allowed"));
+        if args.command.contains('\0') {
+            return ToolOutcome::Err("terminal command must not contain NUL".to_string());
         }
+        let (program, run_args) = if self.config.shell {
+            if args.command.trim().is_empty() {
+                return ToolOutcome::Err("terminal command is empty".to_string());
+            }
+            (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), args.command.clone()],
+            )
+        } else {
+            let argv = match tokenize(&args.command) {
+                Ok(argv) => argv,
+                Err(err) => return ToolOutcome::Err(format!("invalid terminal command: {err}")),
+            };
+            let Some(program) = argv.first().cloned() else {
+                return ToolOutcome::Err("terminal command is empty".to_string());
+            };
+            if !self.command_allowed(&program) {
+                return ToolOutcome::Denied(format!("command `{program}` is not allowed"));
+            }
+            (program, argv[1..].to_vec())
+        };
         let cwd = match self.resolve_cwd(args.cwd.as_deref()) {
             Ok(path) => path,
             Err(err) => return ToolOutcome::Denied(err),
@@ -142,15 +177,30 @@ impl TerminalTool {
 
         let mut command = Command::new(&program);
         command
-            .args(&argv[1..])
+            .args(&run_args)
             .current_dir(&cwd)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                if self.config.shell {
+                    SHELL_PATH
+                } else {
+                    ARGV_PATH
+                },
+            )
             .env("HOME", self.root.to_string_lossy().as_ref())
             .env("LANG", "C.UTF-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Own process group so a timeout can terminate the shell *and* every
+        // child it spawned (otherwise grandchildren keep the pipes open and
+        // the bounded reader threads never join).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
 
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -174,14 +224,13 @@ impl TerminalTool {
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         timed_out = true;
-                        let _ = child.kill();
-                        break child.wait().ok();
+                        kill_process_group(&mut child);
+                        break None;
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
                 Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_group(&mut child);
                     return ToolOutcome::Err(format!("failed to wait for `{program}`: {err}"));
                 }
             }
@@ -212,10 +261,15 @@ impl TerminalTool {
 
 impl ToolExecutor for TerminalTool {
     fn specs(&self) -> Vec<ToolSpec> {
+        let description = if self.config.shell {
+            "Run a shell command (`/bin/sh -c`) inside the workspace, with owner approval, a timeout and bounded output."
+        } else {
+            "Run an allowlisted command without a shell inside the workspace, with a timeout and bounded output."
+        };
         vec![ToolSpec::new(
             "terminal",
-            "Run an allowlisted command without a shell inside the workspace, with a timeout and bounded output.",
-            parameters(),
+            description,
+            parameters(self.config.shell),
         )]
     }
 
@@ -226,7 +280,7 @@ impl ToolExecutor for TerminalTool {
         if !self.config.enabled {
             return ToolOutcome::Denied("terminal tool is disabled".to_string());
         }
-        if self.config.allow_commands.is_empty() {
+        if !self.config.shell && self.config.allow_commands.is_empty() {
             return ToolOutcome::Denied("terminal command allowlist is empty".to_string());
         }
         if arguments_json.len() > MAX_ARGS_BYTES {
@@ -282,6 +336,22 @@ fn resolve_inside_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
         return Err("cwd is not a directory".to_string());
     }
     Ok(canonical)
+}
+
+/// Kill the child's whole process group (Unix) and reap the child.
+fn kill_process_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("/bin/kill")
+            .args(["-s", "KILL", "--", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn read_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
@@ -394,6 +464,14 @@ mod tests {
             timeout_secs: 5,
             max_output_bytes: 1024,
             cwd_subdir: None,
+            shell: false,
+        }
+    }
+
+    fn shell_config() -> TerminalConfig {
+        TerminalConfig {
+            shell: true,
+            ..config(&[])
         }
     }
 
@@ -523,5 +601,98 @@ mod tests {
         let mut tool = TerminalTool::new(dir.path().to_path_buf(), config(&["echo"]));
         let out = parse(run(&mut tool, "/bin/echo hi", None));
         assert_eq!(out["stdout"], "hi\n");
+    }
+
+    #[test]
+    fn shell_mode_runs_pipes_redirections_and_word_splitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), shell_config());
+        let out = parse(run(
+            &mut tool,
+            "printf 'a b c' | tr ' ' '-' > out.txt && cat out.txt",
+            None,
+        ));
+        assert_eq!(out["exit_code"], 0, "{out}");
+        assert_eq!(out["stdout"], "a-b-c");
+        assert!(dir.path().join("out.txt").exists());
+    }
+
+    #[test]
+    fn shell_mode_needs_no_allowlist_but_disabled_still_denies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), shell_config());
+        let out = parse(run(&mut tool, "echo shell-ok", None));
+        assert_eq!(out["stdout"], "shell-ok\n");
+
+        let disabled = TerminalConfig {
+            enabled: false,
+            ..shell_config()
+        };
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), disabled);
+        assert!(run(&mut tool, "echo shell-ok", None).is_denied());
+    }
+
+    #[test]
+    fn shell_mode_keeps_cwd_confinement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), shell_config());
+        assert!(run(&mut tool, "echo hi", Some("..")).is_denied());
+        assert!(run(&mut tool, "echo hi", Some("/tmp")).is_denied());
+
+        let sub = dir.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let out = parse(run(&mut tool, "pwd", Some("sub")));
+        assert_eq!(
+            out["stdout"].as_str().unwrap().trim(),
+            sub.canonicalize().unwrap().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn shell_mode_timeout_kills_children_holding_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = TerminalConfig {
+            timeout_secs: 1,
+            ..shell_config()
+        };
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), cfg);
+        let started = Instant::now();
+        // The background child inherits stdout; without process-group kill the
+        // reader threads would block until it exits on its own.
+        let out = parse(run(&mut tool, "sleep 30 | cat", None));
+        assert_eq!(out["timed_out"], true);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timed out in {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn shell_mode_clears_parent_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY-adjacent: setting an env var for this process is fine in tests.
+        std::env::set_var("PICOCHILI_TEST_SHELL_SECRET", "leak");
+        let mut tool = TerminalTool::new(dir.path().to_path_buf(), shell_config());
+        let out = parse(run(
+            &mut tool,
+            "printf '%s' \"$PICOCHILI_TEST_SHELL_SECRET\"",
+            None,
+        ));
+        assert_eq!(out["exit_code"], 0);
+        assert_eq!(out["stdout"], "");
+        std::env::remove_var("PICOCHILI_TEST_SHELL_SECRET");
+    }
+
+    #[test]
+    fn shell_mode_spec_description_mentions_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = TerminalTool::new(dir.path().to_path_buf(), shell_config());
+        let specs = tool.specs();
+        assert!(
+            specs[0].description.contains("/bin/sh -c"),
+            "{}",
+            specs[0].description
+        );
     }
 }

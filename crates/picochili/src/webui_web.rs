@@ -627,6 +627,7 @@ storage_mib = 4
             timeout_secs: 5,
             max_output_bytes: 1024,
             cwd_subdir: None,
+            shell: false,
         };
         let terminal = pico_tools::terminal::TerminalTool::new(
             std::path::PathBuf::from("/tmp/pico-webui-test/work"),

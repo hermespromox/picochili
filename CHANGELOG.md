@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Opt-in terminal shell mode**: `[tools.terminal] shell = true` runs the
+  `terminal` tool command through `/bin/sh -c` (pipes, redirections, expansion,
+  `&&`) for Hermes-like workflows while keeping owner approval, workspace-
+  confined cwd, cleared environment, timeout and bounded output; timeouts now
+  kill the whole child process group. Disabled by default; the argv allowlist
+  mode is unchanged. Minimal static binary grew 5,989,616 -> 6,001,904 bytes
+  (+12,288 B, under the 7 MiB budget).
+
 ## 0.3.1 — 2026-12-23
 
 Pre-release audit hardening plus native on-demand observability, still within
