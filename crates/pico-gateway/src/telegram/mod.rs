@@ -9,7 +9,10 @@ pub mod command;
 pub mod format;
 pub mod service;
 
-pub use api::{CallbackQuery, CallbackResponse, DedupeStore, TelegramApi, TelegramHandler};
+pub use api::{
+    CallbackQuery, CallbackResponse, DedupeStore, MediaAttachment, MediaKind, TelegramApi,
+    TelegramHandler,
+};
 pub use callbacks::{
     CallbackAction, CallbackBinding, CallbackError, PendingCallbacks, ResolvedCallback,
     CALLBACK_TTL_SECS, MAX_PENDING_CALLBACKS,
@@ -28,6 +31,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MAX_UPDATE_BYTES: usize = 16 * 1024;
 /// Maximum inbound Telegram voice/audio download accepted by the service.
 pub const MAX_VOICE_DOWNLOAD_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum inbound Telegram photo/document download accepted by the service.
+pub const MAX_MEDIA_DOWNLOAD_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum bytes of reply-to context carried into a media prompt.
+pub const MAX_REPLY_CONTEXT_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatKind {

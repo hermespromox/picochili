@@ -12,6 +12,8 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ("new", "Start a new session"),
     ("resume", "Resume a session: /resume <id>"),
     ("cancel", "Cancel the active turn"),
+    ("voice", "Voice replies: /voice on|off|auto"),
+    ("send", "Send a workspace file: /send <path>"),
     ("help", "Show available commands"),
 ];
 

@@ -1734,6 +1734,7 @@ mod tests {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            supports_vision: None,
         };
         assert!(build_model_client(&http, &provider, None).is_err());
         assert!(build_model_client(&http, &provider, Some("k".to_string())).is_ok());

@@ -704,6 +704,10 @@ pub struct ProviderConfig {
     /// `amazon.nova-micro-v1:0`). `model` is also accepted.
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Explicit vision input support override for inbound Telegram images.
+    /// When unset, a conservative model-name heuristic is used.
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
 }
 
 impl Default for ProviderConfig {
@@ -721,7 +725,41 @@ impl Default for ProviderConfig {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            supports_vision: None,
         }
+    }
+}
+
+impl Config {
+    /// Whether the configured provider model accepts image input. Explicit
+    /// `supports_vision` wins; otherwise the model name is matched against a
+    /// conservative list of known vision-capable families.
+    pub fn provider_supports_vision(&self) -> bool {
+        if let Some(explicit) = self.provider.supports_vision {
+            return explicit;
+        }
+        let model = self.provider.model.to_ascii_lowercase();
+        let kind = self.provider.kind.to_ascii_lowercase();
+        if kind == "gemini" {
+            return true;
+        }
+        [
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-4-turbo",
+            "gpt-5",
+            "claude",
+            "gemini",
+            "vision",
+            "pixtral",
+            "llava",
+            "qwen-vl",
+            "qwen2-vl",
+            "qwen2.5-vl",
+            "nova",
+        ]
+        .iter()
+        .any(|needle| model.contains(needle))
     }
 }
 
@@ -2290,6 +2328,7 @@ impl Config {
             fallbacks: Vec::new(),
             region: Some(bedrock.region),
             model_id: Some(bedrock.model_id),
+            supports_vision: None,
         };
         Ok(())
     }

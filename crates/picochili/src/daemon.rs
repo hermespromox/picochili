@@ -13,9 +13,9 @@ use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
     chunk_text, parse_callback_data, parse_retry_after, AlertPayload, AlertSink, BoxFuture,
     CallbackData, CallbackQuery, CallbackResponse, Clock, Command, DedupeStore, DurableOutbox,
-    DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind, Schedule,
-    Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle, StopToken,
-    TelegramApi, TelegramHandler, TelegramService, Tokens,
+    DurableRecord, Job, JobKind, MediaAttachment, MediaKind, MonitorService, Probe, ProbeOutcome,
+    RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState,
+    SpendCap, StopHandle, StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -52,6 +52,7 @@ use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_streaming, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
+use crate::voice_prefs::{VoiceMode, VoicePrefs};
 use crate::webui_web::build_webui_with_broker;
 
 #[derive(Debug)]
@@ -105,6 +106,7 @@ struct TurnRequest {
     prompt: String,
     session: Option<String>,
     notify: TurnNotify,
+    attachments: Option<pico_wire::attach::UserContent>,
 }
 
 #[derive(Debug)]
@@ -349,6 +351,8 @@ impl TelegramApi for BotApi {
 }
 
 struct DaemonTelegramHandler {
+    config: Config,
+    paths: RuntimePaths,
     turn_tx: mpsc::Sender<TurnRequest>,
     outbox_tx: mpsc::Sender<OutboxCommand>,
     chat_id: i64,
@@ -359,6 +363,50 @@ struct DaemonTelegramHandler {
     clarifications: Arc<ClarificationBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
+    voice_prefs: Arc<Mutex<VoicePrefs>>,
+}
+
+fn media_prompt(base: &str, caption: Option<&str>, reply_to: Option<&str>) -> String {
+    let mut out = match caption {
+        Some(caption) if !caption.trim().is_empty() => caption.trim().to_string(),
+        _ => base.to_string(),
+    };
+    if let Some(reply) = reply_to {
+        out.push_str("\n[reply to] ");
+        out.push_str(reply);
+    }
+    out
+}
+
+async fn queue_turn(
+    turn_tx: &mpsc::Sender<TurnRequest>,
+    outbox_tx: &mpsc::Sender<OutboxCommand>,
+    chat_id: i64,
+    request: TurnRequest,
+) {
+    match turn_tx.try_send(request) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {
+            let _ = enqueue_outbox(
+                outbox_tx,
+                chat_id,
+                "control:busy",
+                "PicoChili is busy: the turn queue is full. Health checks continue.",
+                false,
+            )
+            .await;
+        }
+        Err(TrySendError::Closed(_)) => {
+            let _ = enqueue_outbox(
+                outbox_tx,
+                chat_id,
+                "control:error",
+                "error: turn worker is unavailable",
+                false,
+            )
+            .await;
+        }
+    }
 }
 
 impl DaemonTelegramHandler {
@@ -405,13 +453,20 @@ impl TelegramHandler for DaemonTelegramHandler {
         let clarifications = self.clarifications.clone();
         let owner = self.broker.owner().to_string();
         let chat_id = self.chat_id;
+        let voice_mode = self
+            .voice_prefs
+            .lock()
+            .map(|p| p.get(&session))
+            .unwrap_or_default();
+        let voice_reply = voice_mode.voice_for_text(self.voice.configured());
         let request = TurnRequest {
             prompt: prompt.clone(),
             session: Some(session.clone()),
             notify: TurnNotify::TelegramOutbox {
                 chat_id: self.chat_id,
-                voice_reply: false,
+                voice_reply,
             },
+            attachments: None,
         };
         let turn_tx = self.turn_tx.clone();
         let outbox_tx = self.outbox_tx.clone();
@@ -429,23 +484,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                     enqueue_outbox(&outbox_tx, chat_id, "clarification:answer", reply, false).await;
                 return Ok(Vec::new());
             }
-            match turn_tx.try_send(request) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    let busy = "PicoChili is busy: the turn queue is full. Health checks continue.";
-                    let _ = enqueue_outbox(&outbox_tx, chat_id, "control:busy", busy, false).await;
-                }
-                Err(TrySendError::Closed(_)) => {
-                    let _ = enqueue_outbox(
-                        &outbox_tx,
-                        chat_id,
-                        "control:error",
-                        "error: turn worker is unavailable",
-                        false,
-                    )
-                    .await;
-                }
-            }
+            queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
             // Every reply is routed through the canonical durable outbox actor.
             Ok(Vec::new())
         })
@@ -458,6 +497,9 @@ impl TelegramHandler for DaemonTelegramHandler {
         let cancel_handle = self.active_cancel.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let config = self.config.clone();
+        let paths = self.paths.clone();
+        let voice_prefs = self.voice_prefs.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -503,8 +545,70 @@ impl TelegramHandler for DaemonTelegramHandler {
                 },
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help; extras: /voice on|off|auto, /send <path>"
+                        .to_string(),
                 ),
+                Command::Voice { arg } => {
+                    let current_mode = voice_prefs
+                        .lock()
+                        .map(|p| p.get(&current))
+                        .unwrap_or_default();
+                    match arg.as_deref() {
+                        None => (
+                            "control:voice",
+                            format!(
+                                "voice mode: {} (session {current}); use /voice on|off|auto",
+                                current_mode.as_str()
+                            ),
+                        ),
+                        Some(value) => match VoiceMode::parse(value) {
+                            Some(mode) => {
+                                let saved = voice_prefs
+                                    .lock()
+                                    .map_err(|_| "voice preference state unavailable".to_string())
+                                    .and_then(|mut prefs| prefs.set(&current, mode));
+                                match saved {
+                                    Ok(()) => (
+                                        "control:voice",
+                                        format!(
+                                            "voice mode set to {} (session {current})",
+                                            mode.as_str()
+                                        ),
+                                    ),
+                                    Err(err) => ("control:voice", format!("error: {err}")),
+                                }
+                            }
+                            None => (
+                                "control:voice",
+                                "usage: /voice on|off|auto".to_string(),
+                            ),
+                        },
+                    }
+                }
+                Command::Send { path } => match path {
+                    Some(rel) if !rel.trim().is_empty() => {
+                        let cfg = config.clone();
+                        let paths = paths.clone();
+                        let outbox = outbox_tx.clone();
+                        tokio::task::spawn_local(async move {
+                            let reply = match crate::run::build_tool_workspace(&cfg, &paths) {
+                                Ok(workspace) => crate::telegram_voice::send_outbound_file(
+                                    &cfg, &workspace, chat_id, &rel,
+                                )
+                                .await
+                                .unwrap_or_else(|err| format!("send failed: {err}")),
+                                Err(err) => format!("send failed: {}", err.message),
+                            };
+                            let _ = enqueue_outbox(&outbox, chat_id, "control:send", reply, false)
+                                .await;
+                        });
+                        ("control:send", String::new())
+                    }
+                    _ => (
+                        "control:send",
+                        "usage: /send <workspace-relative path>".to_string(),
+                    ),
+                },
                 Command::Unknown(name) => (
                     "control:unknown",
                     format!("unknown command /{name}; try /help"),
@@ -566,8 +670,13 @@ impl TelegramHandler for DaemonTelegramHandler {
         mime: &str,
     ) -> BoxFuture<'_, Result<Vec<String>, String>> {
         let voice = self.voice.clone();
-        let voice_replies = self.voice_replies && voice.configured();
         let session = self.current_session();
+        let mode = self
+            .voice_prefs
+            .lock()
+            .map(|p| p.get(&session))
+            .unwrap_or_default();
+        let voice_replies = mode.voice_for_voice(voice.configured(), self.voice_replies);
         let turn_tx = self.turn_tx.clone();
         let outbox_tx = self.outbox_tx.clone();
         let chat_id = self.chat_id;
@@ -618,30 +727,9 @@ impl TelegramHandler for DaemonTelegramHandler {
                     chat_id,
                     voice_reply: voice_replies,
                 },
+                attachments: None,
             };
-            match turn_tx.try_send(request) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    let _ = enqueue_outbox(
-                        &outbox_tx,
-                        chat_id,
-                        "control:busy",
-                        "PicoChili is busy: the turn queue is full. Health checks continue.",
-                        false,
-                    )
-                    .await;
-                }
-                Err(TrySendError::Closed(_)) => {
-                    let _ = enqueue_outbox(
-                        &outbox_tx,
-                        chat_id,
-                        "control:error",
-                        "error: turn worker is unavailable",
-                        false,
-                    )
-                    .await;
-                }
-            }
+            queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
             Ok(Vec::new())
         })
     }
@@ -655,6 +743,144 @@ impl TelegramHandler for DaemonTelegramHandler {
                 chat_id,
                 "voice:error",
                 "voice message could not be processed",
+                false,
+            )
+            .await;
+            Ok(None)
+        })
+    }
+
+    fn on_media(&mut self, media: MediaAttachment) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        let config = self.config.clone();
+        let paths = self.paths.clone();
+        let session = self.current_session();
+        let voice_mode = self
+            .voice_prefs
+            .lock()
+            .map(|p| p.get(&session))
+            .unwrap_or_default();
+        let voice_reply = voice_mode.voice_for_text(config.voice.configured());
+        let turn_tx = self.turn_tx.clone();
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        Box::pin(async move {
+            let now = now_unix();
+            let stored = crate::telegram_media::store_inbound_attachment(
+                &paths,
+                &media.bytes,
+                &media.mime,
+                &media.filename,
+                now,
+            );
+            let meta = match stored {
+                Ok(meta) => meta,
+                Err(err) => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        chat_id,
+                        "media:error",
+                        format!("media refused: {err}"),
+                        false,
+                    )
+                    .await;
+                    return Ok(Vec::new());
+                }
+            };
+            match media.kind {
+                MediaKind::Photo => {
+                    if !config.provider_supports_vision() {
+                        let _ = enqueue_outbox(
+                            &outbox_tx,
+                            chat_id,
+                            "media:unsupported",
+                            format!(
+                                "image received and stored as attachment {} but the configured model does not support image input; not forwarded",
+                                &meta.id[..16]
+                            ),
+                            false,
+                        )
+                        .await;
+                        return Ok(Vec::new());
+                    }
+                    let prompt = media_prompt(
+                        "[image]",
+                        media.caption.as_deref(),
+                        media.reply_to_text.as_deref(),
+                    );
+                    let attachment = crate::telegram_media::wire_attachment(&meta, &media.bytes);
+                    let content =
+                        crate::attachments_cli::build_user_content(&prompt, &[attachment]);
+                    let request = TurnRequest {
+                        prompt: prompt.clone(),
+                        session: Some(session),
+                        notify: TurnNotify::TelegramOutbox {
+                            chat_id,
+                            voice_reply,
+                        },
+                        attachments: content,
+                    };
+                    queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
+                }
+                MediaKind::Document => {
+                    let rel = match crate::telegram_media::write_workspace_inbox(
+                        &config,
+                        &meta.id,
+                        &media.filename,
+                        &media.bytes,
+                    ) {
+                        Ok(rel) => rel,
+                        Err(err) => {
+                            let _ = enqueue_outbox(
+                                &outbox_tx,
+                                chat_id,
+                                "media:error",
+                                format!("document could not be saved: {err}"),
+                                false,
+                            )
+                            .await;
+                            return Ok(Vec::new());
+                        }
+                    };
+                    let mut prompt = format!("[document] {} saved at {rel}", media.filename);
+                    if let Some(caption) = media
+                        .caption
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                    {
+                        prompt.push('\n');
+                        prompt.push_str(caption);
+                    }
+                    if let Some(reply) = media.reply_to_text.as_deref() {
+                        prompt.push_str("\n[reply to] ");
+                        prompt.push_str(reply);
+                    }
+                    let request = TurnRequest {
+                        prompt: prompt.clone(),
+                        session: Some(session),
+                        notify: TurnNotify::TelegramOutbox {
+                            chat_id,
+                            voice_reply,
+                        },
+                        attachments: None,
+                    };
+                    queue_turn(&turn_tx, &outbox_tx, chat_id, request).await;
+                }
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn on_media_error(&mut self, reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let outbox_tx = self.outbox_tx.clone();
+        let chat_id = self.chat_id;
+        let reason = reason.to_string();
+        Box::pin(async move {
+            let _ = enqueue_outbox(
+                &outbox_tx,
+                chat_id,
+                "media:error",
+                format!("media message could not be processed: {reason}"),
                 false,
             )
             .await;
@@ -760,6 +986,7 @@ impl ChatHandler for DaemonChatHandler {
             prompt: text.to_string(),
             session: Some(self.current_session()),
             notify: TurnNotify::ChatReply { reply: reply_tx },
+            attachments: None,
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
@@ -834,6 +1061,12 @@ impl ChatHandler for DaemonChatHandler {
                 },
                 Command::Help => {
                     "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                }
+                Command::Voice { .. } => {
+                    "voice preferences are managed from Telegram: /voice on|off|auto".to_string()
+                }
+                Command::Send { .. } => {
+                    "file sending is only available on Telegram: /send <path>".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
@@ -926,6 +1159,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         }
     };
     let mut handler = DaemonTelegramHandler {
+        config: config.clone(),
+        paths: paths.clone(),
         turn_tx,
         outbox_tx,
         chat_id: config.telegram.chat_id,
@@ -936,6 +1171,9 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         clarifications,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
+        voice_prefs: Arc::new(Mutex::new(VoicePrefs::open(
+            paths.data_dir.join("telegram-voice-prefs.json"),
+        ))),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1208,6 +1446,7 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                         prompt,
                         session: Some("scheduler".to_string()),
                         notify: TurnNotify::None,
+                        attachments: None,
                     };
                     turn_tx.try_send(request).map_err(|e| match e {
                         TrySendError::Full(_) => "turn queue is full".to_string(),
@@ -1421,7 +1660,7 @@ async fn run_turn_worker(
             _ => None,
         };
         let extras = TurnExtras {
-            attachments: None,
+            attachments: request.attachments.clone(),
             mcp: mcp.clone(),
             preconnected_mcp: true,
             channel: "daemon".to_string(),
@@ -2872,6 +3111,8 @@ successes_to_close = 4
             Path::new("/tmp/config.toml"),
         )));
         let mut handler = DaemonTelegramHandler {
+            config: config.clone(),
+            paths: paths.clone(),
             turn_tx,
             outbox_tx,
             chat_id: config.telegram.chat_id,
@@ -2882,6 +3123,9 @@ successes_to_close = 4
             clarifications: Arc::new(ClarificationBroker::new()),
             voice: config.voice.clone(),
             voice_replies: false,
+            voice_prefs: Arc::new(Mutex::new(VoicePrefs::open(
+                paths.data_dir.join("telegram-voice-prefs.json"),
+            ))),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();

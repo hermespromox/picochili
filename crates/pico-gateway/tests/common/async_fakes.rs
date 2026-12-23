@@ -2,8 +2,8 @@
 
 use pico_gateway::{
     AlertPayload, AlertSink, BoxFuture, CallbackQuery, CallbackResponse, CheckStatus, Clock,
-    Command, DedupeStore, Dimension, Probe, ProbeOutcome, RejectionKind, TelegramApi,
-    TelegramHandler,
+    Command, DedupeStore, Dimension, MediaAttachment, MediaKind, Probe, ProbeOutcome,
+    RejectionKind, TelegramApi, TelegramHandler,
 };
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -226,6 +226,8 @@ pub struct FakeHandler {
     pub callbacks: Vec<CallbackQuery>,
     pub callback_replies: VecDeque<Result<CallbackResponse, String>>,
     pub callback_errors: Vec<String>,
+    pub media: Vec<MediaAttachment>,
+    pub media_error_reasons: Vec<String>,
 }
 
 impl TelegramHandler for FakeHandler {
@@ -294,6 +296,26 @@ impl TelegramHandler for FakeHandler {
         Box::pin(async move {
             self.callback_errors.push(reason);
             Ok(CallbackResponse::alert("invalid or expired action"))
+        })
+    }
+
+    fn on_media(&mut self, media: MediaAttachment) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let kind = media.kind;
+            self.media.push(media);
+            let label = match kind {
+                MediaKind::Photo => "photo",
+                MediaKind::Document => "document",
+            };
+            Ok(vec![format!("media-ack:{label}")])
+        })
+    }
+
+    fn on_media_error(&mut self, reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let reason = reason.to_string();
+        Box::pin(async move {
+            self.media_error_reasons.push(reason.clone());
+            Ok(Some(format!("media error: {reason}")))
         })
     }
 }

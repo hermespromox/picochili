@@ -4,6 +4,24 @@ use crate::runtime::BoxFuture;
 use crate::telegram::{Command, RejectionKind};
 use serde_json::Value;
 
+/// Inbound media kind accepted from the owner chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Photo,
+    Document,
+}
+
+/// Downloaded inbound media handed to the handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaAttachment {
+    pub kind: MediaKind,
+    pub bytes: Vec<u8>,
+    pub filename: String,
+    pub mime: String,
+    pub caption: Option<String>,
+    pub reply_to_text: Option<String>,
+}
+
 /// Inline-keyboard callback query extracted from a Telegram update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackQuery {
@@ -191,5 +209,16 @@ pub trait TelegramHandler {
         _reason: &str,
     ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
         Box::pin(async { Ok(CallbackResponse::alert("invalid or expired action")) })
+    }
+
+    /// Handle an inbound photo or document after bounded download.
+    fn on_media(&mut self, _media: MediaAttachment) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["media messages are not supported".to_string()]) })
+    }
+
+    /// Called when inbound media is refused before or during download. Carries
+    /// a bounded reason without secrets.
+    fn on_media_error(&mut self, _reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(Some("media message could not be processed".to_string())) })
     }
 }

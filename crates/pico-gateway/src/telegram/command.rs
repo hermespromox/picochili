@@ -97,8 +97,18 @@ pub enum Command {
     Status,
     Cancel,
     New,
-    Resume { session: Option<String> },
+    Resume {
+        session: Option<String>,
+    },
     Help,
+    /// `/voice` query, or `/voice on|off|auto`.
+    Voice {
+        arg: Option<String>,
+    },
+    /// `/send <workspace-relative path>`.
+    Send {
+        path: Option<String>,
+    },
     Unknown(String),
 }
 
@@ -186,6 +196,22 @@ pub fn parse_command(text: &str) -> Option<Command> {
             },
         },
         "help" => Command::Help,
+        "voice" => Command::Voice {
+            arg: if rest.is_empty() {
+                None
+            } else if rest.len() <= 16 {
+                Some(rest.to_ascii_lowercase())
+            } else {
+                Some("invalid".to_string())
+            },
+        },
+        "send" => Command::Send {
+            path: if rest.is_empty() || rest.len() > 512 {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
         _ => Command::Unknown(name),
     };
     Some(cmd)
