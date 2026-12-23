@@ -1158,11 +1158,16 @@ impl TelegramHandler for DaemonTelegramHandler {
                         };
                     ("tasks:command".to_string(), reply)
                 }
-                Command::Update => {
-                    let text = tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                Command::Update { apply } => {
+                    let summary = if apply {
+                        crate::update::apply_summary_for_chat as fn() -> String
+                    } else {
+                        crate::update::check_summary_for_chat
+                    };
+                    let text = tokio::task::spawn_blocking(summary)
                         .await
                         .unwrap_or_else(|error| {
-                            format!("update check failed: {error} (system not modified)")
+                            format!("update failed: {error} (system not modified)")
                         });
                     ("control:update".to_string(), text)
                 }
@@ -2036,11 +2041,16 @@ impl ChatHandler for DaemonChatHandler {
                         Err(message) => message,
                     }
                 }
-                Command::Update => {
-                    tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                Command::Update { apply } => {
+                    let summary = if apply {
+                        crate::update::apply_summary_for_chat as fn() -> String
+                    } else {
+                        crate::update::check_summary_for_chat
+                    };
+                    tokio::task::spawn_blocking(summary)
                         .await
                         .unwrap_or_else(|error| {
-                            format!("update check failed: {error} (system not modified)")
+                            format!("update failed: {error} (system not modified)")
                         })
                 }
                 Command::ToolsList => broker.tools_report(None),

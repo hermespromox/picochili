@@ -64,8 +64,10 @@ picochili update --check --version v0.2.2        # explicit release tag
   `https://github.com/hermespromox/picochili/releases`
   (`PICOCHILI_UPDATE_BASE_URL` / `--base-url` override only with HTTPS).
 * **Chat `/update`** (Telegram and generic channels) and the TUI `/update`
-  command perform the read-only check only; they never apply an upgrade.
-  Restarting the service after `--apply` is a manual handoff.
+  command perform the read-only check by default; `/update apply` is an
+  explicit owner action that runs the same verified apply (checksum,
+  `<name>.previous` backup, atomic replace, `--version` health check, rollback
+  on failure). Restarting the service after an apply is a manual handoff.
 
 ## Reproducible memory/size regression gates
 

@@ -55,7 +55,7 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "update",
-        "Check for a safe update (never applies automatically)",
+        "Check for an update, or apply it with `/update apply` (verified checksum, health check, rollback)",
     ),
     ("voice", "Voice replies: /voice on|off|auto"),
     ("send", "Send a workspace file: /send <path>"),

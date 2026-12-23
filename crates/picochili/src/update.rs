@@ -596,6 +596,43 @@ pub fn check_summary_for_chat() -> String {
     }
 }
 
+/// Chat `/update apply`: check first and only download/replace when a newer
+/// asset is published. Explicit owner action; still verifies checksum, keeps
+/// the previous binary and rolls back on health-check failure.
+pub fn apply_summary(transport: &dyn UpdateTransport, base: &str, target: &Path) -> String {
+    match check_for_update(transport, base, None, target) {
+        Ok(report) if !report.update_available => format!(
+            "update: {} ({}) — up-to-date, nothing changed",
+            report.asset, report.tag
+        ),
+        Ok(report) => match apply_update(transport, base, None, target) {
+            Ok(applied) => format!(
+                "updated: {} ({} -> {}, sha256 {})\nprevious binary preserved: {}\nrestart the daemon/service to hand off to the new binary",
+                applied.target.display(),
+                report.tag,
+                applied.health,
+                applied.sha256,
+                applied.previous.display()
+            ),
+            Err(error) => format!("update failed: {error}"),
+        },
+        Err(error) => format!("update check failed: {error} (system not modified)"),
+    }
+}
+
+/// Chat `/update apply` wrapper used by the daemon and TUI.
+pub fn apply_summary_for_chat() -> String {
+    let current = std::env::current_exe().ok();
+    let Some(current) = current else {
+        return "update unavailable: cannot locate current executable".to_string();
+    };
+    let base = std::env::var(BASE_URL_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    apply_summary(&HttpsTransport, &base, &current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +863,25 @@ mod tests {
         let previous = tmp.path().join("picochili.previous");
         assert!(fs::read_to_string(&previous).unwrap().contains("0.2.2"));
         assert!(!tmp.path().join("picochili.staged").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_summary_up_to_date_does_not_touch_install_and_outdated_applies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("picochili");
+        make_script(&target, "echo picochili 0.9.9", 0o755);
+        let (transport, _) = fake_for(&target, "echo picochili 0.9.9");
+        let up_to_date = apply_summary(&transport, "https://example.invalid/releases", &target);
+        assert!(up_to_date.contains("up-to-date"), "{up_to_date}");
+        assert!(!tmp.path().join("picochili.previous").exists());
+
+        let (transport, _) = fake_for(&target, "echo picochili 0.9.10");
+        let applied = apply_summary(&transport, "https://example.invalid/releases", &target);
+        assert!(applied.contains("updated:"), "{applied}");
+        assert!(applied.contains("0.9.10"), "{applied}");
+        assert!(applied.contains("restart the daemon"), "{applied}");
+        assert!(fs::read_to_string(&target).unwrap().contains("0.9.10"));
     }
 
     #[cfg(unix)]
