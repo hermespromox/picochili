@@ -134,6 +134,13 @@ peak 3.71 MiB, 19/20 scenario checks (harness-only SIGTERM failure, verified
 clean when signalling the daemon pid directly). Notes: after a guest kernel panic
 (caused by earlier `sshd` OOM kills when staging binaries in `/tmp` tmpfs), durable
 state survived and `telegram-state.json` dedupe correctly ignored replayed updates.
+# Status and verification
+
+Native read-only process observability is described in [MONITORING.md](MONITORING.md):
+`status` tool, Telegram `/status`, and `picochili status --json` sample Linux
+procfs on demand without granting the model workspace access to `status.json`.
+Unknown token/cost fields remain unavailable, not zero.
+
 ## Wave v12–v13 (2026-12-22) — P2 integration, native SSH, dependency policy
 
 - **Dependency policy (v13)**: PicoChili code remains 100% Rust, standalone binary;

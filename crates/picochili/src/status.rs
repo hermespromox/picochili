@@ -15,6 +15,9 @@ pub struct StatusSnapshot {
     pub version: u32,
     pub running: bool,
     pub pid: u32,
+    /// Raw `/proc/<pid>/stat` start tick value to reject reused PIDs.
+    #[serde(default)]
+    pub process_start_ticks: Option<u64>,
     pub started_at: u64,
     pub updated_at: u64,
     pub config_path: String,
@@ -52,6 +55,10 @@ impl StatusSnapshot {
             version: STATUS_VERSION,
             running: true,
             pid: std::process::id(),
+            process_start_ticks: crate::monitoring::process_start_ticks(
+                Path::new("/proc"),
+                std::process::id(),
+            ),
             started_at: now,
             updated_at: now,
             config_path: config_path.display().to_string(),
@@ -98,10 +105,6 @@ pub fn read_status(path: &Path) -> Result<Option<StatusSnapshot>, String> {
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
-}
-
 #[derive(Debug)]
 pub enum StatusError {
     Config(ConfigError),
@@ -133,13 +136,35 @@ pub fn status_lines(
     let snapshot = read_status(&status_path).map_err(StatusError::Storage)?;
     let (effective_running, stale_pid) = match &snapshot {
         Some(snap) => {
-            let alive = snap.running && pid_alive(snap.pid);
+            let same_process = snap.process_start_ticks.is_some_and(|expected| {
+                crate::monitoring::process_start_ticks(Path::new("/proc"), snap.pid)
+                    == Some(expected)
+            });
+            let alive = snap.running && same_process;
             (alive, snap.running && !alive)
         }
         None => (false, false),
     };
+    let resource_metrics = if effective_running {
+        snapshot.as_ref().map(|snap| {
+            let metrics = crate::monitoring::collect_from_proc(Path::new("/proc"), snap.pid);
+            crate::monitoring::report_json(
+                &metrics,
+                Some(now_unix().saturating_sub(snap.started_at)),
+                crate::monitoring::active_subagents(&data_dir),
+                crate::monitoring::tracked_usage(&data_dir),
+            )
+        })
+    } else {
+        None
+    };
     let state_label = if effective_running {
         "running"
+    } else if snapshot
+        .as_ref()
+        .is_some_and(|s| s.running && s.process_start_ticks.is_none())
+    {
+        "daemon_unverified (legacy snapshot without process identity)"
     } else if stale_pid {
         "daemon_not_running (stale pid)"
     } else {
@@ -154,6 +179,7 @@ pub fn status_lines(
         value["running"] = json!(effective_running);
         value["state"] = json!(state_label);
         value["status_path"] = json!(status_path.display().to_string());
+        value["resource_metrics"] = json!(resource_metrics);
         if let Some(label) = &provider_label {
             if value
                 .get("active_provider")
@@ -166,6 +192,23 @@ pub fn status_lines(
         return Ok(vec![value.to_string()]);
     }
     let mut lines = vec![format!("state: {state_label}")];
+    if let Some(metrics) = resource_metrics.as_ref() {
+        let metric = |key: &str| {
+            metrics
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .map_or_else(|| "unavailable".to_string(), |v| v.to_string())
+        };
+        lines.push(format!(
+            "process: rss={} KiB peak={} KiB system_available={} KiB cpu={} ms uptime={} s active_subagents={}",
+            metric("ram_rss_kib"),
+            metric("ram_peak_kib"),
+            metric("system_mem_available_kib"),
+            metric("cpu_time_ms"),
+            metric("uptime_seconds"),
+            metric("active_subagents")
+        ));
+    }
     if let Some(label) = &provider_label {
         lines.push(format!("provider: {label}"));
     }

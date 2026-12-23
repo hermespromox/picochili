@@ -666,9 +666,7 @@ pub fn build_tool_workspace(config: &Config, paths: &RuntimePaths) -> Result<Wor
     .with_policy(Policy::allow_tools(ToolName::ALL))
     .with_owner(config.telegram.owner_id.to_string())
     .with_search(std::sync::Arc::new(search))
-    .with_status(|| {
-        "picochili: local status available; monitoring state is in status.json".to_string()
-    });
+    .with_status(|| crate::monitoring::self_report().to_string());
     Ok(workspace)
 }
 

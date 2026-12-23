@@ -132,7 +132,16 @@ impl AgentTools {
 
     /// Scope child agent runs to the current session.
     pub fn set_session(&mut self, session: impl Into<String>) {
-        self.session = Some(session.into());
+        let session = session.into();
+        if let Some(paths) = &self.paths {
+            let data_dir = paths.data_dir.clone();
+            let owner = self.owner.clone();
+            let scoped_session = session.clone();
+            self.workspace.set_status(move || {
+                crate::monitoring::session_report(&data_dir, &scoped_session, &owner).to_string()
+            });
+        }
+        self.session = Some(session);
     }
 
     /// Share the daemon's child agent-run registry with this tool set.

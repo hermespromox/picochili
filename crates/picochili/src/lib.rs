@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod memory_cli;
 pub mod memory_tool;
 pub mod migrate;
+pub mod monitoring;
 pub mod ops;
 pub mod orchestra_tool;
 pub mod paths;

@@ -813,7 +813,13 @@ impl TelegramHandler for DaemonTelegramHandler {
         let voice_prefs = self.voice_prefs.clone();
         Box::pin(async move {
             let (incident, reply): (String, String) = match command {
-                Command::Status => ("control:status".to_string(), summary),
+                Command::Status => (
+                    "control:status".to_string(),
+                    format!(
+                        "{summary}\n{}",
+                        crate::monitoring::status_brief_scoped(&data_dir, &current, &owner)
+                    ),
+                ),
                 Command::Agents(cmd) => {
                     let reply = match &agents {
                         Some(manager) => {
@@ -1933,7 +1939,10 @@ impl ChatHandler for DaemonChatHandler {
         let paths = self.paths.clone();
         Box::pin(async move {
             let reply = match command {
-                Command::Status => summary,
+                Command::Status => format!(
+                    "{summary}\n{}",
+                    crate::monitoring::status_brief_scoped(&config.data_dir, &current, &owner)
+                ),
                 Command::Agents(cmd) => match &agents {
                     Some(manager) => crate::agent_runs::handle_agents_command_text(
                         manager, &owner, &current, &cmd,

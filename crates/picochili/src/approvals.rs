@@ -586,6 +586,14 @@ impl GatedWorkspace {
     pub fn policy(&self) -> &pico_tools::policy::Policy {
         self.inner.policy()
     }
+
+    /// Scope status metrics after the caller has identified the owner/session.
+    pub fn set_status<F>(&mut self, status: F)
+    where
+        F: Fn() -> String + 'static,
+    {
+        self.inner.set_status(status);
+    }
 }
 
 /// Validate terminal arguments before queuing an approval and produce the

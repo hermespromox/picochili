@@ -353,6 +353,14 @@ impl Workspace {
         self
     }
 
+    /// Replace the read-only status reporter once a turn's session is known.
+    pub fn set_status<F>(&mut self, status: F)
+    where
+        F: Fn() -> String + 'static,
+    {
+        self.status = Arc::new(status);
+    }
+
     pub fn with_registry(mut self, registry: ToolRegistry) -> Self {
         self.registry = registry;
         self
