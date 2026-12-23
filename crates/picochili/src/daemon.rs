@@ -11,10 +11,11 @@ use pico_agent::CancelToken;
 use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
-    chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
-    DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
-    Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
-    StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens,
+    chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command,
+    CommandFeatures, DedupeStore, DurableOutbox, DurableRecord, Job, JobKind, MonitorService,
+    Probe, ProbeOutcome, RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService,
+    SchedulerState, SpendCap, StopHandle, StopToken, TelegramApi, TelegramHandler, TelegramService,
+    Tokens,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -271,10 +272,13 @@ impl TelegramApi for BotApi {
         })
     }
 
-    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+    fn set_my_commands(
+        &self,
+        commands: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), String>> {
         let bot = self.bot.clone();
         Box::pin(async move {
-            bot.set_my_commands()
+            bot.set_my_commands_list(&commands)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -423,6 +427,13 @@ impl TelegramHandler for DaemonTelegramHandler {
                     }
                     ("control:new", format!("new session: {fresh}"))
                 }
+                Command::Reset => {
+                    let fresh = generate_session_id("telegram");
+                    if let Ok(mut guard) = session_handle.lock() {
+                        *guard = fresh.clone();
+                    }
+                    ("control:reset", format!("reset session: {fresh}"))
+                }
                 Command::Resume { session } => match session {
                     Some(id) => match validate_session_id(&id) {
                         Ok(()) => {
@@ -437,7 +448,22 @@ impl TelegramHandler for DaemonTelegramHandler {
                 },
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    pico_gateway::command_help_text(&CommandFeatures::default(), None),
+                ),
+                Command::HelpTopic(topic) => (
+                    "control:help",
+                    pico_gateway::command_help_text(&CommandFeatures::default(), Some(&topic)),
+                ),
+                Command::Start => (
+                    "control:start",
+                    format!(
+                        "PicoChili {} ready. Send a message to start a turn, or /help for commands.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                ),
+                Command::Version => (
+                    "control:version",
+                    format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -714,6 +740,13 @@ impl ChatHandler for DaemonChatHandler {
                     }
                     format!("new session: {fresh}")
                 }
+                Command::Reset => {
+                    let fresh = generate_session_id(&channel_name);
+                    if let Ok(mut guard) = session_handle.lock() {
+                        *guard = fresh.clone();
+                    }
+                    format!("reset session: {fresh}")
+                }
                 Command::Resume { session } => match session {
                     Some(id) => match validate_session_id(&id) {
                         Ok(()) => {
@@ -726,9 +759,15 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
-                Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                Command::Help => pico_gateway::command_help_text(&CommandFeatures::default(), None),
+                Command::HelpTopic(topic) => {
+                    pico_gateway::command_help_text(&CommandFeatures::default(), Some(&topic))
                 }
+                Command::Start => format!(
+                    "PicoChili {} ready. Send a message to start a turn, or /help for commands.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                Command::Version => format!("PicoChili version {}", env!("CARGO_PKG_VERSION")),
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))
@@ -841,8 +880,10 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         }
     };
     status_update(&status, |s| s.telegram_polling = true);
-    // Publish the bot command menu (best effort; polling works without it).
-    if let Err(err) = api.set_my_commands().await {
+    // Publish the bot command menu from the typed registry (best effort;
+    // polling works without it).
+    let menu = pico_gateway::command_menu_entries(&CommandFeatures::default());
+    if let Err(err) = api.set_my_commands(menu).await {
         eprintln!("telegram setMyCommands failed: {err}");
     }
     loop {
@@ -2723,6 +2764,8 @@ successes_to_close = 4
 mod bot_menu_tests {
     #[test]
     fn published_telegram_menu_matches_supported_commands() {
+        let features = pico_gateway::CommandFeatures::default();
+        let menu = pico_gateway::command_menu_entries(&features);
         for (name, description) in pico_wire::telegram::BOT_COMMANDS {
             assert!(!description.is_empty(), "{name} needs a description");
             let cmd = pico_gateway::telegram::command::parse_command(&format!("/{name}"))
@@ -2735,5 +2778,12 @@ mod bot_menu_tests {
         assert!(pico_wire::telegram::BOT_COMMANDS
             .iter()
             .any(|(n, _)| *n == "status"));
+        // The wire default table and the gateway registry stay in sync.
+        let registry: Vec<(String, String)> = menu;
+        let wire: Vec<(String, String)> = pico_wire::telegram::BOT_COMMANDS
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+        assert_eq!(registry, wire, "BOT_COMMANDS drifted from command registry");
     }
 }

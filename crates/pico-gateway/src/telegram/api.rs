@@ -16,8 +16,12 @@ pub trait TelegramApi {
 
     fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>>;
 
-    /// Publish the bot command menu (best effort; default is a no-op).
-    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+    /// Publish the bot command menu from the typed registry (best effort;
+    /// default is a no-op).
+    fn set_my_commands(
+        &self,
+        _commands: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 

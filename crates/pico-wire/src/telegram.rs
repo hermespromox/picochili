@@ -5,14 +5,18 @@ use serde_json::{json, Value};
 use crate::client::{error_for_status, parse_json_body, HttpClient};
 use crate::error::HttpError;
 
-/// Commands published to Telegram via `setMyCommands` (name, description).
-/// Must stay in sync with the gateway's `/command` parser.
+/// Default commands published to Telegram via `setMyCommands` (name,
+/// description) when no registry list is supplied. The gateway's typed
+/// registry is the source of truth; a sync test keeps this table aligned.
 pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ("status", "Daemon status and active session"),
     ("new", "Start a new session"),
+    ("reset", "Reset the conversation (start a fresh session)"),
     ("resume", "Resume a session: /resume <id>"),
     ("cancel", "Cancel the active turn"),
-    ("help", "Show available commands"),
+    ("help", "Show available commands or help for one topic"),
+    ("start", "Show the bot introduction and commands"),
+    ("version", "Show the PicoChili version"),
 ];
 
 /// Telegram Bot API client bound to one bot token.
@@ -115,12 +119,16 @@ impl Bot {
         .await
     }
 
-    /// Publish the bot command menu shown in Telegram clients.
-    pub async fn set_my_commands(&self) -> Result<Value, HttpError> {
+    /// Publish an explicit command menu (name, description) via
+    /// `setMyCommands`.
+    pub async fn set_my_commands_list(
+        &self,
+        commands: &[(String, String)],
+    ) -> Result<Value, HttpError> {
         self.post(
             "setMyCommands",
             json!({
-                "commands": BOT_COMMANDS
+                "commands": commands
                     .iter()
                     .map(|(command, description)| json!({
                         "command": command,
@@ -130,5 +138,14 @@ impl Bot {
             }),
         )
         .await
+    }
+
+    /// Publish the default bot command menu shown in Telegram clients.
+    pub async fn set_my_commands(&self) -> Result<Value, HttpError> {
+        let commands: Vec<(String, String)> = BOT_COMMANDS
+            .iter()
+            .map(|(command, description)| (command.to_string(), description.to_string()))
+            .collect();
+        self.set_my_commands_list(&commands).await
     }
 }

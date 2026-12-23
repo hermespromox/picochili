@@ -378,3 +378,10 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-03 / issue #3 (typed Telegram command registry)
+
+- `pico-gateway::telegram::command`: typed registry (`COMMANDS`, `CommandSpec`, `CommandHandler`, `CommandCapability`, `CommandFeatures`) with names, aliases, argument usage, compact help, capability gates and lazy `menu_entries`/`help_text`. Added `/start`, `/version`, `/reset`, `/help [topic]`; existing `/status /new /resume /cancel /help` and their parsing preserved. Unknown names are bounded/sanitized; malformed commands get a safe explanation.
+- `setMyCommands` menu is built from the registry at daemon startup (`Bot::set_my_commands_list`, `TelegramApi::set_my_commands` takes the list); `pico-wire::telegram::BOT_COMMANDS` remains as the default table and is sync-tested against the registry.
+- `/start`, `/help`, `/version`, `/reset` answer without an LLM call and without mutating session history; owner/chat authorization still runs before dispatch (`telegram_service` tests cover unauthorized `/start` and `/cmd@botname`).
+- Tests: registry duplicate name/alias rejection, undocumented/unhandled rejection, menu sync, legacy help prefix, bounded malformed commands. Binary/RSS unchanged (static metadata only; no new deps).
