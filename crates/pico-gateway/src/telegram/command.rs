@@ -27,6 +27,10 @@ pub enum Command {
     Skills {
         args: String,
     },
+    ToolsList,
+    ToolsShow {
+        name: String,
+    },
     Unknown(String),
 }
 
@@ -135,7 +139,63 @@ pub fn parse_command(text: &str) -> Option<Command> {
         "skills" => Command::Skills {
             args: rest.to_string(),
         },
+        "tools" => parse_tools_command(rest),
         _ => Command::Unknown(name),
     };
     Some(cmd)
+}
+
+/// Parse `/tools`, `/tools list` or `/tools show <name>`.
+fn parse_tools_command(rest: &str) -> Command {
+    let mut parts = rest.split_whitespace();
+    match parts.next() {
+        None => Command::ToolsList,
+        Some("list") if parts.next().is_none() => Command::ToolsList,
+        Some("show") => {
+            let Some(name) = parts.next() else {
+                return Command::Unknown("tools".to_string());
+            };
+            if parts.next().is_some()
+                || name.len() > 128
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Command::Unknown("tools".to_string());
+            }
+            Command::ToolsShow {
+                name: name.to_string(),
+            }
+        }
+        Some(_) => Command::Unknown("tools".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_commands_parse_list_and_show() {
+        assert_eq!(parse_command("/tools"), Some(Command::ToolsList));
+        assert_eq!(parse_command("/tools list"), Some(Command::ToolsList));
+        assert_eq!(
+            parse_command("/tools@bot show read_file"),
+            Some(Command::ToolsShow {
+                name: "read_file".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/tools show ../bad"),
+            Some(Command::Unknown("tools".to_string()))
+        );
+        assert_eq!(
+            parse_command("/tools show a b"),
+            Some(Command::Unknown("tools".to_string()))
+        );
+        assert_eq!(
+            parse_command("/tools bogus"),
+            Some(Command::Unknown("tools".to_string()))
+        );
+    }
 }

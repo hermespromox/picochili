@@ -138,8 +138,9 @@ RSS in the 95 MiB reference VM.
 | Sessions | segmented versioned JSONL store, checksums, chunking, recovery/quarantine, offset index rebuild, reverse recent turns, paged keyword search, summaries |
 | Context | stable identity, tool schemas, MEMORY.md/USER.md (8 KiB), skill catalog (8 KiB paged), active skill body (32 KiB), summary, recent complete turns, reserved output tokens; visible truncation notices |
 | Memory | Hermes-compatible `MEMORY.md` / `USER.md`, add/replace/remove with revision checks, atomic writes |
-| Skills | `SKILL.md` discovery, catalog paging, pending diffs, versioned approve, rollback, imported skills inactive until reviewed |
-| Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
+| Skills | `SKILL.md` discovery, catalog paging, pending diffs, versioned approve, rollback, imported skills inactive until reviewed; minimal versioned manifest (`index.json` local mirror, checksum, capabilities, compatibility) with `skills search\|inspect\|install\|update\|remove`, dry-run, symlink/traversal/hash/oversize rejection, offline/local behaviour and unreviewed plugin assets kept inactive |
+| Tools | `read_file`, `list_dir`, `session_search`, `status`, `write_file`, `patch_file`, `content_search` (workspace-confined, symlink-safe, secret/device denial, approval binding) |
+| Tools — registry & developer | typed metadata/diagnostics via `picochili tools list\|show` and Telegram `/tools [list\|show <name>]`; `[tools] disabled`; declarative bounded `[[tools.pipeline]]` (no eval); `content_search`, enabled-only read-only `git_status`/`git_diff` and owner-approved `run_preset` build/test presets (argv only, timeout, bounded output) |
 | Tools — web & terminal | `web_fetch` / `web_search` (SSRF guard on literal IPs, 16 KiB cap; Searxng or Brave backend), sandboxed `terminal` (argv allowlist, no shell, confined cwd, timeout, output cap) — owner approval |
 | Tools — SSH | `ssh_exec` via `russh` + `ring`: strict `known_hosts` (unknown / mismatch / `@revoked` refused pre-connect, never accept-on-first-use), 0600 key file, single exec channel, bounded stdout/stderr, 15 s timeout, owner approval |
 | Office documents | `document_read` extracts PDF (text layer), DOCX, XLSX, plus text/markdown/JSON/CSV/HTML; in-memory zip/PDF readers with caps and zip-slip refusals |
@@ -158,7 +159,7 @@ RSS in the 95 MiB reference VM.
 | Web UI | single-page inline chat + tools panel + approval buttons (`[webui]`), secret-protected, served by the built-in loopback HTTP server |
 | OAuth | device-code (`xai-oauth`) and authorization-code + PKCE S256 (`openai-codex`) flows, loopback callback listener, 0600 token store, refresh |
 | Setup | `picochili setup` wizard: interactive or `--non-interactive` (`PICOCHILI_*` env), validates everything, writes 0600 config + secret files atomically, then runs doctor |
-| Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
+| Telegram | `/status`, `/cancel`, `/new`, `/resume`, `/tools [list\|show <name>]`, `/help`, `/approve <nonce>`, `/deny <nonce>`; edited/group/unauthorized ignored; dedupe before offset advance |
 | Other channels (v4) | Discord, Slack, Mattermost, Matrix polling clients (`[channels.*]` in config): same commands, owner+chat filter, durable per-channel dedupe/cursor, UTF-8 safe chunking (3900 B) |
 | Channels (v5) | Webhook-driven: WhatsApp Cloud, Twilio SMS, Google Chat, LINE, Teams (Bot Framework) — bounded loopback HTTP webhook server with shared secret; polling/TCP: ntfy, IRC, Email (IMAP 993 + SMTP 465/587) |
 | Providers (v5) | 34 OpenAI-compatible presets (openrouter, deepseek, xai, groq, mistral, together, ollama, lmstudio, alibaba, fireworks, huggingface, minimax, nvidia, nous, novita, upstage, xiaomi, zai, …) + `anthropic` + `gemini`; `openai-codex` uses the built-in PKCE login; `bedrock` is a first-class provider (SigV4); `vertex` and `azure-foundry` native auth are detected but not implemented |
@@ -177,6 +178,8 @@ picochili daemon --config /etc/picochili/config.toml
 picochili status --json
 picochili sessions list | sessions show <id>
 picochili skills list | skills show <name> | skills run <name> | skills diff <id> | skills approve <id> | skills rollback <name> | skills propose <name> <file>
+picochili skills search <query> [--page N] [--limit N] | inspect <name> | install|update|remove <name> [--dry-run]
+picochili tools list | show <name>
 picochili tasks list|show|add|run|resume|abandon
 picochili memory show | add|replace|edit|forget <text> | index | search "query" | recall "query"
 picochili voice transcribe FILE | voice speak "text" --out FILE [--force]

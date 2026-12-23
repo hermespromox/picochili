@@ -416,6 +416,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let compact_config = self.config.clone();
         let compact_paths = self.paths.clone();
         let owner = self.config.telegram.owner_id.to_string();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -496,9 +497,13 @@ impl TelegramHandler for DaemonTelegramHandler {
                     };
                     ("control:streaming", reply)
                 }
+                Command::ToolsList => ("control:tools", broker.tools_report(None)),
+                Command::ToolsShow { name } => {
+                    ("control:tools", broker.tools_report(Some(&name)))
+                }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
                         .to_string(),
                 ),
                 Command::Compact => {
@@ -525,7 +530,11 @@ impl TelegramHandler for DaemonTelegramHandler {
                     ("control:memory", text)
                 }
                 Command::Skills { args } => {
-                    let text = match crate::skills_cli::handle_command(&compact_paths, &args) {
+                    let text = match crate::skills_cli::handle_command(
+                        &compact_config,
+                        &compact_paths,
+                        &args,
+                    ) {
                         Ok(lines) => lines.join("\n"),
                         Err(err) => format!("skills failed: {err}"),
                     };
@@ -783,6 +792,7 @@ impl ChatHandler for DaemonChatHandler {
         let compact_config = self.config.clone();
         let compact_paths = self.paths.clone();
         let owner = self.config.telegram.owner_id.to_string();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -823,8 +833,10 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::ToolsList => broker.tools_report(None),
+                Command::ToolsShow { name } => broker.tools_report(Some(&name)),
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /compact /memory /skills /tools [list|show <name>]"
                         .to_string()
                 }
                 Command::Verbose { .. } => {
@@ -848,7 +860,11 @@ impl ChatHandler for DaemonChatHandler {
                     Ok(lines) => lines.join("\n"),
                     Err(err) => format!("memory failed: {err}"),
                 },
-                Command::Skills { args } => match crate::skills_cli::handle_command(&compact_paths, &args) {
+                Command::Skills { args } => match crate::skills_cli::handle_command(
+                    &compact_config,
+                    &compact_paths,
+                    &args,
+                ) {
                     Ok(lines) => lines.join("\n"),
                     Err(err) => format!("skills failed: {err}"),
                 },

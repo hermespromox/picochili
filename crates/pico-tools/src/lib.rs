@@ -18,12 +18,15 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod devtools;
 pub mod documents;
 pub mod memory;
 pub mod office;
 pub mod pending;
+pub mod pipeline;
 pub mod policy;
 pub mod probe;
+pub mod registry;
 pub mod schema;
 pub mod skill;
 pub mod ssh;

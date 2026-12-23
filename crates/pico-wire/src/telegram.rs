@@ -17,6 +17,10 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "Set progress verbosity: /verbose off|summary|tools",
     ),
     ("streaming", "Toggle live progress edits: /streaming on|off"),
+    (
+        "tools",
+        "List or inspect available tools: /tools show <name>",
+    ),
     ("help", "Show available commands"),
 ];
 
