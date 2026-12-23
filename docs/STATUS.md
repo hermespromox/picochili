@@ -378,3 +378,10 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-06 / issue #6 (Telegram inline approvals and clarifications)
+
+- `pico-wire::telegram::Bot`: `send_message_with_keyboard` (InlineKeyboardMarkup), `answer_callback_query`, `edit_message_text`, `inline_keyboard_markup`.
+- `pico-gateway::telegram`: `callback_query` updates validated (owner, private chat, size, 64-byte callback data), dispatched to `TelegramHandler::on_callback`, always acknowledged; malformed payloads route to `on_callback_error` with an alert and no raw data echoed. `PendingCallbacks` is a bounded (128) TTL (300 s) one-shot map bound to owner + chat + session + action digest; callback ids are 16-hex hashes and never expose nonces.
+- `picochili::approvals`: `ApprovalBroker` emits keyboard notices delivered immediately through a bounded notifier channel (text-outbox fallback), resolves approve/deny callbacks with one-shot/digest/session checks, and `ClarificationBroker` adds bounded TTL clarification questions with inline choice callbacks plus typed-text fallback wired into the Telegram handler. Safe formatting helpers escape HTML/MarkdownV2 and keep plain-text UTF-16 chunking for model output.
+- Tests: callback parser/registry, gateway callback dispatch/ack/edit/dedupe/unauthorized/oversized, broker one-shot/deny/replay/wrong owner-chat-session/expiry, clarification callback/typed/expiry, mock Bot API inline-keyboard approval round trip + replay alert. Real Bot API not exercised.

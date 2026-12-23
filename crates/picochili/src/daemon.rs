@@ -11,10 +11,11 @@ use pico_agent::CancelToken;
 use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
-    chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
-    DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
-    Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
-    StopToken, TelegramApi, TelegramHandler, TelegramService, Tokens,
+    chunk_text, parse_callback_data, parse_retry_after, AlertPayload, AlertSink, BoxFuture,
+    CallbackData, CallbackQuery, CallbackResponse, Clock, Command, DedupeStore, DurableOutbox,
+    DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind, Schedule,
+    Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle, StopToken,
+    TelegramApi, TelegramHandler, TelegramService, Tokens,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -37,7 +38,7 @@ use crate::adapters::{
     GoogleChatSender, IrcChatApi, LineSender, NtfyChatApi, SmsSender, TeamsSender,
     WebhookChannelKind, WhatsAppCloudSender, WEBHOOK_MESSAGE_QUEUE,
 };
-use crate::approvals::{ApprovalBroker, WriteGate};
+use crate::approvals::{ApprovalBroker, ApprovalNotice, ClarificationBroker, WriteGate};
 use crate::config::{
     ChannelConfig, Config, EmailChannelConfig, GoogleChatConfig, HostConfig, IrcChannelConfig,
     LineConfig, NtfyConfig, SmsConfig, TeamsConfig, WhatsAppCloudConfig,
@@ -296,6 +297,55 @@ impl TelegramApi for BotApi {
         let file_path = file_path.to_string();
         Box::pin(async move { media.download_file(&file_path, max_bytes).await })
     }
+
+    fn answer_callback_query(
+        &self,
+        callback_query_id: &str,
+        text: Option<&str>,
+        show_alert: bool,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let bot = self.bot.clone();
+        let id = callback_query_id.to_string();
+        let text = text.map(str::to_string);
+        Box::pin(async move {
+            bot.answer_callback_query(&id, text.as_deref(), show_alert)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        Box::pin(async move {
+            bot.edit_message_text(chat_id, message_id, &text, true)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn send_message_with_keyboard(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: Vec<Vec<(String, String)>>,
+        reply_to_message_id: Option<i64>,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        Box::pin(async move {
+            bot.send_message_with_keyboard(chat_id, &text, &buttons, reply_to_message_id)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
 }
 
 struct DaemonTelegramHandler {
@@ -306,6 +356,7 @@ struct DaemonTelegramHandler {
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    clarifications: Arc<ClarificationBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
 }
@@ -351,9 +402,12 @@ impl TelegramHandler for DaemonTelegramHandler {
     fn on_text(&mut self, text: &str) -> BoxFuture<'_, Result<Vec<String>, String>> {
         let prompt = text.to_string();
         let session = self.current_session();
+        let clarifications = self.clarifications.clone();
+        let owner = self.broker.owner().to_string();
+        let chat_id = self.chat_id;
         let request = TurnRequest {
-            prompt,
-            session: Some(session),
+            prompt: prompt.clone(),
+            session: Some(session.clone()),
             notify: TurnNotify::TelegramOutbox {
                 chat_id: self.chat_id,
                 voice_reply: false,
@@ -361,8 +415,20 @@ impl TelegramHandler for DaemonTelegramHandler {
         };
         let turn_tx = self.turn_tx.clone();
         let outbox_tx = self.outbox_tx.clone();
-        let chat_id = self.chat_id;
         Box::pin(async move {
+            // Typed-text fallback: when a clarification is pending for this
+            // session, route the owner's reply to it instead of starting a turn.
+            if let Some(answer) =
+                clarifications.resolve_typed(&owner, chat_id, &session, &prompt, now_unix())
+            {
+                let reply = match answer {
+                    Ok(text) => text,
+                    Err(err) => format!("clarification failed: {err}"),
+                };
+                let _ =
+                    enqueue_outbox(&outbox_tx, chat_id, "clarification:answer", reply, false).await;
+                return Ok(Vec::new());
+            }
             match turn_tx.try_send(request) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -595,6 +661,46 @@ impl TelegramHandler for DaemonTelegramHandler {
             Ok(None)
         })
     }
+
+    fn on_callback(
+        &mut self,
+        query: CallbackQuery,
+    ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
+        let broker = self.broker.clone();
+        let clarifications = self.clarifications.clone();
+        let outbox_tx = self.outbox_tx.clone();
+        let owner = broker.owner().to_string();
+        let session = self.current_session();
+        let chat_id = self.chat_id;
+        let now = now_unix();
+        Box::pin(async move {
+            let outcome = match parse_callback_data(&query.data) {
+                CallbackData::Approve { id } | CallbackData::Deny { id } => broker
+                    .resolve_callback(&owner, chat_id, &session, &id, now)
+                    .map(|text| ("approval processed", text)),
+                CallbackData::Clarification { id, .. } => clarifications
+                    .resolve_callback(&owner, chat_id, &session, &id, now)
+                    .map(|text| ("clarification answered", text)),
+                CallbackData::Invalid => Err("invalid action".to_string()),
+            };
+            match outcome {
+                Ok((status, detail)) => {
+                    let _ = enqueue_outbox(&outbox_tx, chat_id, "callback:approval", detail, false)
+                        .await;
+                    Ok(CallbackResponse {
+                        ack_text: Some(status.to_string()),
+                        show_alert: false,
+                        edit_message: Some(status.to_string()),
+                        reply: None,
+                    })
+                }
+                Err(err) => Ok(CallbackResponse::alert(format!(
+                    "action failed: {}",
+                    pico_gateway::truncate_utf16(&err, 160)
+                ))),
+            }
+        })
+    }
 }
 
 /// Command/turn/approval handler shared by generic chat channels. Unlike the
@@ -777,6 +883,7 @@ struct TelegramTaskArgs {
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
     broker: Arc<ApprovalBroker>,
+    clarifications: Arc<ClarificationBroker>,
     stop: StopToken,
 }
 
@@ -791,6 +898,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         active_cancel,
         status,
         broker,
+        clarifications,
         stop,
     } = args;
     let mut stop = stop;
@@ -825,6 +933,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         active_cancel,
         status: status.clone(),
         broker,
+        clarifications,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
     };
@@ -1318,6 +1427,9 @@ async fn run_turn_worker(
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
         };
+        if let Some(session) = &request.session {
+            broker.set_session(session);
+        }
         let result = execute_turn_streaming(
             &config,
             &paths,
@@ -1334,7 +1446,49 @@ async fn run_turn_worker(
         }
         // Stop the typing indicator before reporting the result.
         drop(activity);
+        let keyboard_notices = broker.drain_keyboard_notices();
+        for notice in &keyboard_notices {
+            match &telegram_bot {
+                Some(bot) => {
+                    if let Err(err) = bot
+                        .send_message_with_keyboard(
+                            notice.chat_id,
+                            &notice.text,
+                            &notice.buttons,
+                            None,
+                        )
+                        .await
+                    {
+                        eprintln!("notice: approval keyboard delivery failed: {err}");
+                        let _ = enqueue_outbox(
+                            &outbox_tx,
+                            notice.chat_id,
+                            format!("approval:{}", notice.nonce),
+                            notice.text.clone(),
+                            false,
+                        )
+                        .await;
+                    }
+                }
+                None => {
+                    let _ = enqueue_outbox(
+                        &outbox_tx,
+                        notice.chat_id,
+                        format!("approval:{}", notice.nonce),
+                        notice.text.clone(),
+                        false,
+                    )
+                    .await;
+                }
+            }
+        }
         for (chat_id, notice) in broker.drain_notices() {
+            if keyboard_notices
+                .iter()
+                .any(|k| k.chat_id == chat_id && k.text == notice)
+            {
+                continue;
+            }
             let _ = enqueue_outbox(
                 &outbox_tx,
                 chat_id,
@@ -2156,10 +2310,50 @@ async fn run_daemon_async(
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+    let clarifications = Arc::new(ClarificationBroker::new());
     let refresher =
         crate::semantic_refresh::SemanticRefresher::from_config(&config, &paths).map(Arc::new);
 
     let mut handles = Vec::new();
+    if let Some(notice_bot) = bot.clone() {
+        let (notice_tx, mut notice_rx) = mpsc::channel::<ApprovalNotice>(32);
+        broker.set_notifier(notice_tx);
+        let outbox_tx = outbox_tx.clone();
+        let notice_stop = stop_token.clone();
+        handles.push(tokio::task::spawn_local(async move {
+            let mut notice_stop = notice_stop;
+            loop {
+                tokio::select! {
+                    _ = notice_stop.stopped() => break,
+                    maybe = notice_rx.recv() => {
+                        let Some(notice) = maybe else { break; };
+                        match notice_bot
+                            .send_message_with_keyboard(
+                                notice.chat_id,
+                                &notice.text,
+                                &notice.buttons,
+                                None,
+                            )
+                            .await
+                        {
+                            Ok(_) => {}
+                            Err(err) => {
+                                eprintln!("notice: approval keyboard delivery failed: {err}");
+                                let _ = enqueue_outbox(
+                                    &outbox_tx,
+                                    notice.chat_id,
+                                    format!("approval:{}", notice.nonce),
+                                    notice.text,
+                                    false,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+            }
+        }));
+    }
 
     if config.tasks.auto_resume {
         let cfg = config.clone();
@@ -2233,6 +2427,7 @@ async fn run_daemon_async(
         let session = session.clone();
         let active_cancel = active_cancel.clone();
         let telegram_broker = broker.clone();
+        let telegram_clarifications = clarifications.clone();
         handles.push(tokio::task::spawn_local(run_telegram_task(
             TelegramTaskArgs {
                 config: cfg,
@@ -2244,6 +2439,7 @@ async fn run_daemon_async(
                 active_cancel,
                 status,
                 broker: telegram_broker,
+                clarifications: telegram_clarifications,
                 stop,
             },
         )));
@@ -2683,6 +2879,7 @@ successes_to_close = 4
             active_cancel: Arc::new(Mutex::new(None)),
             status,
             broker: broker.clone(),
+            clarifications: Arc::new(ClarificationBroker::new()),
             voice: config.voice.clone(),
             voice_replies: false,
         };

@@ -3,16 +3,24 @@
 
 pub mod activity;
 pub mod api;
+pub mod callbacks;
 pub mod chunk;
 pub mod command;
+pub mod format;
 pub mod service;
 
-pub use api::{DedupeStore, TelegramApi, TelegramHandler};
+pub use api::{CallbackQuery, CallbackResponse, DedupeStore, TelegramApi, TelegramHandler};
+pub use callbacks::{
+    CallbackAction, CallbackBinding, CallbackError, PendingCallbacks, ResolvedCallback,
+    CALLBACK_TTL_SECS, MAX_PENDING_CALLBACKS,
+};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
-    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
-    MAX_APPROVAL_NONCE_BYTES,
+    approve_callback_data, clarification_callback_data, deny_callback_data, parse_approval_command,
+    parse_callback_data, parse_command, ApprovalCommand, ApprovalParse, CallbackData, Command,
+    CALLBACK_ID_LEN, MAX_APPROVAL_NONCE_BYTES, MAX_CALLBACK_DATA_BYTES,
 };
+pub use format::{bold_html, escape_html, escape_markdown_v2, safe_plain_chunks, truncate_utf16};
 pub use service::{DeliveryReport, PollReport, TelegramService};
 
 use serde::{Deserialize, Serialize};

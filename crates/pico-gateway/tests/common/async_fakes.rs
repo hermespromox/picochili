@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
 use pico_gateway::{
-    AlertPayload, AlertSink, BoxFuture, CheckStatus, Clock, Command, DedupeStore, Dimension, Probe,
-    ProbeOutcome, RejectionKind, TelegramApi, TelegramHandler,
+    AlertPayload, AlertSink, BoxFuture, CallbackQuery, CallbackResponse, CheckStatus, Clock,
+    Command, DedupeStore, Dimension, Probe, ProbeOutcome, RejectionKind, TelegramApi,
+    TelegramHandler,
 };
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -40,7 +41,12 @@ pub struct FakeApi {
     pub download_results: Mutex<Option<Result<Vec<u8>, String>>>,
     pub get_file_calls: Mutex<Vec<String>>,
     pub download_calls: Mutex<Vec<(String, usize)>>,
+    pub callback_answers: Mutex<Vec<(String, Option<String>, bool)>>,
+    pub edits: Mutex<Vec<(i64, i64, String)>>,
+    pub keyboards: Mutex<Vec<KeyboardCall>>,
 }
+
+pub type KeyboardCall = (i64, String, Vec<Vec<(String, String)>>);
 
 impl FakeApi {
     pub fn push_updates(&self, result: Result<Vec<Value>, String>) {
@@ -123,6 +129,47 @@ impl TelegramApi for FakeApi {
         };
         Box::pin(async move { result })
     }
+
+    fn answer_callback_query(
+        &self,
+        callback_query_id: &str,
+        text: Option<&str>,
+        show_alert: bool,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        self.callback_answers.lock().unwrap().push((
+            callback_query_id.to_string(),
+            text.map(str::to_string),
+            show_alert,
+        ));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        self.edits
+            .lock()
+            .unwrap()
+            .push((chat_id, message_id, text.to_string()));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn send_message_with_keyboard(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: Vec<Vec<(String, String)>>,
+        _reply_to_message_id: Option<i64>,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        self.keyboards
+            .lock()
+            .unwrap()
+            .push((chat_id, text.to_string(), buttons));
+        Box::pin(async { Ok(json!({"ok": true})) })
+    }
 }
 
 #[derive(Default)]
@@ -176,6 +223,9 @@ pub struct FakeHandler {
     pub voices: Vec<(usize, String, String)>,
     pub voice_replies: VecDeque<Vec<String>>,
     pub voice_errors: Vec<String>,
+    pub callbacks: Vec<CallbackQuery>,
+    pub callback_replies: VecDeque<Result<CallbackResponse, String>>,
+    pub callback_errors: Vec<String>,
 }
 
 impl TelegramHandler for FakeHandler {
@@ -221,6 +271,29 @@ impl TelegramHandler for FakeHandler {
         Box::pin(async move {
             self.voice_errors.push(reason.clone());
             Ok(Some(format!("voice error: {reason}")))
+        })
+    }
+
+    fn on_callback(
+        &mut self,
+        query: CallbackQuery,
+    ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
+        Box::pin(async move {
+            self.callbacks.push(query);
+            self.callback_replies
+                .pop_front()
+                .unwrap_or_else(|| Ok(CallbackResponse::ack("ok")))
+        })
+    }
+
+    fn on_callback_error(
+        &mut self,
+        reason: &str,
+    ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
+        let reason = reason.to_string();
+        Box::pin(async move {
+            self.callback_errors.push(reason);
+            Ok(CallbackResponse::alert("invalid or expired action"))
         })
     }
 }

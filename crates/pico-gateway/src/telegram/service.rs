@@ -1,9 +1,11 @@
 //! Async long-poll Telegram service built on the pure parsing/chunking logic.
 
-use super::api::{DedupeStore, TelegramApi, TelegramHandler};
+use super::api::{CallbackQuery, CallbackResponse, DedupeStore, TelegramApi, TelegramHandler};
+use super::format::truncate_utf16;
 use super::{
-    chunk_text, parse_approval_command, parse_command, utf16_len, ApprovalCommand, ApprovalParse,
-    Command, IgnoreReason, RejectionKind, UpdateStatus,
+    chunk_text, parse_approval_command, parse_callback_data, parse_command, utf16_len,
+    ApprovalCommand, ApprovalParse, CallbackData, Command, IgnoreReason, RejectionKind,
+    UpdateStatus, MAX_CALLBACK_DATA_BYTES,
 };
 use crate::clock::Clock;
 use crate::outbox::durable::{DurableRecord, Outbox as DurableOutbox};
@@ -42,6 +44,10 @@ enum Verdict {
         file_id: String,
         filename: String,
         mime: String,
+    },
+    AcceptCallback {
+        query: CallbackQuery,
+        parsed: CallbackData,
     },
 }
 
@@ -155,6 +161,12 @@ impl TelegramService {
         if update.get("edited_message").is_some_and(|v| !v.is_null()) {
             return Verdict::Ignore(IgnoreReason::EditedMessage);
         }
+        if let Some(cq) = update
+            .get("callback_query")
+            .filter(|v| v.is_object() && !v.is_null())
+        {
+            return self.classify_callback(update, cq);
+        }
         let Some(msg) = update.get("message").filter(|v| !v.is_null()) else {
             return Verdict::Ignore(IgnoreReason::NoMessage);
         };
@@ -200,6 +212,62 @@ impl TelegramService {
             text: text.to_string(),
             command: parse_command(text),
             approval: parse_approval_command(text),
+        }
+    }
+
+    fn classify_callback(&self, update: &Value, cq: &Value) -> Verdict {
+        let Some(message) = cq.get("message").filter(|v| v.is_object()) else {
+            return Verdict::Ignore(IgnoreReason::NoMessage);
+        };
+        let chat = message.get("chat");
+        let chat_type = chat
+            .and_then(|c| c.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if chat_type != "private" {
+            return Verdict::Ignore(IgnoreReason::GroupChat);
+        }
+        let user_id = cq
+            .get("from")
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_i64);
+        let chat_id = chat.and_then(|c| c.get("id")).and_then(Value::as_i64);
+        if user_id != Some(self.owner_user_id) || chat_id != Some(self.owner_chat_id) {
+            return Verdict::Reject(RejectionKind::Unauthorized);
+        }
+        let encoded_len = serde_json::to_vec(update)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
+        if encoded_len > self.max_update_bytes {
+            return Verdict::Reject(RejectionKind::Oversized);
+        }
+        let Some(id) = cq
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+        else {
+            return Verdict::Ignore(IgnoreReason::NoMessage);
+        };
+        let Some(message_id) = message.get("message_id").and_then(Value::as_i64) else {
+            return Verdict::Ignore(IgnoreReason::NoMessage);
+        };
+        let Some(data) = cq.get("data").and_then(Value::as_str) else {
+            return Verdict::Reject(RejectionKind::Oversized);
+        };
+        if data.len() > MAX_CALLBACK_DATA_BYTES {
+            return Verdict::Reject(RejectionKind::Oversized);
+        }
+        let parsed = parse_callback_data(data);
+        Verdict::AcceptCallback {
+            query: CallbackQuery {
+                id: id.to_string(),
+                data: data.to_string(),
+                user_id: self.owner_user_id,
+                chat_id: self.owner_chat_id,
+                message_id,
+            },
+            parsed,
         }
     }
 
@@ -352,6 +420,52 @@ impl TelegramService {
                             .collect(),
                     };
                     for reply in replies {
+                        for chunk in chunk_text(&reply, super::TELEGRAM_MAX_UTF16) {
+                            outbox
+                                .enqueue(
+                                    self.owner_chat_id,
+                                    format!("tg-update:{update_id}"),
+                                    chunk,
+                                    now,
+                                )
+                                .map_err(|e| format!("outbox enqueue failed: {e:?}"))?;
+                            replies_enqueued += 1;
+                        }
+                    }
+                    statuses.push(UpdateStatus::Executed {
+                        update_id,
+                        command: None,
+                    });
+                }
+                Verdict::AcceptCallback { query, parsed } => {
+                    dedupe.record_seen(update_id).await?;
+                    dedupe.set_offset(update_id + 1).await?;
+                    next_offset = Some(update_id + 1);
+                    let response = match parsed {
+                        CallbackData::Invalid => handler
+                            .on_callback_error("invalid payload")
+                            .await
+                            .unwrap_or_else(|_| CallbackResponse::alert("invalid action")),
+                        _ => match handler.on_callback(query.clone()).await {
+                            Ok(response) => response,
+                            Err(_) => CallbackResponse::alert("action failed"),
+                        },
+                    };
+                    // Always acknowledge the callback so Telegram clients stop
+                    // the spinner, even when the action failed closed.
+                    let ack = response
+                        .ack_text
+                        .as_deref()
+                        .map(|text| truncate_utf16(text, 200));
+                    let _ = api
+                        .answer_callback_query(&query.id, ack.as_deref(), response.show_alert)
+                        .await;
+                    if let Some(edited) = response.edit_message {
+                        let _ = api
+                            .edit_message_text(query.chat_id, query.message_id, &edited)
+                            .await;
+                    }
+                    if let Some(reply) = response.reply {
                         for chunk in chunk_text(&reply, super::TELEGRAM_MAX_UTF16) {
                             outbox
                                 .enqueue(

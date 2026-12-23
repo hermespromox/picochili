@@ -135,6 +135,9 @@ struct TelegramMock {
     server: TestServer,
     queue: Arc<Mutex<Vec<Value>>>,
     sends: Arc<Mutex<Vec<(i64, String)>>>,
+    markups: Arc<Mutex<Vec<(i64, String, Value)>>>,
+    callback_answers: Arc<Mutex<Vec<Value>>>,
+    edits: Arc<Mutex<Vec<Value>>>,
     voice_sends: Arc<Mutex<Vec<String>>>,
 }
 
@@ -142,9 +145,15 @@ impl TelegramMock {
     async fn start() -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Value>::new()));
         let sends = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
+        let markups = Arc::new(Mutex::new(Vec::<(i64, String, Value)>::new()));
+        let callback_answers = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let edits = Arc::new(Mutex::new(Vec::<Value>::new()));
         let voice_sends = Arc::new(Mutex::new(Vec::<String>::new()));
         let queue_h = queue.clone();
         let sends_h = sends.clone();
+        let markups_h = markups.clone();
+        let callback_answers_h = callback_answers.clone();
+        let edits_h = edits.clone();
         let voice_sends_h = voice_sends.clone();
         let server = TestServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
             ("POST", path) if path.ends_with("/getUpdates") => {
@@ -166,7 +175,28 @@ impl TelegramMock {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
                 let chat_id = body["chat_id"].as_i64().unwrap_or(0);
                 let text = body["text"].as_str().unwrap_or("").to_string();
+                if let Some(markup) = body.get("reply_markup") {
+                    if markup.get("inline_keyboard").is_some() {
+                        markups_h
+                            .lock()
+                            .unwrap()
+                            .push((chat_id, text.clone(), markup.clone()));
+                    }
+                }
                 sends_h.lock().unwrap().push((chat_id, text));
+                MockResponse::json(
+                    200,
+                    json!({"ok": true, "result": {"message_id": 1}}).to_string(),
+                )
+            }
+            ("POST", path) if path.ends_with("/answerCallbackQuery") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                callback_answers_h.lock().unwrap().push(body);
+                MockResponse::json(200, json!({"ok": true, "result": true}).to_string())
+            }
+            ("POST", path) if path.ends_with("/editMessageText") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                edits_h.lock().unwrap().push(body);
                 MockResponse::json(
                     200,
                     json!({"ok": true, "result": {"message_id": 1}}).to_string(),
@@ -209,6 +239,9 @@ impl TelegramMock {
             server,
             queue,
             sends,
+            markups,
+            callback_answers,
+            edits,
             voice_sends,
         }
     }
@@ -228,6 +261,76 @@ impl TelegramMock {
 
     fn push_owner(&self, update_id: i64, text: &str) {
         self.push(update_id, 42, 77, text);
+    }
+
+    fn push_callback(&self, update_id: i64, data: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "callback_query": {
+                "id": format!("cbq-{update_id}"),
+                "from": {"id": 42},
+                "chat_instance": "-1",
+                "data": data,
+                "message": {
+                    "message_id": 500 + update_id,
+                    "from": {"id": 1},
+                    "chat": {"id": 77, "type": "private"},
+                    "date": 1,
+                    "text": "approval required"
+                }
+            }
+        }));
+    }
+
+    #[allow(dead_code)]
+    fn push_photo(&self, update_id: i64, caption: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "message": {
+                "message_id": update_id,
+                "from": {"id": 42},
+                "chat": {"id": 77, "type": "private"},
+                "date": 1,
+                "caption": caption,
+                "photo": [
+                    {"file_id": "photo-small", "file_unique_id": "p1", "width": 10, "height": 10, "file_size": 4},
+                    {"file_id": "photo-large", "file_unique_id": "p2", "width": 20, "height": 20, "file_size": 4}
+                ]
+            }
+        }));
+    }
+
+    #[allow(dead_code)]
+    fn push_document(&self, update_id: i64, file_name: &str, caption: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "message": {
+                "message_id": update_id,
+                "from": {"id": 42},
+                "chat": {"id": 77, "type": "private"},
+                "date": 1,
+                "caption": caption,
+                "document": {
+                    "file_id": "doc-file-1",
+                    "file_unique_id": "d1",
+                    "file_name": file_name,
+                    "mime_type": "text/plain",
+                    "file_size": 4
+                }
+            }
+        }));
+    }
+
+    fn markups(&self) -> Vec<(i64, String, Value)> {
+        self.markups.lock().unwrap().clone()
+    }
+
+    fn callback_answers(&self) -> Vec<Value> {
+        self.callback_answers.lock().unwrap().clone()
+    }
+
+    fn edits(&self) -> Vec<Value> {
+        self.edits.lock().unwrap().clone()
     }
 
     fn push_voice(&self, update_id: i64) {
@@ -978,6 +1081,112 @@ async fn daemon_startup_auto_resumes_interrupted_and_paused_tasks() {
         |text| text.contains("PicoChili state=running"),
     )
     .await;
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_inline_keyboard_approval_callback_executes_once() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let args =
+        json!({"path": "button-approved.txt", "content": "button approved body\n"}).to_string();
+    let (provider, _model_calls) = model_server(responses(vec![
+        sse_response(sse_tool_call("call_write_button", "write_file", &args)),
+        sse_response(sse_text("Button approval flow complete.")),
+    ]))
+    .await;
+    write_config(&fx, &telegram.server, &provider);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_owner(1000, "Please write button-approved.txt");
+
+    // Approval notice carries inline keyboard buttons and is delivered while
+    // the turn is still running (broker notifier, not the outbox actor).
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let (callback_data, prompt_text) = loop {
+        if let Some((_, text, markup)) = telegram.markups().into_iter().next() {
+            let buttons = markup["inline_keyboard"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let row = buttons
+                .first()
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(approve) = row
+                .iter()
+                .find(|b| b["text"].as_str() == Some("Approve"))
+                .and_then(|b| b["callback_data"].as_str())
+            {
+                break (approve.to_string(), text);
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for inline keyboard approval notice");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(prompt_text.contains("/approve "), "{prompt_text}");
+    assert!(!fx.workspace.join("button-approved.txt").exists());
+
+    telegram.push_callback(1001, &callback_data);
+    wait_until("button approval executed", Duration::from_secs(12), || {
+        fx.workspace.join("button-approved.txt").exists()
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(fx.workspace.join("button-approved.txt")).unwrap(),
+        "button approved body\n"
+    );
+    wait_for_send(
+        &telegram,
+        "button approval confirmation",
+        Duration::from_secs(12),
+        |text| text.contains("approved"),
+    )
+    .await;
+    let answers = telegram.callback_answers();
+    assert!(
+        answers.iter().any(|a| a["callback_query_id"] == "cbq-1001"),
+        "callback must be acknowledged: {answers:?}"
+    );
+    assert!(
+        telegram
+            .edits()
+            .iter()
+            .any(|e| e["message_id"].as_i64() == Some(1501)),
+        "approval message must be edited: {:?}",
+        telegram.edits()
+    );
+
+    // Replaying the same button payload (new update id) fails closed: the
+    // callback is acknowledged with an alert and no second action executes.
+    telegram.push_callback(1002, &callback_data);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let answers = telegram.callback_answers();
+        if answers.len() >= 2 {
+            let replay = answers.last().unwrap();
+            let text = replay["text"].as_str().unwrap_or("");
+            assert!(
+                text.contains("failed") || text.contains("already"),
+                "unexpected replay ack: {replay}"
+            );
+            assert_eq!(replay["show_alert"], json!(true));
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for replay callback acknowledgement");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(fx.workspace.join("button-approved.txt")).unwrap(),
+        "button approved body\n"
+    );
 
     daemon.shutdown().await;
 }
