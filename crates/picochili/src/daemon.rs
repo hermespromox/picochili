@@ -2666,6 +2666,11 @@ successes_to_close = 4
             result_bytes: 0,
             attempts: 0,
             request_id: None,
+            pending_steer: Vec::new(),
+            last_steer_seq: 0,
+            checkpoint_ref: None,
+            resumed: 0,
+            spec: None,
         };
         store
             .put(&make("run-active", AgentRunStatus::Running))

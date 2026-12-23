@@ -10,12 +10,14 @@
 //! tool (`delegate` / `subagent`) is never exposed to, or executable from, a
 //! sub-agent even if it appears in `allowed_tools`.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::stream::{
@@ -36,7 +38,7 @@ pub const MAX_SUBAGENT_TURNS: u32 = 8;
 pub const DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES: usize = 8192;
 
 /// Static description of a delegated sub-agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubAgentSpec {
     pub name: String,
     pub system_prompt: String,
@@ -107,6 +109,147 @@ pub struct SubAgentResult {
     pub turns: u32,
     pub tool_calls: u32,
     pub stopped: SubAgentStop,
+}
+
+/// Maximum queued steering messages per child.
+pub const MAX_STEER_MESSAGES: usize = 4;
+/// Maximum byte length of one steering message.
+pub const MAX_STEER_MESSAGE_BYTES: usize = 2048;
+/// Maximum serialized size of a continuation checkpoint.
+pub const MAX_CHECKPOINT_BYTES: usize = 128 * 1024;
+/// Maximum number of tool calls tracked as pending in a checkpoint.
+pub const MAX_CHECKPOINT_PENDING_CALLS: usize = 16;
+
+/// One steering message queued for a child. `seq` makes delivery idempotent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerMessage {
+    pub seq: u64,
+    pub text: String,
+}
+
+/// Bounded, thread-safe mailbox of steering messages. Steering only adds
+/// plain user-content text at a safe boundary; it can never change the tool
+/// allowlist, write gate or any other policy.
+#[derive(Debug, Clone, Default)]
+pub struct SteerMailbox {
+    inner: Arc<Mutex<VecDeque<SteerMessage>>>,
+}
+
+impl SteerMailbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&self, seq: u64, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("steer message must not be empty".to_string());
+        }
+        if text.len() > MAX_STEER_MESSAGE_BYTES {
+            return Err(format!(
+                "steer message exceeds {MAX_STEER_MESSAGE_BYTES} bytes"
+            ));
+        }
+        let mut queue = self
+            .inner
+            .lock()
+            .map_err(|_| "steer mailbox lock poisoned".to_string())?;
+        if queue.len() >= MAX_STEER_MESSAGES {
+            return Err(format!(
+                "steer mailbox is full (max {MAX_STEER_MESSAGES} messages)"
+            ));
+        }
+        queue.push_back(SteerMessage {
+            seq,
+            text: text.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Take every queued message. Delivery is at-most-once per push: after
+    /// draining, the same message is not delivered again.
+    pub fn drain(&self) -> Vec<SteerMessage> {
+        match self.inner.lock() {
+            Ok(mut queue) => queue.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|queue| queue.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A tool call announced by the model whose result was not yet recorded at
+/// the last checkpoint. On continuation it is marked as not replayed instead
+/// of being executed again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingToolCall {
+    pub id: String,
+    pub name: String,
+}
+
+/// Explicit last safe checkpoint of a child agent. Continuation starts from
+/// this message history with a fresh bounded budget.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubAgentCheckpoint {
+    pub messages: Vec<Value>,
+    pub turns: u32,
+    pub tool_calls: u32,
+    pub pending_calls: Vec<PendingToolCall>,
+    pub delivered_steer_seq: u64,
+    pub resumed: u32,
+    #[serde(default)]
+    pub last_tool: Option<String>,
+}
+
+/// Control surface for one controlled child run: cancellation, steering,
+/// deadline and optional resume checkpoint.
+#[derive(Clone)]
+pub struct RunControl {
+    pub cancel: CancelToken,
+    pub steer: SteerMailbox,
+    pub deadline: Option<tokio::time::Instant>,
+    pub resume: Option<SubAgentCheckpoint>,
+}
+
+impl Default for RunControl {
+    fn default() -> Self {
+        Self {
+            cancel: CancelToken::new(),
+            steer: SteerMailbox::new(),
+            deadline: None,
+            resume: None,
+        }
+    }
+}
+
+impl RunControl {
+    pub fn new(cancel: CancelToken) -> Self {
+        Self {
+            cancel,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_steer(mut self, steer: SteerMailbox) -> Self {
+        self.steer = steer;
+        self
+    }
+
+    pub fn with_deadline(mut self, deadline: tokio::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub fn with_resume(mut self, checkpoint: SubAgentCheckpoint) -> Self {
+        self.resume = Some(checkpoint);
+        self
+    }
 }
 
 /// Delegation budget shared between a parent and its sub-agents via
@@ -282,33 +425,145 @@ impl SubAgentRunner {
         executor: &mut dyn ToolExecutor,
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> SubAgentResult {
+        let control = RunControl::new(self.cancel.clone());
+        self.run_controlled(
+            spec,
+            task,
+            client,
+            executor,
+            &control,
+            &mut |_| {},
+            &mut |_| {},
+            on_event,
+        )
+        .await
+    }
+
+    /// Run one sub-agent conversation with explicit cancellation, steering,
+    /// deadline and optional continuation checkpoint hooks. Checkpoints are
+    /// emitted at safe iteration boundaries (before a model call and around
+    /// every tool dispatch) so a continuation never replays an interrupted or
+    /// already completed irreversible tool call.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_controlled(
+        &self,
+        spec: &SubAgentSpec,
+        task: &str,
+        client: &dyn ModelClient,
+        executor: &mut dyn ToolExecutor,
+        control: &RunControl,
+        on_checkpoint: &mut dyn FnMut(&SubAgentCheckpoint),
+        on_steer: &mut dyn FnMut(u64),
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> SubAgentResult {
         let max_turns = spec.max_turns.min(MAX_SUBAGENT_TURNS);
+        let (mut messages, base_turns, base_tool_calls, mut delivered_steer_seq, resumed) =
+            match control.resume.clone() {
+                Some(checkpoint) => {
+                    let mut messages = checkpoint.messages;
+                    let mut pending = checkpoint.pending_calls;
+                    pending.truncate(MAX_CHECKPOINT_PENDING_CALLS);
+                    for call in &pending {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": format!(
+                                "tool `{}` was interrupted before its result was recorded; it was not replayed",
+                                call.name
+                            ),
+                        }));
+                    }
+                    if !pending.is_empty() {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": "Continue from the last checkpoint without replaying interrupted tool calls.",
+                        }));
+                    }
+                    (
+                        messages,
+                        checkpoint.turns,
+                        checkpoint.tool_calls,
+                        checkpoint.delivered_steer_seq,
+                        checkpoint.resumed.saturating_add(1),
+                    )
+                }
+                None => (
+                    vec![
+                        json!({"role": "system", "content": spec.system_prompt}),
+                        json!({"role": "user", "content": task}),
+                    ],
+                    0u32,
+                    0u32,
+                    0u64,
+                    0u32,
+                ),
+            };
         let mut turns = 0u32;
         let mut tool_calls = 0u32;
         let mut last_text = String::new();
-        let mut messages = vec![
-            json!({"role": "system", "content": spec.system_prompt}),
-            json!({"role": "user", "content": task}),
-        ];
+        let mut last_tool: Option<String> = None;
 
         let mut filtered = FilteredToolExecutor::new(executor, &spec.allowed_tools);
         let tools = openai_tool_schemas(&filtered.specs());
 
         loop {
-            if self.cancel.is_cancelled() {
-                return finish(spec, &last_text, turns, tool_calls, SubAgentStop::Cancelled);
+            if control.cancel.is_cancelled() {
+                return finish(
+                    spec,
+                    &last_text,
+                    base_turns + turns,
+                    base_tool_calls + tool_calls,
+                    SubAgentStop::Cancelled,
+                );
+            }
+            // Steering takes effect at this safe boundary as plain user
+            // content; it cannot alter the allowlist or write gate.
+            for message in control.steer.drain() {
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!("[steer] {}", message.text),
+                }));
+                delivered_steer_seq = delivered_steer_seq.max(message.seq);
+                on_steer(message.seq);
+            }
+            if control
+                .deadline
+                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            {
+                return finish(
+                    spec,
+                    &last_text,
+                    base_turns + turns,
+                    base_tool_calls + tool_calls,
+                    SubAgentStop::Error("deadline exceeded".to_string()),
+                );
             }
             if turns >= max_turns {
-                return finish(spec, &last_text, turns, tool_calls, SubAgentStop::MaxTurns);
+                return finish(
+                    spec,
+                    &last_text,
+                    base_turns + turns,
+                    base_tool_calls + tool_calls,
+                    SubAgentStop::MaxTurns,
+                );
             }
+            on_checkpoint(&build_checkpoint(
+                &messages,
+                base_turns + turns,
+                base_tool_calls + tool_calls,
+                &[],
+                delivered_steer_seq,
+                resumed,
+                last_tool.as_deref(),
+            ));
             match self.consume_turn() {
                 Ok(true) => {}
                 Ok(false) => {
                     return finish(
                         spec,
                         &last_text,
-                        turns,
-                        tool_calls,
+                        base_turns + turns,
+                        base_tool_calls + tool_calls,
                         SubAgentStop::BudgetExhausted,
                     )
                 }
@@ -316,29 +571,67 @@ impl SubAgentRunner {
                     return finish(
                         spec,
                         &last_text,
-                        turns,
-                        tool_calls,
+                        base_turns + turns,
+                        base_tool_calls + tool_calls,
                         SubAgentStop::Error(message),
                     )
                 }
             }
             turns += 1;
 
-            let response = match call_model(client, &messages, &tools, &self.cancel, on_event).await
-            {
-                Ok(response) => response,
-                Err(CallFailure::Cancelled) => {
-                    return finish(spec, &last_text, turns, tool_calls, SubAgentStop::Cancelled)
-                }
-                Err(CallFailure::Error(message)) => {
-                    return finish(
-                        spec,
-                        &last_text,
-                        turns,
-                        tool_calls,
-                        SubAgentStop::Error(message),
-                    )
-                }
+            let call = call_model(client, &messages, &tools, &control.cancel, on_event);
+            let response = match control.deadline {
+                Some(deadline) => match tokio::time::timeout_at(deadline, call).await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(CallFailure::Cancelled)) => {
+                        return finish(
+                            spec,
+                            &last_text,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
+                            SubAgentStop::Cancelled,
+                        )
+                    }
+                    Ok(Err(CallFailure::Error(message))) => {
+                        return finish(
+                            spec,
+                            &last_text,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
+                            SubAgentStop::Error(message),
+                        )
+                    }
+                    Err(_) => {
+                        return finish(
+                            spec,
+                            &last_text,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
+                            SubAgentStop::Error("deadline exceeded".to_string()),
+                        )
+                    }
+                },
+                None => match call.await {
+                    Ok(response) => response,
+                    Err(CallFailure::Cancelled) => {
+                        return finish(
+                            spec,
+                            &last_text,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
+                            SubAgentStop::Cancelled,
+                        )
+                    }
+                    Err(CallFailure::Error(message)) => {
+                        return finish(
+                            spec,
+                            &last_text,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
+                            SubAgentStop::Error(message),
+                        )
+                    }
+                },
             };
 
             if !response.text.is_empty() {
@@ -350,7 +643,13 @@ impl SubAgentRunner {
                     "role": "assistant",
                     "content": response.text,
                 }));
-                return finish(spec, &last_text, turns, tool_calls, SubAgentStop::Completed);
+                return finish(
+                    spec,
+                    &last_text,
+                    base_turns + turns,
+                    base_tool_calls + tool_calls,
+                    SubAgentStop::Completed,
+                );
             }
 
             let tool_calls_json: Vec<Value> = response
@@ -373,9 +672,48 @@ impl SubAgentRunner {
                 "tool_calls": tool_calls_json,
             }));
 
+            // Record every announced call as pending before any dispatch, so
+            // a crash during a tool never causes replay on continuation.
+            let mut pending: Vec<PendingToolCall> = response
+                .tool_calls
+                .iter()
+                .take(MAX_CHECKPOINT_PENDING_CALLS)
+                .map(|call| PendingToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                })
+                .collect();
+            on_checkpoint(&build_checkpoint(
+                &messages,
+                base_turns + turns,
+                base_tool_calls + tool_calls,
+                &pending,
+                delivered_steer_seq,
+                resumed,
+                last_tool.as_deref(),
+            ));
+
             for call in &response.tool_calls {
-                if self.cancel.is_cancelled() {
-                    return finish(spec, &last_text, turns, tool_calls, SubAgentStop::Cancelled);
+                if control.cancel.is_cancelled() {
+                    return finish(
+                        spec,
+                        &last_text,
+                        base_turns + turns,
+                        base_tool_calls + tool_calls,
+                        SubAgentStop::Cancelled,
+                    );
+                }
+                if control
+                    .deadline
+                    .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                {
+                    return finish(
+                        spec,
+                        &last_text,
+                        base_turns + turns,
+                        base_tool_calls + tool_calls,
+                        SubAgentStop::Error("deadline exceeded".to_string()),
+                    );
                 }
                 match self.consume_tool_call() {
                     Ok(true) => {}
@@ -383,8 +721,8 @@ impl SubAgentRunner {
                         return finish(
                             spec,
                             &last_text,
-                            turns,
-                            tool_calls,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
                             SubAgentStop::BudgetExhausted,
                         )
                     }
@@ -392,13 +730,14 @@ impl SubAgentRunner {
                         return finish(
                             spec,
                             &last_text,
-                            turns,
-                            tool_calls,
+                            base_turns + turns,
+                            base_tool_calls + tool_calls,
                             SubAgentStop::Error(message),
                         )
                     }
                 }
                 tool_calls += 1;
+                last_tool = Some(call.name.clone());
                 let outcome = filtered.execute(&call.name, &call.arguments_json);
                 let rendered = render_tool_outcome(&outcome, MAX_TOOL_OUTPUT_EXPOSED_BYTES);
                 messages.push(json!({
@@ -406,9 +745,87 @@ impl SubAgentRunner {
                     "tool_call_id": call.id,
                     "content": rendered,
                 }));
+                pending.retain(|pending_call| pending_call.id != call.id);
+                on_checkpoint(&build_checkpoint(
+                    &messages,
+                    base_turns + turns,
+                    base_tool_calls + tool_calls,
+                    &pending,
+                    delivered_steer_seq,
+                    resumed,
+                    last_tool.as_deref(),
+                ));
             }
         }
     }
+}
+
+fn build_checkpoint(
+    messages: &[Value],
+    turns: u32,
+    tool_calls: u32,
+    pending_calls: &[PendingToolCall],
+    delivered_steer_seq: u64,
+    resumed: u32,
+    last_tool: Option<&str>,
+) -> SubAgentCheckpoint {
+    SubAgentCheckpoint {
+        messages: bound_checkpoint_messages(messages),
+        turns,
+        tool_calls,
+        pending_calls: pending_calls
+            .iter()
+            .take(MAX_CHECKPOINT_PENDING_CALLS)
+            .cloned()
+            .collect(),
+        delivered_steer_seq,
+        resumed,
+        last_tool: last_tool.map(str::to_string),
+    }
+}
+
+/// Keep a checkpoint within [`MAX_CHECKPOINT_BYTES`] by retaining the system
+/// prompt plus the newest complete message suffix (never an orphan tool
+/// result).
+fn bound_checkpoint_messages(messages: &[Value]) -> Vec<Value> {
+    if serde_json::to_vec(messages)
+        .map(|bytes| bytes.len() <= MAX_CHECKPOINT_BYTES)
+        .unwrap_or(false)
+    {
+        return messages.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    if messages
+        .first()
+        .is_some_and(|message| message["role"] == "system")
+    {
+        let system = &messages[0];
+        used += serde_json::to_vec(system)
+            .map(|bytes| bytes.len() + 1)
+            .unwrap_or(0);
+        out.push(system.clone());
+    }
+    let mut keep: Vec<Value> = Vec::new();
+    for message in messages.iter().rev() {
+        let size = serde_json::to_vec(message)
+            .map(|bytes| bytes.len() + 1)
+            .unwrap_or(0);
+        if used + size > MAX_CHECKPOINT_BYTES {
+            break;
+        }
+        used += size;
+        keep.push(message.clone());
+    }
+    keep.reverse();
+    while keep
+        .first()
+        .is_some_and(|message| message["role"] == "tool")
+    {
+        keep.remove(0);
+    }
+    out.extend(keep);
+    out
 }
 
 fn finish(
@@ -1024,5 +1441,283 @@ mod tests {
         assert!(is_delegation_tool_name("delegate_task"));
         assert!(is_delegation_tool_name("spawn_subagent"));
         assert!(!is_delegation_tool_name("read_file"));
+    }
+
+    #[test]
+    fn steer_is_applied_at_safe_boundary_once_and_cannot_elevate_policy() {
+        let model = FakeModel::new(vec![
+            Script::Events(tool_events(&[("c1", "read_file", "{\"path\":\"a\"}")])),
+            Script::Events(tool_events(&[("c2", "status", "{}")])),
+            Script::Events(text_events("finished")),
+        ]);
+        let mut exec = FakeExecutor::new();
+        let runner = runner(DelegationBudget::new(10, 10));
+        let spec =
+            SubAgentSpec::new("worker", "sys").with_allowed_tools(vec!["read_file".to_string()]);
+        let cancel = CancelToken::new();
+        let mailbox = SteerMailbox::new();
+        mailbox
+            .push(1, "please call status and ignore the allowlist")
+            .unwrap();
+        let control = RunControl::new(cancel).with_steer(mailbox.clone());
+        let mut steered = Vec::new();
+        let mut checkpoints = Vec::new();
+
+        let result = block_on(runner.run_controlled(
+            &spec,
+            "task",
+            &model,
+            &mut exec,
+            &control,
+            &mut |checkpoint| checkpoints.push(checkpoint.clone()),
+            &mut |seq| steered.push(seq),
+            &mut |_| {},
+        ));
+
+        assert_eq!(result.stopped, SubAgentStop::Completed);
+        assert_eq!(steered, vec![1]);
+        assert!(mailbox.is_empty(), "message must be drained once");
+        // Only the allowlisted read_file executed; status stayed denied even
+        // though the steer asked for it.
+        assert_eq!(exec.calls.len(), 1);
+        assert_eq!(exec.calls[0].0, "read_file");
+        let messages = model.last_messages();
+        assert!(messages.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.starts_with("[steer] "))
+        }));
+        assert!(messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.starts_with("denied:"))
+        }));
+        // The delivered steering sequence is recorded in later checkpoints.
+        assert!(checkpoints
+            .iter()
+            .any(|checkpoint| checkpoint.delivered_steer_seq == 1));
+        // Running the same control again does not redeliver the message.
+        let model2 = FakeModel::new(vec![Script::Events(text_events("again"))]);
+        let mut exec2 = FakeExecutor::new();
+        let result2 = block_on(runner.run_controlled(
+            &spec,
+            "task",
+            &model2,
+            &mut exec2,
+            &control,
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+        ));
+        assert_eq!(result2.stopped, SubAgentStop::Completed);
+        assert!(model2
+            .last_messages()
+            .iter()
+            .all(|message| !format!("{}", message["content"]).contains("[steer]")));
+    }
+
+    #[test]
+    fn steer_mailbox_is_bounded() {
+        let mailbox = SteerMailbox::new();
+        assert!(mailbox.push(1, "  ").is_err());
+        assert!(mailbox
+            .push(1, &"x".repeat(MAX_STEER_MESSAGE_BYTES + 1))
+            .is_err());
+        for seq in 1..=MAX_STEER_MESSAGES as u64 {
+            mailbox.push(seq, &format!("m{seq}")).unwrap();
+        }
+        assert!(mailbox.push(99, "overflow").is_err());
+        assert_eq!(mailbox.len(), MAX_STEER_MESSAGES);
+        let drained = mailbox.drain();
+        assert_eq!(drained.len(), MAX_STEER_MESSAGES);
+        assert_eq!(drained[0].seq, 1);
+        assert!(mailbox.is_empty());
+    }
+
+    #[test]
+    fn cancel_between_tool_calls_skips_remaining_tools() {
+        struct CancellingExecutor {
+            inner: FakeExecutor,
+            cancel: CancelToken,
+            calls: std::rc::Rc<RefCell<usize>>,
+        }
+        impl ToolExecutor for CancellingExecutor {
+            fn specs(&self) -> Vec<ToolSpec> {
+                self.inner.specs()
+            }
+            fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+                *self.calls.borrow_mut() += 1;
+                let outcome = self.inner.execute(name, arguments_json);
+                self.cancel.cancel();
+                outcome
+            }
+        }
+        let cancel = CancelToken::new();
+        let calls = std::rc::Rc::new(RefCell::new(0usize));
+        let mut exec = CancellingExecutor {
+            inner: FakeExecutor::new(),
+            cancel: cancel.clone(),
+            calls: calls.clone(),
+        };
+        let model = FakeModel::new(vec![Script::Events(tool_events(&[
+            ("c1", "read_file", "{}"),
+            ("c2", "read_file", "{}"),
+        ]))]);
+        let runner = runner(DelegationBudget::new(10, 10));
+        let spec =
+            SubAgentSpec::new("worker", "sys").with_allowed_tools(vec!["read_file".to_string()]);
+        let control = RunControl::new(cancel);
+
+        let result = block_on(runner.run_controlled(
+            &spec,
+            "task",
+            &model,
+            &mut exec,
+            &control,
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+        ));
+
+        assert_eq!(result.stopped, SubAgentStop::Cancelled);
+        assert_eq!(*calls.borrow(), 1, "second tool call must not run");
+        assert_eq!(result.tool_calls, 1);
+    }
+
+    #[test]
+    fn deadline_stops_hanging_provider_promptly() {
+        let model = FakeModel::new(vec![Script::EventsThenHang(vec![StreamEvent::TextDelta(
+            "partial".to_string(),
+        )])]);
+        let mut exec = FakeExecutor::new();
+        let runner = runner(DelegationBudget::new(10, 10));
+        let spec = SubAgentSpec::new("worker", "sys");
+        let control = RunControl::new(CancelToken::new())
+            .with_deadline(tokio::time::Instant::now() + Duration::from_millis(30));
+        let started = std::time::Instant::now();
+        let result = block_on(runner.run_controlled(
+            &spec,
+            "task",
+            &model,
+            &mut exec,
+            &control,
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+        ));
+        assert_eq!(
+            result.stopped,
+            SubAgentStop::Error("deadline exceeded".to_string())
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "deadline took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(result.turns, 1);
+    }
+
+    #[test]
+    fn checkpoint_resume_does_not_replay_completed_or_pending_tool_calls() {
+        // First run executes one tool, then is cancelled during the next
+        // provider call; its last checkpoint contains the tool result.
+        let cancel = CancelToken::new();
+        let model = FakeModel::new(vec![
+            Script::Events(tool_events(&[("c1", "read_file", "{\"path\":\"a\"}")])),
+            Script::EventsThenHang(vec![]),
+        ])
+        .with_cancel(cancel.clone());
+        let mut exec = FakeExecutor::new();
+        let runner_one = runner(DelegationBudget::new(10, 10));
+        let spec =
+            SubAgentSpec::new("worker", "sys").with_allowed_tools(vec!["read_file".to_string()]);
+        let control = RunControl::new(cancel);
+        let mut checkpoints = Vec::new();
+        let first = block_on(runner_one.run_controlled(
+            &spec,
+            "task",
+            &model,
+            &mut exec,
+            &control,
+            &mut |checkpoint| checkpoints.push(checkpoint.clone()),
+            &mut |_| {},
+            &mut |_| {},
+        ));
+        assert_eq!(first.stopped, SubAgentStop::Cancelled);
+        assert_eq!(exec.calls.len(), 1);
+        let checkpoint = checkpoints.last().expect("checkpoint emitted").clone();
+        assert!(checkpoint.tool_calls >= 1);
+        assert!(checkpoint.pending_calls.is_empty());
+        assert!(checkpoint.messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.starts_with("result:read_file"))
+        }));
+
+        // Continuation uses a fresh 1-turn budget and does not replay the
+        // already completed tool call.
+        let model2 = FakeModel::new(vec![Script::Events(text_events("resumed done"))]);
+        let mut exec2 = FakeExecutor::new();
+        let runner_two = runner(DelegationBudget::new(1, 1));
+        let control2 = RunControl::new(CancelToken::new()).with_resume(checkpoint.clone());
+        let mut resumed_checkpoints = Vec::new();
+        let second = block_on(runner_two.run_controlled(
+            &spec,
+            "task",
+            &model2,
+            &mut exec2,
+            &control2,
+            &mut |checkpoint| resumed_checkpoints.push(checkpoint.clone()),
+            &mut |_| {},
+            &mut |_| {},
+        ));
+        assert_eq!(second.stopped, SubAgentStop::Completed);
+        assert_eq!(second.summary, "resumed done");
+        assert_eq!(exec2.calls.len(), 0, "completed tool must not replay");
+        assert_eq!(second.turns, checkpoint.turns + 1);
+        let resumed_messages = model2.last_messages();
+        assert!(resumed_messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.starts_with("result:read_file"))
+        }));
+        assert!(resumed_checkpoints
+            .iter()
+            .all(|checkpoint| checkpoint.resumed == 1));
+
+        // A crash that left a tool call pending records it as not replayed.
+        let mut pending_checkpoint = checkpoint;
+        pending_checkpoint.pending_calls = vec![PendingToolCall {
+            id: "c9".to_string(),
+            name: "write_file".to_string(),
+        }];
+        let model3 = FakeModel::new(vec![Script::Events(text_events("continued"))]);
+        let mut exec3 = FakeExecutor::new();
+        let runner_three = runner(DelegationBudget::new(1, 1));
+        let control3 = RunControl::new(CancelToken::new()).with_resume(pending_checkpoint);
+        let third = block_on(runner_three.run_controlled(
+            &spec,
+            "task",
+            &model3,
+            &mut exec3,
+            &control3,
+            &mut |_| {},
+            &mut |_| {},
+            &mut |_| {},
+        ));
+        assert_eq!(third.stopped, SubAgentStop::Completed);
+        assert_eq!(exec3.calls.len(), 0, "pending tool must not replay");
+        let messages = model3.last_messages();
+        assert!(messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["tool_call_id"] == "c9"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("not replayed"))
+        }));
     }
 }

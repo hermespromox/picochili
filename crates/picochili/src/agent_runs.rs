@@ -19,7 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pico_agent::subagent::{SubAgentResult, SubAgentSpec, SubAgentStop};
+use pico_agent::subagent::{
+    SteerMailbox, SteerMessage, SubAgentCheckpoint, SubAgentResult, SubAgentSpec, SubAgentStop,
+    MAX_CHECKPOINT_BYTES, MAX_STEER_MESSAGES, MAX_STEER_MESSAGE_BYTES,
+};
 use pico_agent::{CancelToken, ToolOutcome, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -116,6 +119,21 @@ pub struct AgentRunRecord {
     pub attempts: u32,
     #[serde(default)]
     pub request_id: Option<String>,
+    /// Steering messages persisted before delivery at a safe boundary.
+    #[serde(default)]
+    pub pending_steer: Vec<SteerMessage>,
+    /// Highest steering sequence assigned to this run.
+    #[serde(default)]
+    pub last_steer_seq: u64,
+    /// Reference to the separately stored last safe checkpoint.
+    #[serde(default)]
+    pub checkpoint_ref: Option<String>,
+    /// Number of continuations from a checkpoint.
+    #[serde(default)]
+    pub resumed: u32,
+    /// Spec used for the initial run, reused on continuation.
+    #[serde(default)]
+    pub spec: Option<SubAgentSpec>,
 }
 
 impl AgentRunRecord {
@@ -174,7 +192,17 @@ pub struct AgentRunJob {
     pub task: String,
     pub spec: SubAgentSpec,
     pub cancel: CancelToken,
+    pub steer: SteerMailbox,
+    /// Explicit last safe checkpoint for continuation; the backend starts
+    /// from this state with a fresh bounded budget.
+    pub resume: Option<SubAgentCheckpoint>,
+    /// Per-run wall-clock deadline in seconds.
+    pub timeout_secs: u64,
     pub progress: Arc<dyn Fn(AgentProgress) + Send + Sync>,
+    /// Called at every safe checkpoint boundary; must persist the checkpoint.
+    pub on_checkpoint: Arc<dyn Fn(SubAgentCheckpoint) + Send + Sync>,
+    /// Called once a steering message has been applied at a safe boundary.
+    pub on_steer_applied: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 /// Terminal outcome returned by an [`AgentRunBackend`].
@@ -258,6 +286,8 @@ impl AgentRunStore {
         pico_store::fsutil::ensure_dir_700(&root).map_err(|e| format!("agents dir: {e}"))?;
         pico_store::fsutil::ensure_dir_700(&root.join("results"))
             .map_err(|e| format!("agents results dir: {e}"))?;
+        pico_store::fsutil::ensure_dir_700(&root.join("checkpoints"))
+            .map_err(|e| format!("agents checkpoints dir: {e}"))?;
         Ok(Self {
             root,
             max_runs: max_runs.max(1),
@@ -294,6 +324,10 @@ impl AgentRunStore {
         self.root.join("results").join(format!("{id}.txt"))
     }
 
+    fn checkpoint_path(&self, id: &str) -> PathBuf {
+        self.root.join("checkpoints").join(format!("{id}.json"))
+    }
+
     fn validate_record(record: &AgentRunRecord) -> Result<(), String> {
         Self::validate_id(&record.id)?;
         if record.name.trim().is_empty() {
@@ -325,6 +359,16 @@ impl AgentRunStore {
         if let Some(reason) = &record.terminal_reason {
             if reason.len() > 512 {
                 return Err("agent run terminal reason exceeds 512 bytes".to_string());
+            }
+        }
+        if record.pending_steer.len() > MAX_STEER_MESSAGES {
+            return Err(format!(
+                "agent run has too many pending steer messages (max {MAX_STEER_MESSAGES})"
+            ));
+        }
+        for message in &record.pending_steer {
+            if message.text.is_empty() || message.text.len() > MAX_STEER_MESSAGE_BYTES {
+                return Err("agent run pending steer message is invalid".to_string());
             }
         }
         if record.updated_at < record.created_at {
@@ -449,10 +493,56 @@ impl AgentRunStore {
         }
     }
 
-    /// Remove a record and its result file. Missing files are a no-op.
+    /// Write a bounded continuation checkpoint separately from the record.
+    pub fn save_checkpoint(
+        &self,
+        id: &str,
+        checkpoint: &SubAgentCheckpoint,
+    ) -> Result<usize, String> {
+        Self::validate_id(id)?;
+        let bytes =
+            serde_json::to_vec(checkpoint).map_err(|e| format!("agent checkpoint encode: {e}"))?;
+        if bytes.len() > MAX_CHECKPOINT_BYTES {
+            return Err(format!(
+                "agent checkpoint serializes to {} bytes, exceeding {MAX_CHECKPOINT_BYTES}",
+                bytes.len()
+            ));
+        }
+        pico_store::fsutil::atomic_write(&self.checkpoint_path(id), &bytes)
+            .map_err(|e| format!("agent checkpoint write: {e}"))?;
+        Ok(bytes.len())
+    }
+
+    /// Load the last safe checkpoint, bounded to [`MAX_CHECKPOINT_BYTES`].
+    pub fn load_checkpoint(&self, id: &str) -> Result<Option<SubAgentCheckpoint>, String> {
+        Self::validate_id(id)?;
+        match pico_store::fsutil::read_file_capped(
+            &self.checkpoint_path(id),
+            MAX_CHECKPOINT_BYTES + 1,
+        ) {
+            Ok(bytes) => {
+                if bytes.len() > MAX_CHECKPOINT_BYTES {
+                    return Err(format!(
+                        "agent checkpoint exceeds {MAX_CHECKPOINT_BYTES} bytes: {id:?}"
+                    ));
+                }
+                let checkpoint: SubAgentCheckpoint = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("agent checkpoint {id:?} is not valid JSON: {e}"))?;
+                Ok(Some(checkpoint))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("agent checkpoint {id:?}: {err}")),
+        }
+    }
+
+    /// Remove a record, its result file and its checkpoint.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         Self::validate_id(id)?;
-        for path in [self.record_path(id), self.result_path(id)] {
+        for path in [
+            self.record_path(id),
+            self.result_path(id),
+            self.checkpoint_path(id),
+        ] {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -465,20 +555,20 @@ impl AgentRunStore {
     /// Delete the oldest terminal records until at most `target` remain or
     /// no terminal records are left. Active runs are never removed.
     pub fn prune_terminal(&self, target: usize) -> Result<usize, String> {
-        let mut records = self.list();
+        let records = self.list();
+        if records.len() <= target {
+            return Ok(0);
+        }
+        let mut terminal: Vec<(u64, String)> = records
+            .iter()
+            .filter(|record| record.status.is_terminal())
+            .map(|record| (record.updated_at, record.id.clone()))
+            .collect();
+        terminal.sort();
+        let remove_count = records.len() - target;
         let mut removed = 0usize;
-        while records.len() > target {
-            let Some(index) = records
-                .iter()
-                .enumerate()
-                .filter(|(_, record)| record.status.is_terminal())
-                .min_by(|(_, a), (_, b)| b.updated_at.cmp(&a.updated_at))
-                .map(|(index, _)| index)
-            else {
-                break;
-            };
-            let record = records.remove(index);
-            self.remove(&record.id)?;
+        for (_, id) in terminal.into_iter().take(remove_count) {
+            self.remove(&id)?;
             removed += 1;
         }
         Ok(removed)
@@ -508,6 +598,7 @@ impl AgentRunStore {
 
 struct ActiveRun {
     cancel: CancelToken,
+    steer: SteerMailbox,
     done: Mutex<bool>,
     ready: Condvar,
 }
@@ -516,6 +607,7 @@ impl ActiveRun {
     fn new() -> Self {
         Self {
             cancel: CancelToken::new(),
+            steer: SteerMailbox::new(),
             done: Mutex::new(false),
             ready: Condvar::new(),
         }
@@ -551,6 +643,7 @@ pub struct AgentRunManager {
     transitions: Mutex<()>,
     spawn_lock: Mutex<()>,
     counter: AtomicU64,
+    timeout_secs: u64,
 }
 
 impl AgentRunManager {
@@ -563,7 +656,14 @@ impl AgentRunManager {
             transitions: Mutex::new(()),
             spawn_lock: Mutex::new(()),
             counter: AtomicU64::new(0),
+            timeout_secs: pico_agent::subagent::DEFAULT_SUBAGENT_MAX_TURNS as u64 * 45,
         }
+    }
+
+    /// Override the per-run wall-clock deadline in seconds.
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs.max(1);
+        self
     }
 
     /// Build a manager using the real sub-agent backend for `config`.
@@ -573,7 +673,7 @@ impl AgentRunManager {
             config.clone(),
             paths.clone(),
         ));
-        Ok(Self::new(store, backend))
+        Ok(Self::new(store, backend).with_timeout_secs(config.limits.turn_timeout_secs))
     }
 
     pub fn store(&self) -> &AgentRunStore {
@@ -692,9 +792,30 @@ impl AgentRunManager {
             result_bytes: 0,
             attempts: 0,
             request_id: request.request_id.clone(),
+            pending_steer: Vec::new(),
+            last_steer_seq: 0,
+            checkpoint_ref: None,
+            resumed: 0,
+            spec: Some(request.spec.clone()),
         };
         self.store.put(&record)?;
+        self.launch(&record, task.to_string(), request.spec, None, &[])?;
+        Ok(record)
+    }
+
+    fn launch(
+        self: &Arc<Self>,
+        record: &AgentRunRecord,
+        task: String,
+        spec: SubAgentSpec,
+        resume: Option<SubAgentCheckpoint>,
+        seed_steer: &[SteerMessage],
+    ) -> Result<(), String> {
+        let id = record.id.clone();
         let active = Arc::new(ActiveRun::new());
+        for message in seed_steer {
+            let _ = active.steer.push(message.seq, &message.text);
+        }
         {
             let mut map = self.lock_active()?;
             map.insert(id.clone(), Arc::clone(&active));
@@ -704,14 +825,31 @@ impl AgentRunManager {
         let job = AgentRunJob {
             run_id: id.clone(),
             name: record.name.clone(),
-            task: task.to_string(),
-            spec: request.spec,
+            task,
+            spec,
             cancel: active.cancel.clone(),
+            steer: active.steer.clone(),
+            resume,
+            timeout_secs: self.timeout_secs,
             progress: {
                 let manager = Arc::clone(self);
                 let id = id.clone();
                 Arc::new(move |progress: AgentProgress| {
                     let _ = manager.record_progress(&id, progress);
+                })
+            },
+            on_checkpoint: {
+                let manager = Arc::clone(self);
+                let id = id.clone();
+                Arc::new(move |checkpoint: SubAgentCheckpoint| {
+                    let _ = manager.record_checkpoint(&id, &checkpoint);
+                })
+            },
+            on_steer_applied: {
+                let manager = Arc::clone(self);
+                let id = id.clone();
+                Arc::new(move |seq: u64| {
+                    let _ = manager.record_steer_applied(&id, seq);
                 })
             },
         };
@@ -731,7 +869,7 @@ impl AgentRunManager {
             });
             return Err(format!("cannot spawn agent thread: {err}"));
         }
-        Ok(record)
+        Ok(())
     }
 
     fn record_progress(&self, id: &str, progress: AgentProgress) -> Result<(), String> {
@@ -755,6 +893,243 @@ impl AgentRunManager {
         };
         record.updated_at = now_unix().max(record.created_at);
         self.store.put(&record)
+    }
+
+    fn record_checkpoint(&self, id: &str, checkpoint: &SubAgentCheckpoint) -> Result<(), String> {
+        let _guard = self
+            .transitions
+            .lock()
+            .map_err(|_| "agent run transition lock poisoned".to_string())?;
+        let mut record = self.store.get(id)?;
+        self.store.save_checkpoint(id, checkpoint)?;
+        record.checkpoint_ref = Some(format!("checkpoints/{id}.json"));
+        record.turns = record.turns.max(checkpoint.turns);
+        record.tool_calls = record.tool_calls.max(checkpoint.tool_calls);
+        if checkpoint.last_tool.is_some() {
+            record.last_tool = checkpoint.last_tool.clone();
+        }
+        if !record.status.is_terminal() {
+            record.updated_at = now_unix().max(record.created_at);
+        }
+        self.store.put(&record)
+    }
+
+    fn record_steer_applied(&self, id: &str, seq: u64) -> Result<(), String> {
+        let _guard = self
+            .transitions
+            .lock()
+            .map_err(|_| "agent run transition lock poisoned".to_string())?;
+        let mut record = self.store.get(id)?;
+        let before = record.pending_steer.len();
+        record.pending_steer.retain(|message| message.seq != seq);
+        if record.pending_steer.len() != before {
+            if !record.status.is_terminal() {
+                record.updated_at = now_unix().max(record.created_at);
+            }
+            self.store.put(&record)?;
+        }
+        Ok(())
+    }
+
+    /// Stop a run and every child descendant owned in the same session.
+    /// Cancellation is propagated through each active run's cancel token;
+    /// unrelated sessions/siblings are never touched.
+    pub fn stop(&self, id: &str, owner: &str, session: &str) -> Result<AgentRunRecord, String> {
+        let _guard = self
+            .transitions
+            .lock()
+            .map_err(|_| "agent run transition lock poisoned".to_string())?;
+        let target = self.get_scoped(id, owner, session)?;
+        if target.status == AgentRunStatus::Cancelled {
+            return Ok(target);
+        }
+        if target.status.is_terminal() {
+            return Err(format!(
+                "agent run {id:?} is already {} and cannot be stopped",
+                target.status
+            ));
+        }
+        // Collect the target plus transitive children in the same scope.
+        let all = self.store.list();
+        let mut ids = vec![id.to_string()];
+        let mut index = 0usize;
+        while index < ids.len() {
+            let current = ids[index].clone();
+            index += 1;
+            for record in &all {
+                if record.owner == owner
+                    && record.session == session
+                    && record.parent_id.as_deref() == Some(current.as_str())
+                    && !ids.contains(&record.id)
+                {
+                    ids.push(record.id.clone());
+                }
+            }
+        }
+        let now = now_unix();
+        let mut updated = target.clone();
+        for run_id in &ids {
+            let mut record = self.store.get(run_id)?;
+            if record.status.is_terminal() {
+                continue;
+            }
+            record.status = AgentRunStatus::Cancelled;
+            record.terminal_reason = Some(if run_id == id {
+                "stopped".to_string()
+            } else {
+                "cancelled by parent stop".to_string()
+            });
+            record.finished_at = Some(now.max(record.created_at));
+            record.updated_at = now.max(record.created_at);
+            self.store.put(&record)?;
+            if run_id == id {
+                updated = record;
+            }
+        }
+        // Wake waiters and signal cancellation to owned active workers.
+        let handles: Vec<(String, Arc<ActiveRun>)> = {
+            let map = self.lock_active()?;
+            ids.iter()
+                .filter_map(|run_id| map.get(run_id).map(|h| (run_id.clone(), Arc::clone(h))))
+                .collect()
+        };
+        for (run_id, active) in handles {
+            active.cancel.cancel();
+            if ids.first() == Some(&run_id) {
+                // The target wakes immediately; descendants wake when their
+                // worker observes cancellation and finalizes.
+                active.finish();
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Persist a steering message once, then enqueue it for the next safe
+    /// iteration of the active child. Steering is plain user content and can
+    /// never grant extra tools or permissions.
+    pub fn steer(
+        &self,
+        id: &str,
+        owner: &str,
+        session: &str,
+        text: &str,
+    ) -> Result<AgentRunRecord, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("steer message must not be empty".to_string());
+        }
+        if text.len() > MAX_STEER_MESSAGE_BYTES {
+            return Err(format!(
+                "steer message exceeds {MAX_STEER_MESSAGE_BYTES} bytes"
+            ));
+        }
+        let _guard = self
+            .transitions
+            .lock()
+            .map_err(|_| "agent run transition lock poisoned".to_string())?;
+        let mut record = self.store.get(id)?;
+        if record.owner != owner || record.session != session {
+            return Err(format!("agent run {id:?} not found in this session"));
+        }
+        if record.status.is_terminal() {
+            return Err(format!(
+                "agent run {id:?} is {} and cannot be steered",
+                record.status
+            ));
+        }
+        if record.pending_steer.len() >= MAX_STEER_MESSAGES {
+            return Err(format!(
+                "steer queue is full (max {MAX_STEER_MESSAGES} pending messages)"
+            ));
+        }
+        let seq = record.last_steer_seq.saturating_add(1);
+        let message = SteerMessage {
+            seq,
+            text: text.to_string(),
+        };
+        record.pending_steer.push(message.clone());
+        record.last_steer_seq = seq;
+        record.updated_at = now_unix().max(record.created_at);
+        self.store.put(&record)?;
+        drop(_guard);
+        let active = self.lock_active()?.get(id).cloned();
+        if let Some(active) = active {
+            let _ = active.steer.push(message.seq, &message.text);
+        }
+        Ok(record)
+    }
+
+    /// Resume an eligible terminal (or blocked) run from its explicit last
+    /// safe checkpoint with a fresh bounded budget. Already completed tool
+    /// calls in the checkpoint are never replayed; pending calls are marked
+    /// as interrupted instead of being executed again.
+    pub fn resume(
+        self: &Arc<Self>,
+        id: &str,
+        owner: &str,
+        session: &str,
+    ) -> Result<AgentRunRecord, String> {
+        let _spawn_guard = self
+            .spawn_lock
+            .lock()
+            .map_err(|_| "agent run spawn lock poisoned".to_string())?;
+        let checkpoint = {
+            let _guard = self
+                .transitions
+                .lock()
+                .map_err(|_| "agent run transition lock poisoned".to_string())?;
+            let mut record = self.store.get(id)?;
+            if record.owner != owner || record.session != session {
+                return Err(format!("agent run {id:?} not found in this session"));
+            }
+            match record.status {
+                AgentRunStatus::Queued | AgentRunStatus::Running => {
+                    return Err(format!("agent run {id:?} is still {}", record.status))
+                }
+                AgentRunStatus::Completed => {
+                    return Err(format!("agent run {id:?} is already completed"))
+                }
+                AgentRunStatus::Cancelled
+                | AgentRunStatus::Failed
+                | AgentRunStatus::Interrupted
+                | AgentRunStatus::Blocked => {}
+            }
+            let Some(checkpoint) = self.store.load_checkpoint(id)? else {
+                return Err(format!("agent run {id:?} has no checkpoint to resume from"));
+            };
+            let now = now_unix().max(record.created_at);
+            record.status = AgentRunStatus::Queued;
+            record.started_at = None;
+            record.finished_at = None;
+            record.terminal_reason = None;
+            record.result_ref = None;
+            record.result_bytes = 0;
+            record.resumed = record.resumed.saturating_add(1);
+            record.updated_at = now;
+            self.store.put(&record)?;
+            checkpoint
+        };
+        let record = self.store.get(id)?;
+        let spec = record.spec.clone().unwrap_or_else(|| {
+            SubAgentSpec::new(record.name.clone(), String::new())
+                .with_max_turns(pico_agent::subagent::DEFAULT_SUBAGENT_MAX_TURNS)
+        });
+        let seed_steer = record.pending_steer.clone();
+        if let Err(err) = self.launch(
+            &record,
+            record.task_brief.clone(),
+            spec,
+            Some(checkpoint),
+            &seed_steer,
+        ) {
+            let _ = self.transition(id, |r| {
+                r.status = AgentRunStatus::Failed;
+                r.terminal_reason = Some(err.clone());
+                r.finished_at = Some(now_unix());
+            });
+            return Err(err);
+        }
+        Ok(record)
     }
 
     fn run_worker_thread(&self, id: &str, job: AgentRunJob, active: Arc<ActiveRun>) {
@@ -928,19 +1303,30 @@ impl AgentRunManager {
 pub fn agents_tool_spec() -> ToolSpec {
     ToolSpec::new(
         "agents",
-        "Manage non-blocking child agent runs by ID: spawn, list, status, wait or result.",
+        "Manage non-blocking child agent runs by ID: spawn, list, status, wait, result, stop, steer or resume.",
         json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["spawn", "list", "status", "wait", "result"],
+                    "enum": [
+                        "spawn",
+                        "list",
+                        "status",
+                        "wait",
+                        "result",
+                        "stop",
+                        "steer",
+                        "resume",
+                        "continue"
+                    ],
                     "description": "Lifecycle operation"
                 },
                 "task": {"type": "string", "description": "Task brief (spawn)"},
                 "name": {"type": "string", "description": "Optional child name (spawn)"},
                 "request_id": {"type": "string", "description": "Optional idempotency key (spawn)"},
                 "id": {"type": "string", "description": "Child run id"},
+                "message": {"type": "string", "description": "Steering message (steer)"},
                 "offset": {"type": "integer", "minimum": 0, "description": "List page offset"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIST_PAGE, "description": "List page size"},
                 "timeout_secs": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "description": "Wait timeout"}
@@ -963,6 +1349,8 @@ struct AgentsArgs {
     request_id: Option<String>,
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
     #[serde(default)]
     offset: Option<usize>,
     #[serde(default)]
@@ -996,6 +1384,9 @@ fn record_json(record: &AgentRunRecord, now: u64) -> Value {
         "result_ref": record.result_ref,
         "result_bytes": record.result_bytes,
         "attempts": record.attempts,
+        "resumed": record.resumed,
+        "checkpoint_ref": record.checkpoint_ref,
+        "pending_steer": record.pending_steer.len(),
     })
 }
 
@@ -1101,6 +1492,30 @@ pub fn execute_agents_tool(
                             .to_string(),
                         )
                     }
+                    Err(message) => ToolOutcome::Err(message),
+                },
+            }
+        }
+        "stop" | "steer" | "resume" | "continue" => {
+            let Some(id) = args.id else {
+                return ToolOutcome::Err(format!("agents {} requires `id`", args.action));
+            };
+            match args.action.as_str() {
+                "stop" => match manager.stop(&id, owner, session) {
+                    Ok(record) => ToolOutcome::Ok(record_json(&record, now).to_string()),
+                    Err(message) => ToolOutcome::Err(message),
+                },
+                "steer" => {
+                    let Some(message) = args.message else {
+                        return ToolOutcome::Err("agents steer requires `message`".to_string());
+                    };
+                    match manager.steer(&id, owner, session, &message) {
+                        Ok(record) => ToolOutcome::Ok(record_json(&record, now).to_string()),
+                        Err(message) => ToolOutcome::Err(message),
+                    }
+                }
+                _ => match manager.resume(&id, owner, session) {
+                    Ok(record) => ToolOutcome::Ok(record_json(&record, now).to_string()),
                     Err(message) => ToolOutcome::Err(message),
                 },
             }
@@ -1304,6 +1719,11 @@ mod tests {
                     result_bytes: 0,
                     attempts: 0,
                     request_id: None,
+                    pending_steer: Vec::new(),
+                    last_steer_seq: 0,
+                    checkpoint_ref: None,
+                    resumed: 0,
+                    spec: None,
                 })
                 .unwrap();
         }
@@ -1663,5 +2083,393 @@ mod tests {
             ),
             ToolOutcome::Err(_)
         ));
+    }
+
+    fn wait_cancelled(token: &CancelToken, timeout: Duration) -> bool {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(timeout, token.cancelled())
+                .await
+                .is_ok()
+        })
+    }
+
+    /// Fake backend whose behavior is selected by the child name.
+    struct ControlBackend {
+        timeouts: Mutex<Vec<u64>>,
+        seen_resume: Mutex<Option<SubAgentCheckpoint>>,
+        runs: AtomicUsize,
+    }
+
+    impl ControlBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                timeouts: Mutex::new(Vec::new()),
+                seen_resume: Mutex::new(None),
+                runs: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl AgentRunBackend for ControlBackend {
+        fn run(&self, job: AgentRunJob) -> AgentRunOutcome {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            self.timeouts.lock().unwrap().push(job.timeout_secs);
+            if let Some(checkpoint) = job.resume.clone() {
+                *self.seen_resume.lock().unwrap() = Some(checkpoint);
+            }
+            match job.name.as_str() {
+                "observe" | "observe-child" => {
+                    let cancelled = wait_cancelled(&job.cancel, Duration::from_secs(5));
+                    AgentRunOutcome {
+                        status: if cancelled {
+                            AgentRunStatus::Cancelled
+                        } else {
+                            AgentRunStatus::Completed
+                        },
+                        summary: if cancelled {
+                            "observed cancel".to_string()
+                        } else {
+                            "not cancelled".to_string()
+                        },
+                        turns: 0,
+                        tool_calls: 0,
+                        last_tool: None,
+                        terminal_reason: cancelled.then(|| "cancelled".to_string()),
+                    }
+                }
+                "late" => {
+                    let _ = wait_cancelled(&job.cancel, Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_millis(40));
+                    AgentRunOutcome {
+                        status: AgentRunStatus::Completed,
+                        summary: "late completion".to_string(),
+                        turns: 1,
+                        tool_calls: 0,
+                        last_tool: None,
+                        terminal_reason: None,
+                    }
+                }
+                "steer-wait" => {
+                    // Wait for a steering message to arrive, then deliver it
+                    // like the real runner does at a safe boundary.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                    let mut messages = Vec::new();
+                    while messages.is_empty() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                        messages = job.steer.drain();
+                    }
+                    for message in &messages {
+                        (job.on_steer_applied)(message.seq);
+                    }
+                    let text: Vec<String> = messages.iter().map(|m| m.text.clone()).collect();
+                    AgentRunOutcome {
+                        status: AgentRunStatus::Completed,
+                        summary: format!("steered:{}", text.join("|")),
+                        turns: 1,
+                        tool_calls: 0,
+                        last_tool: None,
+                        terminal_reason: None,
+                    }
+                }
+                "checkpoint" => {
+                    let checkpoint = SubAgentCheckpoint {
+                        messages: vec![
+                            json!({"role": "system", "content": "sys"}),
+                            json!({"role": "user", "content": "task"}),
+                        ],
+                        turns: 1,
+                        tool_calls: 0,
+                        pending_calls: Vec::new(),
+                        delivered_steer_seq: 0,
+                        resumed: 0,
+                        last_tool: None,
+                    };
+                    (job.on_checkpoint)(checkpoint);
+                    AgentRunOutcome {
+                        status: AgentRunStatus::Completed,
+                        summary: "checkpointed".to_string(),
+                        turns: 1,
+                        tool_calls: 0,
+                        last_tool: None,
+                        terminal_reason: None,
+                    }
+                }
+                "resume" => AgentRunOutcome {
+                    status: AgentRunStatus::Completed,
+                    summary: format!(
+                        "resumed:{}",
+                        job.resume.as_ref().map(|cp| cp.messages.len()).unwrap_or(0)
+                    ),
+                    turns: job.resume.as_ref().map(|cp| cp.turns).unwrap_or(0) + 1,
+                    tool_calls: 0,
+                    last_tool: None,
+                    terminal_reason: None,
+                },
+                _ => AgentRunOutcome {
+                    status: AgentRunStatus::Completed,
+                    summary: format!("done:{}", job.name),
+                    turns: 1,
+                    tool_calls: 0,
+                    last_tool: None,
+                    terminal_reason: None,
+                },
+            }
+        }
+    }
+
+    fn control_manager(root: &Path) -> (Arc<AgentRunManager>, Arc<ControlBackend>) {
+        let backend = ControlBackend::new();
+        let store = AgentRunStore::new(root).unwrap();
+        let manager = Arc::new(AgentRunManager::new(store, backend.clone()));
+        (manager, backend)
+    }
+
+    fn named_request(name: &str, session: &str, owner: &str) -> SpawnRequest {
+        let mut req = request(name);
+        req.session = session.to_string();
+        req.owner = owner.to_string();
+        req
+    }
+
+    #[test]
+    fn stop_propagates_parent_to_children_without_touching_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (manager, _) = control_manager(tmp.path());
+        let parent = manager
+            .spawn(named_request("observe", "sessions/a", "owner-1"))
+            .unwrap();
+        let mut child_req = named_request("observe-child", "sessions/a", "owner-1");
+        child_req.parent_id = Some(parent.id.clone());
+        let child = manager.spawn(child_req).unwrap();
+        let sibling = manager
+            .spawn(named_request("fast", "sessions/a", "owner-1"))
+            .unwrap();
+        let other_session = manager
+            .spawn(named_request("fast", "sessions/b", "owner-1"))
+            .unwrap();
+        // Let children start.
+        std::thread::sleep(Duration::from_millis(30));
+
+        let stopped = manager.stop(&parent.id, "owner-1", "sessions/a").unwrap();
+        assert_eq!(stopped.status, AgentRunStatus::Cancelled);
+        assert_eq!(stopped.terminal_reason.as_deref(), Some("stopped"));
+
+        let child_done = manager.wait(&child.id, Duration::from_secs(5)).unwrap();
+        assert_eq!(child_done.status, AgentRunStatus::Cancelled);
+        assert_eq!(
+            child_done.terminal_reason.as_deref(),
+            Some("cancelled by parent stop")
+        );
+        // Duplicate stop is idempotent.
+        let again = manager.stop(&parent.id, "owner-1", "sessions/a").unwrap();
+        assert_eq!(again.status, AgentRunStatus::Cancelled);
+
+        let sibling_done = manager.wait(&sibling.id, Duration::from_secs(5)).unwrap();
+        assert_eq!(sibling_done.status, AgentRunStatus::Completed);
+        let other_done = manager
+            .wait(&other_session.id, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(other_done.status, AgentRunStatus::Completed);
+
+        // Scope checks: another owner/session cannot stop a run.
+        assert!(manager.stop(&parent.id, "owner-2", "sessions/a").is_err());
+        assert!(manager.stop(&parent.id, "owner-1", "sessions/b").is_err());
+    }
+
+    #[test]
+    fn stop_terminal_run_is_rejected_and_late_completion_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (manager, _) = control_manager(tmp.path());
+        let completed = manager
+            .spawn(named_request("fast", "sessions/a", "owner-1"))
+            .unwrap();
+        manager.wait(&completed.id, Duration::from_secs(5)).unwrap();
+        assert!(manager
+            .stop(&completed.id, "owner-1", "sessions/a")
+            .is_err());
+
+        let late = manager
+            .spawn(named_request("late", "sessions/a", "owner-1"))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let stopped = manager.stop(&late.id, "owner-1", "sessions/a").unwrap();
+        assert_eq!(stopped.status, AgentRunStatus::Cancelled);
+        // Wait for the backend to return its late Completed outcome.
+        std::thread::sleep(Duration::from_millis(120));
+        let record = manager.get(&late.id).unwrap();
+        assert_eq!(
+            record.status,
+            AgentRunStatus::Cancelled,
+            "late completion must not overwrite cancellation"
+        );
+        assert!(record.result_ref.is_none());
+    }
+
+    #[test]
+    fn steer_is_persisted_once_delivered_and_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (manager, _) = control_manager(tmp.path());
+        let run = manager
+            .spawn(named_request("steer-wait", "sessions/a", "owner-1"))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let steered = manager
+            .steer(&run.id, "owner-1", "sessions/a", "  check the logs  ")
+            .unwrap();
+        assert_eq!(steered.pending_steer.len(), 1);
+        assert_eq!(steered.pending_steer[0].text, "check the logs");
+        assert_eq!(steered.last_steer_seq, 1);
+        let done = manager.wait(&run.id, Duration::from_secs(5)).unwrap();
+        assert_eq!(done.status, AgentRunStatus::Completed);
+        assert_eq!(
+            manager
+                .result_scoped(&run.id, "owner-1", "sessions/a")
+                .unwrap(),
+            "steered:check the logs"
+        );
+        assert!(
+            done.pending_steer.is_empty(),
+            "steer must be acknowledged once"
+        );
+        // Steering a terminal run or with wrong scope/message is rejected.
+        assert!(manager
+            .steer(&run.id, "owner-1", "sessions/a", "too late")
+            .is_err());
+        assert!(manager
+            .steer(&run.id, "owner-1", "sessions/b", "wrong scope")
+            .is_err());
+        let active = manager
+            .spawn(named_request("observe", "sessions/a", "owner-1"))
+            .unwrap();
+        assert!(manager
+            .steer(&active.id, "owner-1", "sessions/a", "   ")
+            .is_err());
+        assert!(manager
+            .steer(
+                &active.id,
+                "owner-1",
+                "sessions/a",
+                &"x".repeat(MAX_STEER_MESSAGE_BYTES + 1)
+            )
+            .is_err());
+        let _ = manager.stop(&active.id, "owner-1", "sessions/a");
+        let _ = manager.wait(&active.id, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn resume_requires_checkpoint_and_runs_with_fresh_backend_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = now_unix();
+        let store = AgentRunStore::new(tmp.path()).unwrap();
+        let checkpoint = SubAgentCheckpoint {
+            messages: vec![
+                json!({"role": "system", "content": "sys"}),
+                json!({"role": "user", "content": "task"}),
+                json!({"role": "assistant", "content": "partial"}),
+            ],
+            turns: 2,
+            tool_calls: 1,
+            pending_calls: Vec::new(),
+            delivered_steer_seq: 0,
+            resumed: 0,
+            last_tool: Some("read_file".to_string()),
+        };
+        store.save_checkpoint("run-cp", &checkpoint).unwrap();
+        store
+            .put(&AgentRunRecord {
+                id: "run-cp".to_string(),
+                parent_id: None,
+                session: "sessions/a".to_string(),
+                owner: "owner-1".to_string(),
+                name: "resume".to_string(),
+                task_brief: "task".to_string(),
+                status: AgentRunStatus::Cancelled,
+                created_at: now,
+                started_at: Some(now),
+                updated_at: now,
+                finished_at: Some(now),
+                turns: 2,
+                tool_calls: 1,
+                last_tool: Some("read_file".to_string()),
+                terminal_reason: Some("stopped".to_string()),
+                result_ref: None,
+                result_bytes: 0,
+                attempts: 1,
+                request_id: None,
+                pending_steer: Vec::new(),
+                last_steer_seq: 0,
+                checkpoint_ref: Some("checkpoints/run-cp.json".to_string()),
+                resumed: 0,
+                spec: Some(spec("resume")),
+            })
+            .unwrap();
+        // A run without a checkpoint cannot be resumed.
+        store
+            .put(&AgentRunRecord {
+                id: "run-nocp".to_string(),
+                parent_id: None,
+                session: "sessions/a".to_string(),
+                owner: "owner-1".to_string(),
+                name: "resume".to_string(),
+                task_brief: "task".to_string(),
+                status: AgentRunStatus::Cancelled,
+                created_at: now,
+                started_at: Some(now),
+                updated_at: now,
+                finished_at: Some(now),
+                turns: 0,
+                tool_calls: 0,
+                last_tool: None,
+                terminal_reason: Some("stopped".to_string()),
+                result_ref: None,
+                result_bytes: 0,
+                attempts: 1,
+                request_id: None,
+                pending_steer: Vec::new(),
+                last_steer_seq: 0,
+                checkpoint_ref: None,
+                resumed: 0,
+                spec: Some(spec("resume")),
+            })
+            .unwrap();
+        let backend = ControlBackend::new();
+        let manager = Arc::new(AgentRunManager::new(store, backend.clone()));
+
+        assert!(manager.resume("run-cp", "owner-2", "sessions/a").is_err());
+        assert!(manager.resume("run-cp", "owner-1", "sessions/b").is_err());
+        assert!(manager.resume("run-nocp", "owner-1", "sessions/a").is_err());
+        let resumed = manager.resume("run-cp", "owner-1", "sessions/a").unwrap();
+        assert_eq!(resumed.status, AgentRunStatus::Queued);
+        assert_eq!(resumed.resumed, 1);
+        let done = manager.wait("run-cp", Duration::from_secs(5)).unwrap();
+        assert_eq!(done.status, AgentRunStatus::Completed);
+        assert_eq!(done.resumed, 1);
+        assert_eq!(
+            manager
+                .result_scoped("run-cp", "owner-1", "sessions/a")
+                .unwrap(),
+            "resumed:3"
+        );
+        let seen = backend.seen_resume.lock().unwrap().clone().unwrap();
+        assert_eq!(seen.turns, 2);
+        assert_eq!(seen.messages.len(), 3);
+        assert_eq!(backend.runs.load(Ordering::SeqCst), 1);
+        // Completed runs cannot be resumed again.
+        assert!(manager.resume("run-cp", "owner-1", "sessions/a").is_err());
+
+        // Manager timeout is forwarded to the backend job.
+        let manager2 = Arc::new(
+            AgentRunManager::new(AgentRunStore::new(tmp.path()).unwrap(), backend.clone())
+                .with_timeout_secs(7),
+        );
+        let fast = manager2
+            .spawn(named_request("fast", "sessions/a", "owner-1"))
+            .unwrap();
+        manager2.wait(&fast.id, Duration::from_secs(5)).unwrap();
+        assert_eq!(*backend.timeouts.lock().unwrap().last().unwrap(), 7);
     }
 }

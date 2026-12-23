@@ -386,3 +386,12 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - Daemon startup runs `recover_agents_on_start` (`agents: recovered=N`): non-terminal runs become explicit `interrupted`, never false `completed`.
 - Duplicate `request_id` spawns are idempotent under a spawn lock; terminal records are never overwritten by late completion events.
 - Tests: restart recovery, prompt return + wait/result, duplicate/concurrent spawns, scope isolation, pagination, retention, bounded results.
+
+### Parity backlog — PC-10 / issue #8 (stop, steer, continue)
+
+- `pico-agent::subagent`: bounded `SteerMailbox` (4 messages x 2 KiB), `RunControl` deadline (`timeout_at` races the provider stream), explicit `SubAgentCheckpoint` emitted around every tool dispatch and safe iteration boundary, and `run_controlled`.
+- Steering is appended as plain user content at the next safe iteration, drained once, acknowledged idempotently by sequence and cannot change the allowlist or write gate.
+- Continuation resumes from the last safe checkpoint with a fresh bounded `DelegationBudget`; completed tool results are retained and pending/unfinished calls are marked "not replayed" instead of executed again.
+- `AgentRunManager::stop` cancels the run and every owned descendant in the same owner/session (never siblings or other sessions), propagates through each active `CancelToken`, and terminal records reject late completion overwrites. `steer` persists once before delivery; `resume` requires an eligible status plus stored checkpoint.
+- Model-facing `agents` tool adds `stop` / `steer` / `resume` (`continue`) alongside the registry operations; checkpoints live under `agents/checkpoints/<id>.json` (128 KiB cap).
+- Tests: safe-boundary steering + policy non-elevation, mailbox bounds, cancellation between tool calls, provider deadline, checkpoint continuation without tool replay, parent→child cancellation, sibling isolation, late completion, steer persistence/ack, resume eligibility and timeout forwarding.

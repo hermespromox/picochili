@@ -11,8 +11,8 @@
 use std::sync::{mpsc, Arc, Mutex};
 
 use pico_agent::subagent::{
-    is_delegation_tool_name, DelegationBudget, SubAgentRunner, SubAgentSpec, SubAgentStop,
-    DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES, MAX_SUBAGENT_TURNS,
+    is_delegation_tool_name, DelegationBudget, RunControl, SubAgentCheckpoint, SubAgentRunner,
+    SubAgentSpec, SubAgentStop, DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES, MAX_SUBAGENT_TURNS,
 };
 use pico_agent::turn::bound_tool_output;
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
@@ -121,6 +121,19 @@ impl RealAgentRunBackend {
 
 impl crate::agent_runs::AgentRunBackend for RealAgentRunBackend {
     fn run(&self, job: crate::agent_runs::AgentRunJob) -> crate::agent_runs::AgentRunOutcome {
+        let crate::agent_runs::AgentRunJob {
+            name,
+            task,
+            spec,
+            cancel,
+            steer,
+            resume,
+            timeout_secs,
+            progress,
+            on_checkpoint,
+            on_steer_applied,
+            ..
+        } = job;
         let max_turns = self
             .config
             .tools
@@ -128,18 +141,37 @@ impl crate::agent_runs::AgentRunBackend for RealAgentRunBackend {
             .max_turns
             .clamp(1, MAX_SUBAGENT_TURNS);
         let max_calls = self.config.tools.subagent.max_total_tool_calls.max(1);
-        match run_subagent_job(
+        let control = RunControl {
+            cancel,
+            steer,
+            deadline: None,
+            resume,
+        };
+        let mut on_checkpoint_hook = |checkpoint: &SubAgentCheckpoint| {
+            progress(crate::agent_runs::AgentProgress {
+                turns: checkpoint.turns,
+                tool_calls: checkpoint.tool_calls,
+                last_tool: checkpoint.last_tool.clone(),
+                blocked: false,
+            });
+            on_checkpoint(checkpoint.clone());
+        };
+        let mut on_steer_hook = |seq: u64| on_steer_applied(seq);
+        match run_subagent_controlled(
             &self.config,
             &self.paths,
-            &job.spec,
-            &job.task,
+            &spec,
+            &task,
             max_turns,
             max_calls,
-            Some(job.cancel),
+            control,
+            Some(timeout_secs),
+            &mut on_checkpoint_hook,
+            &mut on_steer_hook,
         ) {
             Ok(outcome) => crate::agent_runs::AgentRunOutcome::from_subagent(
                 pico_agent::subagent::SubAgentResult {
-                    name: job.name,
+                    name,
                     summary: outcome.summary,
                     turns: outcome.turns,
                     tool_calls: outcome.tool_calls,
@@ -239,6 +271,35 @@ pub(crate) fn run_subagent_job(
     max_calls: u32,
     cancel: Option<pico_agent::CancelToken>,
 ) -> Result<WorkerOutcome, String> {
+    let mut on_checkpoint = |_checkpoint: &SubAgentCheckpoint| {};
+    let mut on_steer = |_seq: u64| {};
+    run_subagent_controlled(
+        config,
+        paths,
+        spec,
+        task,
+        max_turns,
+        max_calls,
+        RunControl::new(cancel.unwrap_or_default()),
+        None,
+        &mut on_checkpoint,
+        &mut on_steer,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_subagent_controlled(
+    config: &Config,
+    paths: &RuntimePaths,
+    spec: &SubAgentSpec,
+    task: &str,
+    max_turns: u32,
+    max_calls: u32,
+    mut control: RunControl,
+    timeout_secs: Option<u64>,
+    on_checkpoint: &mut dyn FnMut(&SubAgentCheckpoint),
+    on_steer: &mut dyn FnMut(u64),
+) -> Result<WorkerOutcome, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -247,18 +308,27 @@ pub(crate) fn run_subagent_job(
     let model = runtime.block_on(build_model_client_for(config, &http, None))?;
     let mut tools = build_agent_tools(config, paths, WriteGate::Denied)
         .map_err(|e| format!("cannot build sub-agent tools: {}", e.message))?;
+    // A fresh bounded budget is created for every run, including continuations.
     let budget = Arc::new(Mutex::new(DelegationBudget::new(max_turns, max_calls)));
-    let mut runner = SubAgentRunner::new(budget);
-    if let Some(token) = cancel {
-        runner = runner.with_cancel(token);
-    }
-    let result = runtime.block_on(runner.run(
-        spec,
-        task,
-        model.as_ref(),
-        &mut tools as &mut dyn ToolExecutor,
-        &mut |_| {},
-    ));
+    let runner = SubAgentRunner::new(budget);
+    let result = runtime.block_on(async move {
+        if let Some(secs) = timeout_secs {
+            control.deadline =
+                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(secs.max(1)));
+        }
+        runner
+            .run_controlled(
+                spec,
+                task,
+                model.as_ref(),
+                &mut tools as &mut dyn ToolExecutor,
+                &control,
+                on_checkpoint,
+                on_steer,
+                &mut |_| {},
+            )
+            .await
+    });
     Ok(WorkerOutcome {
         summary: result.summary,
         turns: result.turns,
