@@ -61,6 +61,17 @@ pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 1024;
 pub const MAX_APPROVAL_ID_BYTES: usize = 128;
 /// Bound on approval summaries returned by the API and rendered in the UI.
 pub const MAX_APPROVAL_SUMMARY_BYTES: usize = 1024;
+/// Maximum number of child agents listed by `GET {path}api/agents`.
+pub const MAX_AGENTS: usize = 32;
+/// Bound on child agent ids/names/status strings returned by the API.
+pub const MAX_AGENT_ID_BYTES: usize = 64;
+pub const MAX_AGENT_NAME_BYTES: usize = 64;
+pub const MAX_AGENT_STATUS_BYTES: usize = 32;
+pub const MAX_AGENT_TOOL_BYTES: usize = 64;
+pub const MAX_AGENT_REASON_BYTES: usize = 240;
+pub const MAX_AGENT_RESULT_REF_BYTES: usize = 128;
+/// Maximum accepted steering message in a web agent action body.
+pub const MAX_AGENT_MESSAGE_BYTES: usize = 2048;
 
 /// Configuration for [`WebUi`].
 #[derive(Clone, PartialEq, Eq)]
@@ -127,6 +138,20 @@ pub struct WebApproval {
     pub summary: String,
 }
 
+/// Compact child agent status exposed to the web UI (no transcript).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAgent {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub elapsed_secs: u64,
+    pub turns: u32,
+    pub tool_calls: u32,
+    pub last_tool: Option<String>,
+    pub terminal_reason: Option<String>,
+    pub result_ref: Option<String>,
+}
+
 /// Chat backend invoked for each accepted prompt.
 pub trait WebChatBackend: Send + Sync {
     /// Produce a reply for `prompt` or return an error message.
@@ -146,6 +171,21 @@ pub trait WebChatBackend: Send + Sync {
     /// Approve or deny a pending approval by `id`.
     fn decide_approval(&self, _id: &str, _approve: bool) -> Result<String, String> {
         Err("approvals not supported by this backend".into())
+    }
+
+    /// Child agent runs listed in the web UI (bounded to [`MAX_AGENTS`]).
+    fn agents(&self) -> Vec<WebAgent> {
+        Vec::new()
+    }
+
+    /// Perform `stop` / `steer` / `resume` on a child agent run by `id`.
+    fn agent_action(
+        &self,
+        _id: &str,
+        _action: &str,
+        _message: Option<&str>,
+    ) -> Result<String, String> {
+        Err("agents not supported by this backend".into())
     }
 }
 
@@ -186,6 +226,16 @@ impl WebUi {
         format!("{}api/approvals/", self.config.path)
     }
 
+    /// Path of the child agents API endpoint (`{path}api/agents`).
+    pub fn agents_path(&self) -> String {
+        format!("{}api/agents", self.config.path)
+    }
+
+    /// Prefix of the agent action endpoint (`{path}api/agents/`).
+    pub fn agent_action_prefix(&self) -> String {
+        format!("{}api/agents/", self.config.path)
+    }
+
     /// Render the single-page HTML chat UI.
     pub fn page_html(&self) -> String {
         render_page(
@@ -193,6 +243,7 @@ impl WebUi {
             &self.chat_path(),
             &self.tools_path(),
             &self.approvals_path(),
+            &self.agents_path(),
         )
     }
 
@@ -307,6 +358,86 @@ impl WebUi {
             }
         }
     }
+
+    fn handle_agents(&self) -> WebhookResponse {
+        let agents: Vec<Value> = self
+            .backend
+            .agents()
+            .into_iter()
+            .take(MAX_AGENTS)
+            .map(|agent| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&agent.id, MAX_AGENT_ID_BYTES),
+                    "name": truncate_with_marker(&agent.name, MAX_AGENT_NAME_BYTES),
+                    "status": truncate_with_marker(&agent.status, MAX_AGENT_STATUS_BYTES),
+                    "elapsed_secs": agent.elapsed_secs,
+                    "turns": agent.turns,
+                    "tool_calls": agent.tool_calls,
+                    "last_tool": agent.last_tool.map(|tool| {
+                        truncate_with_marker(&tool, MAX_AGENT_TOOL_BYTES)
+                    }),
+                    "terminal_reason": agent.terminal_reason.map(|reason| {
+                        truncate_with_marker(&reason, MAX_AGENT_REASON_BYTES)
+                    }),
+                    "result_ref": agent.result_ref.map(|result_ref| {
+                        truncate_with_marker(&result_ref, MAX_AGENT_RESULT_REF_BYTES)
+                    }),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(200, &serde_json::json!({ "agents": agents }))
+    }
+
+    fn valid_agent_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= MAX_AGENT_ID_BYTES
+            && id != "."
+            && id != ".."
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+
+    fn handle_agent_action(&self, id: &str, req: &WebhookRequest) -> WebhookResponse {
+        if !Self::valid_agent_id(id) {
+            return Self::error(400, "invalid agent id");
+        }
+        if req.body.len() > MAX_APPROVAL_BODY_BYTES {
+            return Self::error(413, "request body too large");
+        }
+        let value: Value = match serde_json::from_slice(&req.body) {
+            Ok(value) => value,
+            Err(_) => return Self::error(400, "invalid JSON body"),
+        };
+        let Some(action) = value.get("action").and_then(Value::as_str) else {
+            return Self::error(400, "missing string field 'action'");
+        };
+        if !matches!(action, "stop" | "steer" | "resume") {
+            return Self::error(400, "action must be stop, steer or resume");
+        }
+        let message = value.get("message").and_then(Value::as_str);
+        if let Some(message) = message {
+            if message.len() > MAX_AGENT_MESSAGE_BYTES {
+                return Self::error(413, "agent message too large");
+            }
+        }
+        if action == "steer" && message.is_none_or(|text| text.trim().is_empty()) {
+            return Self::error(400, "steer requires a non-empty message");
+        }
+        match self.backend.agent_action(id, action, message) {
+            Ok(result) => {
+                let result = truncate_with_marker(&result, self.config.max_reply_bytes);
+                WebhookResponse::json_body(200, &serde_json::json!({ "result": result }))
+            }
+            Err(message) if message.contains("not found") => {
+                Self::error(404, "unknown agent run id")
+            }
+            Err(message) => {
+                let message = truncate_with_marker(&message, self.config.max_reply_bytes);
+                WebhookResponse::json_body(502, &serde_json::json!({ "error": message }))
+            }
+        }
+    }
 }
 
 impl WebhookHandler for WebUi {
@@ -352,6 +483,22 @@ impl WebhookHandler for WebUi {
             }
             if method == "POST" {
                 return self.handle_decide(id, req);
+            }
+            return Self::error(405, "method not allowed");
+        }
+        if req.path == self.agents_path() {
+            if method == "GET" {
+                return self.handle_agents();
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let agent_prefix = self.agent_action_prefix();
+        if let Some(id) = req.path.strip_prefix(&agent_prefix) {
+            if id.is_empty() {
+                return Self::error(404, "not found");
+            }
+            if method == "POST" {
+                return self.handle_agent_action(id, req);
             }
             return Self::error(405, "method not allowed");
         }
@@ -408,12 +555,19 @@ fn js_string(value: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-fn render_page(title: &str, chat_path: &str, tools_path: &str, approvals_path: &str) -> String {
+fn render_page(
+    title: &str,
+    chat_path: &str,
+    tools_path: &str,
+    approvals_path: &str,
+    agents_path: &str,
+) -> String {
     let title_html = escape_html(title);
     let favicon_uri = FAVICON_DATA_URI;
     let chat_path_js = js_string(chat_path);
     let tools_path_js = js_string(tools_path);
     let approvals_path_js = js_string(approvals_path);
+    let agents_path_js = js_string(agents_path);
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -463,6 +617,10 @@ header h1{{margin:0;font-size:1.05rem}}
 <h2>Approvals</h2>
 <ul id="approvals"><li class="empty">No pending approvals</li></ul>
 </div>
+<div class="panel" id="agents-panel">
+<h2>Agents</h2>
+<ul id="agents"><li class="empty">No child agents</li></ul>
+</div>
 </section>
 <main id="log" aria-live="polite"></main>
 <form id="composer">
@@ -475,6 +633,7 @@ header h1{{margin:0;font-size:1.05rem}}
   var API = {chat_path_js};
   var TOOLS_API = {tools_path_js};
   var APPROVALS_API = {approvals_path_js};
+  var AGENTS_API = {agents_path_js};
   var SECRET = new URLSearchParams(location.search).get('secret') || '';
   var MAX_HISTORY = 50;
   var POLL_MS = 2000;
@@ -484,6 +643,7 @@ header h1{{margin:0;font-size:1.05rem}}
   var send = document.getElementById('send');
   var toolsList = document.getElementById('tools');
   var approvalsList = document.getElementById('approvals');
+  var agentsList = document.getElementById('agents');
 
   function esc(text) {{
     return String(text).replace(/[&<>"']/g, function (ch) {{
@@ -593,6 +753,80 @@ header h1{{margin:0;font-size:1.05rem}}
     }});
   }}
 
+  function agentAction(id, action, message) {{
+    var body = {{ action: action }};
+    if (message !== undefined) {{ body.message = message; }}
+    fetch(AGENTS_API + '/' + encodeURIComponent(id), {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'x-pico-secret': SECRET }},
+      body: JSON.stringify(body)
+    }}).then(function (r) {{
+      return r.json().catch(function () {{ return {{ error: 'HTTP ' + r.status }}; }});
+    }}).then(function (data) {{
+      if (!data || typeof data.result !== 'string') {{
+        add('error', (data && data.error) ? String(data.error) : 'Agent action failed');
+      }}
+      refreshAgents();
+    }}).catch(function () {{ add('error', 'Network error'); }});
+  }}
+
+  function renderAgents(data) {{
+    var items = (data && Array.isArray(data.agents)) ? data.agents : [];
+    agentsList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No child agents';
+      agentsList.appendChild(empty);
+      return;
+    }}
+    items.forEach(function (agent) {{
+      var id = String(agent && agent.id !== undefined ? agent.id : '');
+      var li = document.createElement('li');
+      li.className = 'approval';
+      var summary = document.createElement('div');
+      summary.textContent = String(agent && agent.name !== undefined ? agent.name : '') + ' ' +
+        String(agent && agent.status !== undefined ? agent.status : '') + ' ' +
+        String(agent && agent.elapsed_secs !== undefined ? agent.elapsed_secs : 0) + 's';
+      var actions = document.createElement('div');
+      actions.className = 'actions';
+      var stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'deny';
+      stop.textContent = 'Stop';
+      stop.addEventListener('click', function () {{ agentAction(id, 'stop'); }});
+      var steer = document.createElement('button');
+      steer.type = 'button';
+      steer.className = 'approve';
+      steer.textContent = 'Steer';
+      steer.addEventListener('click', function () {{
+        var msg = window.prompt('Steer message');
+        if (msg && msg.trim()) {{ agentAction(id, 'steer', msg); }}
+      }});
+      var resume = document.createElement('button');
+      resume.type = 'button';
+      resume.className = 'approve';
+      resume.textContent = 'Resume';
+      resume.addEventListener('click', function () {{ agentAction(id, 'resume'); }});
+      actions.appendChild(stop);
+      actions.appendChild(steer);
+      actions.appendChild(resume);
+      li.appendChild(summary);
+      li.appendChild(actions);
+      agentsList.appendChild(li);
+    }});
+  }}
+
+  function refreshAgents() {{
+    return getJSON(AGENTS_API).then(renderAgents).catch(function () {{
+      agentsList.textContent = '';
+      var err = document.createElement('li');
+      err.className = 'empty';
+      err.textContent = 'Agents unavailable';
+      agentsList.appendChild(err);
+    }});
+  }}
+
   getJSON(TOOLS_API).then(renderTools).catch(function () {{
     toolsList.textContent = '';
     var err = document.createElement('li');
@@ -601,7 +835,9 @@ header h1{{margin:0;font-size:1.05rem}}
     toolsList.appendChild(err);
   }});
   refreshApprovals();
+  refreshAgents();
   setInterval(refreshApprovals, POLL_MS);
+  setInterval(refreshAgents, POLL_MS);
 
   form.addEventListener('submit', function (event) {{
     event.preventDefault();
@@ -1318,5 +1554,158 @@ mod tests {
         let html = ui.page_html();
         assert!(!html.contains("<script>x"));
         assert!(html.contains("\\u003cscript\\u003e"));
+    }
+
+    #[test]
+    fn agents_api_lists_bounded_agents_and_actions() {
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        struct SharedBackend {
+            agents: Vec<WebAgent>,
+            #[allow(clippy::type_complexity)]
+            actions: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        }
+        impl WebChatBackend for SharedBackend {
+            fn reply(&self, _prompt: &str) -> Result<String, String> {
+                Ok("hi".to_owned())
+            }
+            fn agents(&self) -> Vec<WebAgent> {
+                self.agents.clone()
+            }
+            fn agent_action(
+                &self,
+                id: &str,
+                action: &str,
+                message: Option<&str>,
+            ) -> Result<String, String> {
+                if !self.agents.iter().any(|agent| agent.id == id) {
+                    return Err(format!("agent run {id:?} not found for this owner"));
+                }
+                self.actions.lock().unwrap().push((
+                    id.to_owned(),
+                    action.to_owned(),
+                    message.map(str::to_owned),
+                ));
+                Ok(format!("{action} {id}: status=cancelled"))
+            }
+        }
+        let backend = Arc::new(SharedBackend {
+            agents: vec![WebAgent {
+                id: "run-1-abc".to_owned(),
+                name: "worker".to_owned(),
+                status: "running".to_owned(),
+                elapsed_secs: 7,
+                turns: 2,
+                tool_calls: 3,
+                last_tool: Some("read_file".to_owned()),
+                terminal_reason: None,
+                result_ref: None,
+            }],
+            actions: actions.clone(),
+        });
+        let config = WebUiConfig {
+            path: "/ui/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = WebUi::new(config, backend);
+        assert_eq!(ui.agents_path(), "/ui/api/agents");
+        assert_eq!(ui.agent_action_prefix(), "/ui/api/agents/");
+
+        let resp = ui.respond(&request("GET", "/ui/api/agents", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["agents"][0]["id"], "run-1-abc");
+        assert_eq!(body["agents"][0]["status"], "running");
+        assert_eq!(body["agents"][0]["turns"], 2);
+        assert_eq!(body["agents"][0]["last_tool"], "read_file");
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"steer","message":"focus"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp)["result"], "steer run-1-abc: status=cancelled");
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[(
+                "run-1-abc".to_owned(),
+                "steer".to_owned(),
+                Some("focus".to_owned())
+            )]
+        );
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            br#"{"action":"resume"}"#,
+        ));
+        assert_eq!(resp.status, 200);
+
+        // Validation and scoping errors.
+        for bad in [
+            &b"not json"[..],
+            &br#"{}"#[..],
+            &br#"{"action":"boom"}"#[..],
+            &br#"{"action":"steer"}"#[..],
+            &br#"{"action":"steer","message":"   "}"#[..],
+        ] {
+            let resp = ui.respond(&request("POST", "/ui/api/agents/run-1-abc", bad));
+            assert_eq!(resp.status, 400, "body: {:?}", String::from_utf8_lossy(bad));
+        }
+        let big_message = format!(
+            r#"{{"action":"steer","message":"{}"}}"#,
+            "x".repeat(MAX_AGENT_MESSAGE_BYTES + 1)
+        );
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            big_message.as_bytes(),
+        ));
+        assert_eq!(resp.status, 413);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-1-abc",
+            &vec![b' '; MAX_APPROVAL_BODY_BYTES + 1],
+        ));
+        assert_eq!(resp.status, 413);
+
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/run-missing",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 404);
+        let resp = ui.respond(&request(
+            "POST",
+            "/ui/api/agents/../escape",
+            br#"{"action":"stop"}"#,
+        ));
+        assert_eq!(resp.status, 400);
+        assert_eq!(
+            ui.respond(&request("POST", "/ui/api/agents", &[])).status,
+            405
+        );
+        assert_eq!(
+            ui.respond(&request("GET", "/ui/api/agents/run-1-abc", &[]))
+                .status,
+            405
+        );
+    }
+
+    #[test]
+    fn html_includes_agents_panel_and_stays_bounded() {
+        let ui = ui_with(FakeBackend::ok("hi"), WebUiConfig::default());
+        let html = ui.page_html();
+        assert!(html.contains("id=\"agents-panel\""), "missing agents panel");
+        assert!(html.contains("<h2>Agents</h2>"));
+        assert!(html.contains("var AGENTS_API = \"/api/agents\""));
+        assert!(html.contains("refreshAgents()"));
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
     }
 }

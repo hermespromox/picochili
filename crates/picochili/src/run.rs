@@ -518,6 +518,7 @@ pub async fn execute_turn_with(
             preconnected_mcp: false,
             channel: "cli".to_string(),
             refresh: None,
+            agent_runs: None,
         },
         &mut |_| {},
         None,
@@ -534,6 +535,8 @@ pub struct TurnExtras {
     pub channel: String,
     /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
     pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Shared child agent-run registry (daemon/TUI).
+    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
 }
 
 impl TurnExtras {
@@ -544,6 +547,7 @@ impl TurnExtras {
             preconnected_mcp: false,
             channel: channel.to_string(),
             refresh: None,
+            agent_runs: None,
         }
     }
 }
@@ -714,6 +718,10 @@ async fn execute_turn_core(
     } else {
         build_agent_tools(config, paths, write_gate)?
     };
+    tools.set_session(session.clone());
+    if let Some(manager) = &extras.agent_runs {
+        tools.set_agent_runs(Arc::clone(manager));
+    }
     let hooks = if config.hooks.hooks.is_empty() {
         None
     } else {

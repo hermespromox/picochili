@@ -386,3 +386,26 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `picochili::run::execute_turn_events`: forwards visible `TextDelta` and tool lifecycle (`ToolStarted` / `ToolSucceeded` / `ToolFailed`) names only — never arguments, hidden prompts or chain-of-thought fields. `daemon.rs` turn worker now feeds these compact events into the Telegram progress task; cancelled replies with partial text get an explicit `[cancelled]` suffix.
 - `/verbose [off|summary|tools]` and `/streaming [on|off]` runtime toggles; `[channels.telegram]` gains `streaming` (default `true`) and `progress` (default `summary`) with serde validation.
 - Tests: progress throttle/coalesce, 429 retry, edit-failure and missing-`message_id` final-only fallback, empty chunks, Unicode/markup bounds, tool sanitization, command toggles, cancelled final text, dedupe/offset persistence across restart, and `editMessageText` wire mapping. Footprint: no new crates; per-turn progress state is bounded (~3.6 KiB max) and written only to memory.
+### Parity backlog — PC-09 / issue #7 (durable agent-run registry)
+
+- `picochili::agent_runs`: JSON registry under `<data_dir>/agents` (0600 records, 0700 root), states `queued/running/blocked/completed/failed/cancelled/interrupted`, session/owner scoping, paginated listing, oldest-terminal retention (64 runs) and results stored separately (`agents/results/<id>.txt`, 8 KiB cap).
+- Non-blocking `spawn` returns a stable run ID immediately; child runs on its own worker thread (no runtime per idle child). `list`/`status`/`wait` (condition variable, bounded timeout)/`result` service methods plus the model-facing `agents` tool when `[tools.subagent] enabled`; synchronous `delegate` remains unchanged.
+- Daemon startup runs `recover_agents_on_start` (`agents: recovered=N`): non-terminal runs become explicit `interrupted`, never false `completed`.
+- Duplicate `request_id` spawns are idempotent under a spawn lock; terminal records are never overwritten by late completion events.
+- Tests: restart recovery, prompt return + wait/result, duplicate/concurrent spawns, scope isolation, pagination, retention, bounded results.
+
+### Parity backlog — PC-10 / issue #8 (stop, steer, continue)
+
+- `pico-agent::subagent`: bounded `SteerMailbox` (4 messages x 2 KiB), `RunControl` deadline (`timeout_at` races the provider stream), explicit `SubAgentCheckpoint` emitted around every tool dispatch and safe iteration boundary, and `run_controlled`.
+- Steering is appended as plain user content at the next safe iteration, drained once, acknowledged idempotently by sequence and cannot change the allowlist or write gate.
+- Continuation resumes from the last safe checkpoint with a fresh bounded `DelegationBudget`; completed tool results are retained and pending/unfinished calls are marked "not replayed" instead of executed again.
+- `AgentRunManager::stop` cancels the run and every owned descendant in the same owner/session (never siblings or other sessions), propagates through each active `CancelToken`, and terminal records reject late completion overwrites. `steer` persists once before delivery; `resume` requires an eligible status plus stored checkpoint.
+- Model-facing `agents` tool adds `stop` / `steer` / `resume` (`continue`) alongside the registry operations; checkpoints live under `agents/checkpoints/<id>.json` (128 KiB cap).
+- Tests: safe-boundary steering + policy non-elevation, mailbox bounds, cancellation between tool calls, provider deadline, checkpoint continuation without tool replay, parent→child cancellation, sibling isolation, late completion, steer persistence/ack, resume eligibility and timeout forwarding.
+
+### Parity backlog — PC-13 / issue #11 (`/agents` live supervision)
+
+- Telegram `/agents [list [offset]|show ID|stop ID|steer ID message|resume ID|help]` parser in `pico-gateway` (validated run ids, bounded 2 KiB steer text, static invalid-usage reasons, never echoes raw oversized text); `agents` added to `setMyCommands`.
+- Same `AgentRunManager` registry backs Telegram, generic chat channels, TUI (`TuiBackend::submit_command`) and Web UI (`GET {path}api/agents`, `POST {path}api/agents/{id}` `{action: stop|steer|resume}` plus an Agents panel with Stop/Steer/Resume buttons; page remains under the 24 KiB cap).
+- Compact status lines show id, name, status, elapsed time, turns, tool count, last tool, terminal reason and result reference; `/agents show` is metadata/references only (no raw reasoning or full transcript). Telegram progress updates use the coalescing outbox with incident id `agent:<run-id>` (no per-token message); actions are scoped to owner + session (Web UI scopes by owner and the record's own session).
+- Tests: 3-child completed/failed/cancelled view, session isolation, delayed/duplicate progress idempotence + bounded observer events, Telegram command handling, TUI command handling, Web UI API/panel/validation, gateway parser. Fake runner used for all automated tests; no live real-provider run was executed in this environment (no provider credential configured) — that acceptance check remains open.

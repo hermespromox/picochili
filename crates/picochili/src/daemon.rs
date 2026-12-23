@@ -53,7 +53,7 @@ use crate::probe_cli::{gateway_outcome, run_host_probe};
 use crate::run::{execute_turn_events, TurnEvent, TurnExtras};
 use crate::status::{write_status, StatusSnapshot};
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
-use crate::webui_web::build_webui_with_broker;
+use crate::webui_web::build_webui_with_broker_and_agents;
 
 #[derive(Debug)]
 pub struct DaemonError {
@@ -326,6 +326,8 @@ struct DaemonTelegramHandler {
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    agents: Option<Arc<crate::agent_runs::AgentRunManager>>,
+    owner: String,
 }
 
 impl DaemonTelegramHandler {
@@ -411,9 +413,22 @@ impl TelegramHandler for DaemonTelegramHandler {
         let progress_settings = self.progress_settings.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let agents = self.agents.clone();
+        let owner = self.owner.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
+                Command::Agents(cmd) => {
+                    let reply = match &agents {
+                        Some(manager) => {
+                            crate::agent_runs::handle_agents_command_text(
+                                manager, &owner, &current, &cmd,
+                            )
+                        }
+                        None => "agents registry is unavailable".to_string(),
+                    };
+                    ("control:agents", reply)
+                }
                 Command::Cancel => {
                     let cancelled = match cancel_handle.lock() {
                         Ok(guard) => {
@@ -493,7 +508,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                 }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume]"
                         .to_string(),
                 ),
                 Command::Unknown(name) => (
@@ -665,6 +680,8 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    agents: Option<Arc<crate::agent_runs::AgentRunManager>>,
+    owner: String,
 }
 
 impl DaemonChatHandler {
@@ -743,9 +760,17 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let agents = self.agents.clone();
+        let owner = self.owner.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
+                Command::Agents(cmd) => match &agents {
+                    Some(manager) => crate::agent_runs::handle_agents_command_text(
+                        manager, &owner, &current, &cmd,
+                    ),
+                    None => "agents registry is unavailable".to_string(),
+                },
                 Command::Cancel => {
                     let cancelled = match cancel_handle.lock() {
                         Ok(guard) => {
@@ -784,7 +809,7 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /verbose /streaming /agents [list|show|stop|steer|resume]"
                         .to_string()
                 }
                 Command::Verbose { .. } => {
@@ -843,6 +868,7 @@ struct TelegramTaskArgs {
     broker: Arc<ApprovalBroker>,
     progress_settings: Arc<Mutex<ProgressSettings>>,
     stop: StopToken,
+    agents: Arc<crate::agent_runs::AgentRunManager>,
 }
 
 async fn run_telegram_task(args: TelegramTaskArgs) {
@@ -858,6 +884,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         broker,
         progress_settings,
         stop,
+        agents,
     } = args;
     let mut stop = stop;
     let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock);
@@ -894,6 +921,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
         progress_settings,
+        agents: Some(agents),
+        owner: config.telegram.owner_id.to_string(),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1466,6 +1495,7 @@ async fn run_turn_worker(
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
     telegram_bot: Option<Bot>,
     progress_settings: Arc<Mutex<ProgressSettings>>,
+    agent_runs: Arc<crate::agent_runs::AgentRunManager>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1506,6 +1536,7 @@ async fn run_turn_worker(
             preconnected_mcp: true,
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
+            agent_runs: Some(Arc::clone(&agent_runs)),
         };
         let result = {
             let mut on_event = |event: TurnEvent| {
@@ -1730,6 +1761,7 @@ fn channel_state_path(paths: &RuntimePaths, name: &str) -> PathBuf {
         .join(format!("{name}-state.json"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_chat_handler(
     channel_name: &str,
     config: &Config,
@@ -1737,6 +1769,8 @@ fn make_chat_handler(
     active_cancel: &Arc<Mutex<Option<CancelToken>>>,
     status: &Arc<Mutex<StatusSnapshot>>,
     broker: &Arc<ApprovalBroker>,
+    agents: &Arc<crate::agent_runs::AgentRunManager>,
+    owner: &str,
 ) -> DaemonChatHandler {
     DaemonChatHandler {
         turn_tx: turn_tx.clone(),
@@ -1746,6 +1780,8 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        agents: Some(Arc::clone(agents)),
+        owner: owner.to_string(),
     }
 }
 
@@ -1758,6 +1794,7 @@ struct ChannelRuntime<'a> {
     broker: &'a Arc<ApprovalBroker>,
     stop: &'a StopToken,
     webhook_stop: &'a Arc<AtomicBool>,
+    agent_runs: &'a Arc<crate::agent_runs::AgentRunManager>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1788,6 +1825,7 @@ fn start_external_webhook(
     }));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_a2a_and_webui(
     config: &Config,
     paths: &RuntimePaths,
@@ -1795,6 +1833,7 @@ fn start_a2a_and_webui(
     webhook_stop: &Arc<AtomicBool>,
     broker: &Arc<ApprovalBroker>,
     refresh: Option<&Arc<crate::semantic_refresh::SemanticRefresher>>,
+    agent_runs: &Arc<crate::agent_runs::AgentRunManager>,
     handles: &mut Vec<tokio::task::JoinHandle<()>>,
 ) {
     if config.a2a.enabled {
@@ -1851,7 +1890,13 @@ fn start_a2a_and_webui(
                         .with_refresh(refresh.cloned()),
                 );
                 let server_secret = secret.clone();
-                let ui = build_webui_with_broker(config, secret, runner, Some(broker.clone()));
+                let ui = build_webui_with_broker_and_agents(
+                    config,
+                    secret,
+                    runner,
+                    Some(broker.clone()),
+                    Some(Arc::clone(agent_runs)),
+                );
                 let handler: Arc<dyn WebhookHandler + Send + Sync> = Arc::new(ui);
                 start_external_webhook(
                     "webui",
@@ -1895,6 +1940,8 @@ fn start_webhook_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.agent_runs,
+        &owner_id,
     );
     let (tx, rx) = mpsc::channel::<Vec<ChatMessage>>(WEBHOOK_MESSAGE_QUEUE);
     let webhook_handler: Arc<dyn WebhookHandler + Send + Sync> =
@@ -1953,6 +2000,8 @@ fn start_polling_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.agent_runs,
+        &owner_id,
     );
     let service = ChatService::new(
         name.to_string(),
@@ -2164,6 +2213,8 @@ fn start_irc_channel(
         ctx.active_cancel,
         ctx.status,
         ctx.broker,
+        ctx.agent_runs,
+        &cfg.owner_id,
     );
     let stop = ctx.stop.clone();
     let status = ctx.status.clone();
@@ -2313,6 +2364,19 @@ pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonErr
     Ok(count)
 }
 
+/// Recover child agent runs left non-terminal by a previous process. In-flight
+/// children become explicit `interrupted` states, never false completions.
+pub(crate) fn recover_agents_on_start(config: &Config) -> Result<usize, DaemonError> {
+    let store = crate::agent_runs::AgentRunStore::new(&config.data_dir)
+        .map_err(|err| DaemonError::storage(format!("agents: {err}")))?;
+    let recovered = store
+        .recover_interrupted()
+        .map_err(|err| DaemonError::storage(format!("agents: {err}")))?;
+    let count = recovered.len();
+    eprintln!("agents: recovered={count}");
+    Ok(count)
+}
+
 /// Sequentially run eligible interrupted/paused tasks after startup recovery.
 /// Errors are logged and never propagated so the daemon keeps serving.
 pub(crate) async fn auto_resume_tasks(config: &Config, paths: &RuntimePaths) {
@@ -2348,6 +2412,7 @@ async fn run_daemon_async(
         .ensure()
         .map_err(|e| DaemonError::storage(e.to_string()))?;
     recover_tasks_on_start(&config)?;
+    recover_agents_on_start(&config)?;
     let status = Arc::new(Mutex::new(StatusSnapshot::new(&config, &config_path)));
     if let Err(err) = write_status(&paths.status_path, &status.lock().unwrap()) {
         return Err(DaemonError::storage(err));
@@ -2360,6 +2425,27 @@ async fn run_daemon_async(
     let webhook_stop = Arc::new(AtomicBool::new(false));
     let (outbox_tx, outbox_rx) = mpsc::channel::<OutboxCommand>(64);
     let (turn_tx, turn_rx) = mpsc::channel::<TurnRequest>(config.limits.queue_depth);
+    // Coalesced status observer: at most one pending timeline entry per child
+    // incident; never a message per token.
+    let agent_runs = Arc::new(
+        crate::agent_runs::AgentRunManager::open(&config, &paths)
+            .map_err(|err| DaemonError::storage(format!("agents: {err}")))?
+            .with_observer({
+                let outbox_tx = outbox_tx.clone();
+                let chat_id = config.telegram.chat_id;
+                Arc::new(move |record: &crate::agent_runs::AgentRunRecord| {
+                    let now = now_unix();
+                    let text = crate::agent_runs::format_agent_summary(record, now);
+                    let _ = outbox_tx.try_send(OutboxCommand::Enqueue {
+                        chat_id,
+                        incident_id: format!("agent:{}", record.id),
+                        text,
+                        now,
+                        coalesce: true,
+                    });
+                })
+            }),
+    );
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
     let progress_settings = Arc::new(Mutex::new(ProgressSettings {
@@ -2418,6 +2504,7 @@ async fn run_daemon_async(
             refresher.clone(),
             bot.clone(),
             worker_progress,
+            agent_runs.clone(),
         )));
     }
     {
@@ -2460,6 +2547,7 @@ async fn run_daemon_async(
                 broker: telegram_broker,
                 progress_settings: telegram_progress,
                 stop,
+                agents: agent_runs.clone(),
             },
         )));
     }
@@ -2510,6 +2598,8 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            agents: Some(agent_runs.clone()),
+            owner: channel_cfg.owner_id.clone(),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2533,6 +2623,7 @@ async fn run_daemon_async(
             broker: &broker,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
+            agent_runs: &agent_runs,
         };
         if let Some(cfg) = &config.channels.whatsapp_cloud {
             if let Err(err) =
@@ -2610,6 +2701,7 @@ async fn run_daemon_async(
         &webhook_stop,
         &broker,
         refresher.as_ref(),
+        &agent_runs,
         &mut handles,
     );
     status_update(&status, |s| {
@@ -2757,6 +2849,8 @@ successes_to_close = 4
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let agent_runs =
+            Arc::new(crate::agent_runs::AgentRunManager::open(&config, &paths).unwrap());
         let (_stop_handle, stop_token) = StopToken::new();
         let webhook_stop = Arc::new(AtomicBool::new(false));
         let ctx = ChannelRuntime {
@@ -2768,6 +2862,7 @@ successes_to_close = 4
             broker: &broker,
             stop: &stop_token,
             webhook_stop: &webhook_stop,
+            agent_runs: &agent_runs,
         };
         let cfg = WhatsAppCloudConfig {
             phone_number_id: "123".to_string(),
@@ -2828,6 +2923,60 @@ successes_to_close = 4
         assert_eq!(store.get("pend").unwrap().status, TaskStatus::Pending);
         // Second start recovers nothing.
         assert_eq!(recover_tasks_on_start(&config).unwrap(), 0);
+    }
+
+    #[test]
+    fn daemon_start_recovery_marks_inflight_agents_interrupted() {
+        use crate::agent_runs::{AgentRunRecord, AgentRunStatus, AgentRunStore};
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let store = AgentRunStore::new(&config.data_dir).unwrap();
+        let make = |id: &str, status: AgentRunStatus| AgentRunRecord {
+            id: id.to_string(),
+            parent_id: None,
+            session: "sessions/a".to_string(),
+            owner: "1".to_string(),
+            name: "worker".to_string(),
+            task_brief: "task".to_string(),
+            status,
+            created_at: 100,
+            started_at: Some(100),
+            updated_at: 100,
+            finished_at: if status.is_terminal() {
+                Some(100)
+            } else {
+                None
+            },
+            turns: 0,
+            tool_calls: 0,
+            last_tool: None,
+            terminal_reason: None,
+            result_ref: None,
+            result_bytes: 0,
+            attempts: 0,
+            request_id: None,
+            pending_steer: Vec::new(),
+            last_steer_seq: 0,
+            checkpoint_ref: None,
+            resumed: 0,
+            spec: None,
+        };
+        store
+            .put(&make("run-active", AgentRunStatus::Running))
+            .unwrap();
+        store
+            .put(&make("run-done", AgentRunStatus::Completed))
+            .unwrap();
+        assert_eq!(recover_agents_on_start(&config).unwrap(), 1);
+        assert_eq!(
+            store.get("run-active").unwrap().status,
+            AgentRunStatus::Interrupted
+        );
+        assert_eq!(
+            store.get("run-done").unwrap().status,
+            AgentRunStatus::Completed
+        );
+        assert_eq!(recover_agents_on_start(&config).unwrap(), 0);
     }
 
     #[test]
@@ -2901,6 +3050,8 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            agents: None,
+            owner: "1".to_string(),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();
@@ -2958,6 +3109,8 @@ successes_to_close = 4
             voice: config.voice.clone(),
             voice_replies: false,
             progress_settings: settings.clone(),
+            agents: None,
+            owner: "1".to_string(),
         };
         let next_text = |rx: &mut mpsc::Receiver<OutboxCommand>| -> String {
             match rx.try_recv().unwrap() {
@@ -3012,6 +3165,132 @@ successes_to_close = 4
             .unwrap();
         assert!(next_text(&mut outbox_rx).contains("set to on"));
         assert!(settings.lock().unwrap().enabled());
+    }
+
+    #[tokio::test]
+    async fn telegram_agents_command_lists_shows_and_scopes_same_registry() {
+        use crate::agent_runs::{AgentRunRecord, AgentRunStatus};
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let manager = Arc::new(crate::agent_runs::AgentRunManager::open(&config, &paths).unwrap());
+        let now = now_unix();
+        let record = AgentRunRecord {
+            id: "run-tg-1".to_string(),
+            parent_id: None,
+            session: "telegram".to_string(),
+            owner: config.telegram.owner_id.to_string(),
+            name: "worker".to_string(),
+            task_brief: "summarize logs".to_string(),
+            status: AgentRunStatus::Running,
+            created_at: now,
+            started_at: Some(now),
+            updated_at: now,
+            finished_at: None,
+            turns: 1,
+            tool_calls: 2,
+            last_tool: Some("read_file".to_string()),
+            terminal_reason: None,
+            result_ref: None,
+            result_bytes: 0,
+            attempts: 0,
+            request_id: None,
+            pending_steer: Vec::new(),
+            last_steer_seq: 0,
+            checkpoint_ref: None,
+            resumed: 0,
+            spec: None,
+        };
+        manager.store().put(&record).unwrap();
+
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("telegram".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            agents: Some(manager.clone()),
+            owner: config.telegram.owner_id.to_string(),
+        };
+
+        handler
+            .on_command(Command::Agents(pico_gateway::AgentsCommand::List {
+                offset: 0,
+            }))
+            .await
+            .unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue {
+                text, incident_id, ..
+            } => {
+                assert_eq!(incident_id, "control:agents");
+                assert!(text.contains("run-tg-1"), "{text}");
+                assert!(text.contains("status=running"), "{text}");
+                assert!(text.contains("last=read_file"), "{text}");
+            }
+        }
+
+        handler
+            .on_command(Command::Agents(pico_gateway::AgentsCommand::Show {
+                id: "run-tg-1".to_string(),
+            }))
+            .await
+            .unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => {
+                assert!(text.contains("name: worker"), "{text}");
+                assert!(text.contains("status: running"), "{text}");
+                assert!(text.contains("task: summarize logs"), "{text}");
+                assert!(text.contains("last_tool: read_file"), "{text}");
+                // The detail view carries references/metadata only, never a
+                // raw reasoning/transcript body.
+                assert!(!text.contains("transcript:"), "{text}");
+            }
+        }
+
+        handler
+            .on_command(Command::Agents(pico_gateway::AgentsCommand::Stop {
+                id: "run-tg-1".to_string(),
+            }))
+            .await
+            .unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => {
+                assert!(text.contains("stop requested for run-tg-1"), "{text}");
+                assert!(text.contains("status=cancelled"), "{text}");
+            }
+        }
+        assert_eq!(
+            manager.get("run-tg-1").unwrap().status,
+            AgentRunStatus::Cancelled
+        );
+
+        // A different session cannot see or stop the run.
+        if let Ok(mut guard) = handler.session.lock() {
+            *guard = "other-session".to_string();
+        }
+        handler
+            .on_command(Command::Agents(pico_gateway::AgentsCommand::List {
+                offset: 0,
+            }))
+            .await
+            .unwrap();
+        match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => {
+                assert_eq!(text, "no child agents in this session");
+            }
+        }
     }
 
     #[tokio::test]
