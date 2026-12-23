@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 — 2026-12-23
 
 - **Chat `/update apply`**: Telegram/generic channels and the TUI accept
   `/update apply` (alias `--apply`) to explicitly run the verified upgrade
