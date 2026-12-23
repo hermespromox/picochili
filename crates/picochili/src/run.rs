@@ -10,7 +10,10 @@ use pico_agent::context::{
     Message, Role, StableIdentity, ToolSchema, Turn,
 };
 use pico_agent::ToolSpec;
-use pico_agent::{run_turn, CancelToken, StreamEvent, TurnConfig, TurnInput, TurnOutcome};
+use pico_agent::{
+    run_turn, CancelToken, StreamEvent, ToolExecutor, ToolOutcome, TurnConfig, TurnInput,
+    TurnOutcome,
+};
 use pico_ext::{HookEvent, HookRegistry, DEFAULT_MAX_OUTPUT_BYTES};
 use pico_store::memory::MemoryFile;
 use pico_store::{
@@ -516,10 +519,43 @@ pub async fn execute_turn_with(
             preconnected_mcp: false,
             channel: "cli".to_string(),
             refresh: None,
+            step_hooks: None,
         },
         &mut |_| {},
     )
     .await
+}
+
+/// Observer invoked around every tool dispatch so task runs can write durable
+/// step checkpoints before the side effect and after the result.
+pub trait ToolStepHooks {
+    /// Called before dispatch; returns an opaque step token.
+    fn before_tool(&mut self, name: &str, arguments_json: &str) -> Option<usize>;
+    /// Called after dispatch with the bounded outcome text.
+    fn after_tool(&mut self, token: Option<usize>, name: &str, ok: bool, outcome_text: &str);
+}
+
+struct ObservedTools<'a> {
+    inner: &'a mut dyn ToolExecutor,
+    hooks: Option<Box<dyn ToolStepHooks>>,
+}
+
+impl ToolExecutor for ObservedTools<'_> {
+    fn specs(&self) -> Vec<ToolSpec> {
+        self.inner.specs()
+    }
+
+    fn execute(&mut self, name: &str, arguments_json: &str) -> ToolOutcome {
+        let token = self
+            .hooks
+            .as_deref_mut()
+            .and_then(|h| h.before_tool(name, arguments_json));
+        let outcome = self.inner.execute(name, arguments_json);
+        if let Some(hooks) = self.hooks.as_deref_mut() {
+            hooks.after_tool(token, name, !outcome.is_denied(), outcome.text());
+        }
+        outcome
+    }
 }
 
 /// Extra per-turn wiring shared by `run`, `tui` and the daemon.
@@ -531,6 +567,8 @@ pub struct TurnExtras {
     pub channel: String,
     /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
     pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional durable step-checkpoint observer around tool dispatch.
+    pub step_hooks: Option<Box<dyn ToolStepHooks>>,
 }
 
 impl TurnExtras {
@@ -541,6 +579,7 @@ impl TurnExtras {
             preconnected_mcp: false,
             channel: channel.to_string(),
             refresh: None,
+            step_hooks: None,
         }
     }
 }
@@ -582,6 +621,14 @@ async fn execute_turn_core(
             pico_agent::context::MAX_USER_INPUT_BYTES
         )));
     }
+    let TurnExtras {
+        attachments,
+        mcp,
+        preconnected_mcp,
+        channel,
+        refresh,
+        mut step_hooks,
+    } = extras;
     let session = match session {
         Some(id) => {
             if let Err((exit, kind, message)) = validate_session_id(id) {
@@ -589,7 +636,7 @@ async fn execute_turn_core(
             }
             id.to_string()
         }
-        None => generate_session_id(&extras.channel),
+        None => generate_session_id(&channel),
     };
     bundle_paths(paths).map_err(|e| RunError::storage(e.to_string()))?;
 
@@ -613,8 +660,8 @@ async fn execute_turn_core(
     );
     let window = prepare_context_window(config, paths, &session, history, &limits)?;
 
-    let mut tools = if extras.preconnected_mcp {
-        build_agent_tools_with_mcp(config, paths, write_gate, extras.mcp)?
+    let mut tools = if preconnected_mcp {
+        build_agent_tools_with_mcp(config, paths, write_gate, mcp)?
     } else {
         build_agent_tools(config, paths, write_gate)?
     };
@@ -629,7 +676,7 @@ async fn execute_turn_core(
     };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnStart {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
         });
     }
@@ -677,7 +724,7 @@ async fn execute_turn_core(
 
     let http =
         http_client_with_ca(config.provider.ca_file.as_deref()).map_err(RunError::upstream)?;
-    let model = build_model_client_for(config, &http, extras.attachments)
+    let model = build_model_client_for(config, &http, attachments)
         .await
         .map_err(RunError::upstream)?;
 
@@ -692,10 +739,16 @@ async fn execute_turn_core(
     if let Some(token) = cancel {
         input = input.with_cancel(token);
     }
-    let outcome = run_turn(model.as_ref(), &mut tools, input, on_event).await;
+    let outcome = {
+        let mut observed = ObservedTools {
+            inner: &mut tools,
+            hooks: step_hooks.take(),
+        };
+        run_turn(model.as_ref(), &mut observed, input, on_event).await
+    };
     if let Some(registry) = &hooks {
         let _ = registry.run(&HookEvent::TurnEnd {
-            channel: extras.channel.clone(),
+            channel: channel.clone(),
             session_id: session.clone(),
             ok: outcome.terminal == pico_agent::terminal::COMPLETED,
         });
@@ -723,7 +776,7 @@ async fn execute_turn_core(
     if outcome.terminal == pico_agent::terminal::COMPLETED {
         // Schedule a debounced background semantic re-index; never block the
         // reply path on embeddings or disk I/O.
-        match &extras.refresh {
+        match &refresh {
             Some(refresher) => refresher.schedule(),
             None => {
                 if let Some(refresher) = SemanticRefresher::from_config(config, paths) {

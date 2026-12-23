@@ -1317,6 +1317,7 @@ async fn run_turn_worker(
             preconnected_mcp: true,
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
+            step_hooks: None,
         };
         let result = execute_turn_streaming(
             &config,
@@ -2098,6 +2099,15 @@ async fn wait_for_shutdown() {
 pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonError> {
     let store = crate::tasks_cli::open_store(&config.data_dir)
         .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
+    let migration = store
+        .migrate_to_current()
+        .map_err(|err| DaemonError::storage(format!("tasks migrate: {err}")))?;
+    if migration.migrated > 0 {
+        eprintln!(
+            "tasks: migrated={} backed_up={}",
+            migration.migrated, migration.backed_up
+        );
+    }
     let recovered = store
         .recover_interrupted()
         .map_err(|err| DaemonError::storage(format!("tasks: {err}")))?;
@@ -2593,15 +2603,11 @@ successes_to_close = 4
         let tmp = TempDir::new().unwrap();
         let config = test_config(tmp.path());
         let store = TaskStore::new(crate::tasks_cli::tasks_dir(&config.data_dir)).unwrap();
-        let make = |id: &str, status: TaskStatus, attempts: u32| Task {
-            id: id.to_string(),
-            title: format!("Task {id}"),
-            status,
-            steps: Vec::new(),
-            checkpoint: None,
-            attempts,
-            created_at: 100,
-            updated_at: 100,
+        let make = |id: &str, status: TaskStatus, attempts: u32| {
+            let mut t = Task::new(id, format!("Task {id}"), 100);
+            t.status = status;
+            t.attempts = attempts;
+            t
         };
         store.put(&make("run", TaskStatus::Running, 1)).unwrap();
         store.put(&make("pend", TaskStatus::Pending, 0)).unwrap();

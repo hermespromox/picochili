@@ -378,3 +378,10 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-17 / issue #17 (durable checkpoints + reconciliation)
+
+- Task store format v2 (`pico-store::tasks`): versioned `StepCheckpoint` records (state, attempts, bounded input/result/idempotency refs, reconciliation status, safe-to-retry flag), task deadlines, retry backoff and durable final result; files without `version` remain readable as v1 and are migrated with backups in `<tasks>/legacy` plus rollback. Bounded append-only checkpoint history with compaction (128 records, pending reconciliation never dropped).
+- `ToolStepHooks` in the turn pipeline writes an in-flight checkpoint before every tool dispatch and a result checkpoint after; read-only tools are safely retryable, side-effecting tools recover as `uncertain` and the task as `blocked` until `tasks reconcile <id> [--deny]`.
+- `tasks run` enforces deadlines/timeouts, records backoff on retryable failures and stops at the retry ceiling with a readable error; daemon startup migrates then recovers (`tasks: migrated=`, `tasks: recovered=`).
+- Footprint: one JSON file per task (no new crate/dependency, no judge service); online state is bounded by the existing 500-task / 128 KiB file caps and 128 checkpoint records.
