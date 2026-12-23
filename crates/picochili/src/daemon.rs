@@ -12,9 +12,10 @@ use pico_gateway::chat::{ChatApi, ChatHandler, ChatMessage, ChatService};
 use pico_gateway::webhook_channel::{ChatSender, WebhookChannel};
 use pico_gateway::{
     chunk_text, parse_retry_after, AlertPayload, AlertSink, BoxFuture, Clock, Command, DedupeStore,
-    DurableOutbox, DurableRecord, Job, JobKind, MonitorService, Probe, ProbeOutcome, RejectionKind,
-    Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState, SpendCap, StopHandle,
-    StopToken, TaskAction, TelegramApi, TelegramHandler, TelegramService, Tokens,
+    DurableOutbox, DurableRecord, GoalAction, Job, JobKind, MonitorService, Probe, ProbeOutcome,
+    RejectionKind, Schedule, Scheduler, SchedulerHandler, SchedulerService, SchedulerState,
+    SpendCap, StopHandle, StopToken, TaskAction, TelegramApi, TelegramHandler, TelegramService,
+    Tokens,
 };
 use pico_wire::email::{EmailClient, EmailConfig as WireEmailConfig};
 use pico_wire::google_chat::GoogleChatClient;
@@ -303,6 +304,7 @@ struct DaemonTelegramHandler {
     outbox_tx: mpsc::Sender<OutboxCommand>,
     background_tx: mpsc::Sender<String>,
     background_cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    goal_tx: mpsc::Sender<String>,
     config: Config,
     paths: RuntimePaths,
     btw_runner: Option<Arc<dyn ReadOnlyTurnRunner>>,
@@ -399,6 +401,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let current = self.current_session();
         let background_tx = self.background_tx.clone();
         let background_cancels = self.background_cancels.clone();
+        let goal_tx = self.goal_tx.clone();
         let data_dir = self.config.data_dir.clone();
         let background_timeout_secs = self.config.tasks.background_timeout_secs;
         let btw_runner: Arc<dyn ReadOnlyTurnRunner> =
@@ -597,9 +600,86 @@ impl TelegramHandler for DaemonTelegramHandler {
                     };
                     ("control:task".to_string(), text)
                 }
+                Command::Goal { action } => {
+                    let now = now_unix();
+                    let text = match action {
+                        GoalAction::Set {
+                            objective,
+                            criteria,
+                        } => {
+                            let budget = pico_store::goals::GoalBudget::new(
+                                pico_store::goals::DEFAULT_GOAL_MAX_TURNS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_SECONDS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_TOKENS,
+                                pico_store::goals::DEFAULT_GOAL_MAX_RETRIES,
+                                now,
+                            );
+                            match crate::goals_cli::set_goal(
+                                &data_dir,
+                                &objective,
+                                &criteria,
+                                budget,
+                                Some(chat_id),
+                                now,
+                            ) {
+                                Ok(goal) => match goal_tx.try_send(goal.id.clone()) {
+                                    Ok(()) => {
+                                        format!(
+                                            "goal {} started with {} criteria; /goal status",
+                                            goal.id,
+                                            goal.criteria.len()
+                                        )
+                                    }
+                                    Err(_) => {
+                                        if let Ok(store) =
+                                            crate::goals_cli::open_store(&data_dir)
+                                        {
+                                            let _ = store.remove(&goal.id);
+                                        }
+                                        "goal worker is busy; try again later".to_string()
+                                    }
+                                },
+                                Err(err) => format!("error: {err}"),
+                            }
+                        }
+                        GoalAction::Status => match crate::goals_cli::status(&data_dir, now) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Pause => match crate::goals_cli::pause(&data_dir, now) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Resume => match crate::goals_cli::resume(&data_dir, now) {
+                            Ok(lines) => {
+                                let goal_id = crate::goals_cli::open_store(&data_dir)
+                                    .ok()
+                                    .and_then(|store| store.current())
+                                    .filter(|g| g.status == pico_store::goals::GoalStatus::Active)
+                                    .map(|g| g.id);
+                                match goal_id {
+                                    Some(id) => match goal_tx.try_send(id) {
+                                        Ok(()) => lines.join("\n"),
+                                        Err(_) => {
+                                            let _ = crate::goals_cli::pause(&data_dir, now);
+                                            "goal worker is busy; goal paused again".to_string()
+                                        }
+                                    },
+                                    None => lines.join("\n"),
+                                }
+                            }
+                            Err(err) => format!("error: {err}"),
+                        },
+                        GoalAction::Clear => match crate::goals_cli::clear(&data_dir) {
+                            Ok(lines) => lines.join("\n"),
+                            Err(err) => format!("error: {err}"),
+                        },
+                    };
+                    ("control:goal".to_string(), text)
+                }
                 Command::Help => (
                     "control:help".to_string(),
-                    "PicoChili commands: /status /cancel /new /resume [id] /background <prompt> /btw <question> /task status|stop|resume [id] /goal set|status|pause|resume|clear /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help (also /background <prompt> /btw <question> /task status|stop|resume [id] /goal set|status|pause|resume|clear)".to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown".to_string(),
@@ -891,7 +971,10 @@ impl ChatHandler for DaemonChatHandler {
                 Command::Help => {
                     "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
                 }
-                Command::Background { .. } | Command::Btw { .. } | Command::Task { .. } => {
+                Command::Background { .. }
+                | Command::Btw { .. }
+                | Command::Task { .. }
+                | Command::Goal { .. } => {
                     "background tasks, side questions and goals are available in the Telegram private chat".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
@@ -940,6 +1023,7 @@ struct TelegramTaskArgs {
     outbox_tx: mpsc::Sender<OutboxCommand>,
     background_tx: mpsc::Sender<String>,
     background_cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    goal_tx: mpsc::Sender<String>,
     session: Arc<Mutex<String>>,
     active_cancel: Arc<Mutex<Option<CancelToken>>>,
     status: Arc<Mutex<StatusSnapshot>>,
@@ -956,6 +1040,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         outbox_tx,
         background_tx,
         background_cancels,
+        goal_tx,
         session,
         active_cancel,
         status,
@@ -991,6 +1076,7 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         outbox_tx,
         background_tx,
         background_cancels,
+        goal_tx,
         config: config.clone(),
         paths: paths.clone(),
         btw_runner: None,
@@ -2327,8 +2413,16 @@ async fn run_background_task_worker(
     outbox_tx: mpsc::Sender<OutboxCommand>,
     broker: Arc<ApprovalBroker>,
     cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    mut stop: StopToken,
 ) {
-    while let Some(id) = rx.recv().await {
+    loop {
+        let id = tokio::select! {
+            maybe = rx.recv() => match maybe {
+                Some(id) => id,
+                None => break,
+            },
+            _ = stop.stopped() => break,
+        };
         let cancel = CancelToken::new();
         if let Ok(mut guard) = cancels.lock() {
             guard.insert(id.clone(), cancel.clone());
@@ -2350,6 +2444,105 @@ async fn run_background_task_worker(
             Err(err) => eprintln!("tasks: background stopped id={id}: {err}"),
         }
         notify_task_if_pending(&config, &id, &outbox_tx).await;
+    }
+}
+
+/// Enqueue the one-shot terminal goal notification (Completed/Failed).
+async fn notify_goal_if_pending(
+    config: &Config,
+    id: &str,
+    outbox_tx: &mpsc::Sender<OutboxCommand>,
+) {
+    let Ok(store) = crate::goals_cli::open_store(&config.data_dir) else {
+        return;
+    };
+    let Ok(goal) = store.get(id) else {
+        return;
+    };
+    if goal.notified {
+        return;
+    }
+    let status = match goal.status {
+        pico_store::goals::GoalStatus::Completed => "completed",
+        pico_store::goals::GoalStatus::Failed => "failed",
+        _ => return,
+    };
+    let Some(chat_id) = goal.notify_chat_id else {
+        return;
+    };
+    let mut text = format!(
+        "goal {} {}: {}",
+        goal.id,
+        status,
+        goal.objective.chars().take(160).collect::<String>()
+    );
+    if let Some(reason) = &goal.failure_reason {
+        text.push_str(&format!(
+            " ({})",
+            reason.chars().take(160).collect::<String>()
+        ));
+    }
+    let incident = format!("goal:{}", goal.id);
+    if enqueue_outbox(outbox_tx, chat_id, incident, text, false)
+        .await
+        .is_ok()
+    {
+        let _ = store.update(id, |g| {
+            g.notified = true;
+            g.updated_at = g.updated_at.max(now_unix());
+        });
+    }
+}
+
+/// Sequential goal worker: advances one bounded criterion turn at a time on
+/// a blocking thread so Telegram polling stays responsive. Side effects stay
+/// denied by the read-only goal runner; the worker cannot change budgets.
+async fn run_goal_worker(
+    config: Config,
+    paths: RuntimePaths,
+    mut rx: mpsc::Receiver<String>,
+    outbox_tx: mpsc::Sender<OutboxCommand>,
+    mut stop: StopToken,
+) {
+    loop {
+        let id = tokio::select! {
+            maybe = rx.recv() => match maybe {
+                Some(id) => id,
+                None => break,
+            },
+            _ = stop.stopped() => break,
+        };
+        loop {
+            if stop.is_stopped() {
+                break;
+            }
+            let cfg = config.clone();
+            let paths_for_turn = paths.clone();
+            let goal_id = id.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let store = crate::goals_cli::open_store(&cfg.data_dir)?;
+                let mut runner = crate::goals_cli::DaemonGoalRunner::new(&cfg, &paths_for_turn);
+                crate::goals_cli::advance_goal(&store, &goal_id, &mut runner, now_unix())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(report)) => {
+                    if report.status == pico_store::goals::GoalStatus::Active {
+                        continue;
+                    }
+                    break;
+                }
+                Ok(Err(err)) => {
+                    eprintln!("goals: worker error id={id}: {err}");
+                    break;
+                }
+                Err(err) => {
+                    eprintln!("goals: worker task failed id={id}: {err}");
+                    break;
+                }
+            }
+        }
+        notify_goal_if_pending(&config, &id, &outbox_tx).await;
     }
 }
 
@@ -2426,6 +2619,7 @@ async fn run_daemon_async(
     // Minimal profile: sequential background work, bounded queue depth 1.
     let (background_tx, background_rx) = mpsc::channel::<String>(1);
     let background_cancels = Arc::new(Mutex::new(BTreeMap::new()));
+    let (goal_tx, goal_rx) = mpsc::channel::<String>(1);
     let session = Arc::new(Mutex::new("telegram".to_string()));
     let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
     let broker = Arc::new(ApprovalBroker::new(&config, &paths));
@@ -2464,6 +2658,7 @@ async fn run_daemon_async(
         let tx = outbox_tx.clone();
         let worker_broker = broker.clone();
         let cancels = background_cancels.clone();
+        let stop = stop_token.clone();
         handles.push(tokio::task::spawn_local(run_background_task_worker(
             cfg,
             paths_for_background,
@@ -2471,6 +2666,20 @@ async fn run_daemon_async(
             tx,
             worker_broker,
             cancels,
+            stop,
+        )));
+    }
+    {
+        let cfg = config.clone();
+        let paths_for_goal = paths.clone();
+        let tx = outbox_tx.clone();
+        let stop = stop_token.clone();
+        handles.push(tokio::task::spawn_local(run_goal_worker(
+            cfg,
+            paths_for_goal,
+            goal_rx,
+            tx,
+            stop,
         )));
     }
     {
@@ -2526,6 +2735,7 @@ async fn run_daemon_async(
         let telegram_broker = broker.clone();
         let background_tx = background_tx.clone();
         let background_cancels = background_cancels.clone();
+        let goal_tx = goal_tx.clone();
         handles.push(tokio::task::spawn_local(run_telegram_task(
             TelegramTaskArgs {
                 config: cfg,
@@ -2535,6 +2745,7 @@ async fn run_daemon_async(
                 outbox_tx: outbox,
                 background_tx,
                 background_cancels,
+                goal_tx,
                 session,
                 active_cancel,
                 status,
@@ -2963,6 +3174,7 @@ successes_to_close = 4
         let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
         let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(4);
         let (background_tx, _background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, _goal_rx) = mpsc::channel::<String>(1);
         let status = Arc::new(Mutex::new(StatusSnapshot::new(
             &config,
             Path::new("/tmp/config.toml"),
@@ -2972,6 +3184,7 @@ successes_to_close = 4
             outbox_tx,
             background_tx,
             background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
             config: config.clone(),
             paths: paths.clone(),
             btw_runner: None,
@@ -3036,6 +3249,7 @@ successes_to_close = 4
         let (turn_tx, mut turn_rx) = mpsc::channel::<TurnRequest>(1);
         let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
         let (background_tx, mut background_rx) = mpsc::channel::<String>(1);
+        let (goal_tx, mut goal_rx) = mpsc::channel::<String>(1);
         let status = Arc::new(Mutex::new(StatusSnapshot::new(
             &config,
             Path::new("/tmp/config.toml"),
@@ -3045,6 +3259,7 @@ successes_to_close = 4
             outbox_tx,
             background_tx,
             background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx,
             config: config.clone(),
             paths: paths.clone(),
             btw_runner: Some(Arc::new(FakeSideRunner)),
@@ -3142,6 +3357,77 @@ successes_to_close = 4
                 assert!(text.contains("btw: side answer 42"), "{text}");
             }
         }
+
+        // /goal set|status|pause|resume|clear with explicit criteria.
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Set {
+                    objective: "Ship docs".to_string(),
+                    criteria: vec!["tests pass".to_string(), "README updated".to_string()],
+                },
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("goal "), "{reply}");
+        let goal_id = goal_rx.try_recv().unwrap();
+        let goal_store = crate::goals_cli::open_store(&config.data_dir).unwrap();
+        let goal = goal_store.get(&goal_id).unwrap();
+        assert_eq!(goal.criteria.len(), 2);
+        assert_eq!(goal.notify_chat_id, Some(77));
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Status,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("status=active"), "{reply}");
+        assert!(reply.contains("missing: tests pass"), "{reply}");
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Pause,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("paused"), "{reply}");
+        assert_eq!(
+            goal_store.get(&goal_id).unwrap().status,
+            pico_store::goals::GoalStatus::Paused
+        );
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Resume,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("resumed"), "{reply}");
+        assert_eq!(goal_rx.try_recv().unwrap(), goal_id);
+
+        handler
+            .on_command(Command::Goal {
+                action: GoalAction::Clear,
+            })
+            .await
+            .unwrap();
+        let reply = match outbox_rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+        assert!(reply.contains("cleared goal"), "{reply}");
+        assert!(goal_store.current().is_none());
     }
 }
 

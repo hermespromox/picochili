@@ -393,3 +393,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `/btw` runs a bounded read-only turn on a worker thread (daemon turn runner, 30 s, ephemeral session) and replies through the outbox without touching the active turn queue.
 - Terminal Done/Failed/Blocked results enqueue one notification per task (`notified` flag; restart interruption notice uses `restart_notified`), delivered through the existing durable outbox (at-least-once, bounded retries; not exactly-once). Temporary WAN loss is absorbed by the outbox; queue size is bounded and `MAX_TASKS` bounds stored tasks.
 - Footprint: reuses task store, scheduler and outbox; no broker, no new dependency, +~4.5 KB code path only.
+
+### Parity backlog — PC-15 / issue #15 (standing goals)
+
+- Durable `pico_store::goals` (`GoalStore`, one active goal in the minimal profile): objective, explicit completion criteria with required concrete evidence, task references, checkpoints, notify chat, and persisted `GoalBudget` (`max_turns`, `max_seconds`, `max_tokens` estimated from turn bytes, `max_retries`) plus usage counters. One compact JSON per goal (0600, 64 KiB cap, 32 checkpoints, 16 criteria, corrupt files isolated).
+- Telegram `/goal set <objective> | <criterion> | ...`, `/goal status|pause|resume|clear` (parser + bot menu). `/goal set` creates a linked task checklist and enqueues the goal on a capacity-1 sequential worker that runs one criterion per bounded read-only turn (`DaemonGoalRunner`, side effects denied, 60 s per turn).
+- Evidence-based completion: only model output prefixed `EVIDENCE: <concrete proof>` satisfies the targeted criterion; vague `DONE`/`NOT_DONE` output costs a retry; a goal is never `completed` while any mandatory criterion lacks evidence. Budget exhaustion, retry ceiling, errors and owner pause/clear exit with a readable state; owner pause is preserved if it arrives during a turn.
+- Crash/resume: goal and budget state persist atomically across restarts; re-running `advance_goal` continues from the next missing criterion. Unit tests cover multi-turn advance, pause/resume, missing criteria, turn/time/token/retry exhaustion, fixed-limits worker, and reopen-after-crash.
+- Footprint: one active goal, compact JSON record, no judge service, no new dependency; release binary delta not re-measured in this branch (code-only addition, ~15 KB source).

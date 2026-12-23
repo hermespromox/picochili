@@ -24,6 +24,10 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "task",
         "Background task status/stop/resume: /task status|stop|resume [id]",
     ),
+    (
+        "goal",
+        "Standing goal: /goal set <objective> | <criteria> | status|pause|resume|clear",
+    ),
     ("help", "Show available commands"),
 ];
 

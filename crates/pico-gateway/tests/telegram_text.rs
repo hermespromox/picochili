@@ -1,4 +1,6 @@
-use pico_gateway::{chunk_text, parse_command, utf16_len, Command, TaskAction, TELEGRAM_MAX_UTF16};
+use pico_gateway::{
+    chunk_text, parse_command, utf16_len, Command, GoalAction, TaskAction, TELEGRAM_MAX_UTF16,
+};
 
 #[test]
 fn parses_all_supported_commands() {
@@ -73,6 +75,48 @@ fn parses_all_supported_commands() {
     assert_eq!(
         parse_command("/task stop"),
         Some(Command::Unknown("task".to_string()))
+    );
+    assert_eq!(
+        parse_command("/goal"),
+        Some(Command::Goal {
+            action: GoalAction::Status
+        })
+    );
+    assert_eq!(
+        parse_command("/goal set Ship docs | tests pass | README updated"),
+        Some(Command::Goal {
+            action: GoalAction::Set {
+                objective: "Ship docs".to_string(),
+                criteria: vec!["tests pass".to_string(), "README updated".to_string()],
+            }
+        })
+    );
+    assert_eq!(
+        parse_command("/goal pause"),
+        Some(Command::Goal {
+            action: GoalAction::Pause
+        })
+    );
+    assert_eq!(
+        parse_command("/goal resume"),
+        Some(Command::Goal {
+            action: GoalAction::Resume
+        })
+    );
+    assert_eq!(
+        parse_command("/goal clear"),
+        Some(Command::Goal {
+            action: GoalAction::Clear
+        })
+    );
+    // Explicit criteria are required for /goal set.
+    assert_eq!(
+        parse_command("/goal set only objective"),
+        Some(Command::Unknown("goal".to_string()))
+    );
+    assert_eq!(
+        parse_command("/goal bogus"),
+        Some(Command::Unknown("goal".to_string()))
     );
 }
 

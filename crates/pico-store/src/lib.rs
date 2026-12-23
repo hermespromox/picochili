@@ -9,6 +9,7 @@
 pub mod attachments;
 pub mod error;
 pub mod fsutil;
+pub mod goals;
 pub mod import;
 mod import_apply;
 mod import_scan;

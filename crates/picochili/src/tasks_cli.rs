@@ -494,7 +494,8 @@ pub async fn run_task_with_cancel(
                 })?;
                 return Err(TaskRunError::Turn(err));
             }
-            let retryable = task.attempts < config.tasks.max_attempts.max(1)
+            let retryable = config.tasks.auto_resume
+                && task.attempts < config.tasks.max_attempts.max(1)
                 && task.deadline_at.is_none_or(|deadline| finished < deadline);
             let mut final_err = TaskRunError::Turn(err);
             if retryable {
@@ -633,12 +634,18 @@ pub fn pending_notification(task: &Task) -> Option<TaskNotification> {
     ) {
         return None;
     }
-    let detail = task
-        .result
-        .as_deref()
-        .or(task.last_error.as_deref())
-        .or(task.checkpoint.as_deref())
-        .unwrap_or("");
+    let detail = if task.status == TaskStatus::Done {
+        task.result
+            .as_deref()
+            .or(task.checkpoint.as_deref())
+            .or(task.last_error.as_deref())
+    } else {
+        task.last_error
+            .as_deref()
+            .or(task.checkpoint.as_deref())
+            .or(task.result.as_deref())
+    }
+    .unwrap_or("");
     let mut text = format!(
         "task {} {}: {}",
         task.id,

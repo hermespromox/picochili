@@ -13,7 +13,21 @@ pub enum Command {
     Background { prompt: String },
     Btw { question: String },
     Task { action: TaskAction },
+    Goal { action: GoalAction },
     Unknown(String),
+}
+
+/// Actions for `/goal ...` standing goal lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalAction {
+    Set {
+        objective: String,
+        criteria: Vec<String>,
+    },
+    Status,
+    Pause,
+    Resume,
+    Clear,
 }
 
 /// Actions for `/task ...` background task management.
@@ -159,6 +173,54 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 Some(_) => Command::Unknown("task".to_string()),
             };
             action
+        }
+        "goal" => {
+            let rest = bound_argument(rest);
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let sub = parts.next().unwrap_or("").to_ascii_lowercase();
+            let args = parts.next().unwrap_or("").trim();
+            match sub.as_str() {
+                "" | "status" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Status,
+                    });
+                }
+                "pause" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Pause,
+                    });
+                }
+                "resume" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Resume,
+                    });
+                }
+                "clear" if args.is_empty() => {
+                    return Some(Command::Goal {
+                        action: GoalAction::Clear,
+                    });
+                }
+                "set" => {
+                    let mut chunks = args.split('|');
+                    let objective = chunks.next().unwrap_or("").trim();
+                    let criteria: Vec<String> = chunks
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if objective.is_empty() || criteria.is_empty() {
+                        Command::Unknown("goal".to_string())
+                    } else {
+                        return Some(Command::Goal {
+                            action: GoalAction::Set {
+                                objective: objective.to_string(),
+                                criteria,
+                            },
+                        });
+                    }
+                }
+                _ => Command::Unknown("goal".to_string()),
+            }
         }
         "help" => Command::Help,
         _ => Command::Unknown(name),

@@ -39,9 +39,9 @@ pub use scheduler::{
 pub use scheduler_service::{ScheduledRun, SchedulerHandler, SchedulerService, TickReport};
 pub use telegram::{
     chunk_text, parse_approval_command, parse_command, utf16_len, ApprovalCommand, ApprovalParse,
-    BatchOutcome, Chat, ChatKind, Command, DedupeStore, DeliveryReport, IgnoreReason, Message,
-    PollReport, RawUpdate, RejectionKind, StoreError, TaskAction, TelegramApi, TelegramHandler,
-    TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus, UpdateStore, User,
-    DEFAULT_MAX_UPDATE_BYTES, MAX_APPROVAL_NONCE_BYTES, MAX_COMMAND_ARGUMENT_BYTES,
+    BatchOutcome, Chat, ChatKind, Command, DedupeStore, DeliveryReport, GoalAction, IgnoreReason,
+    Message, PollReport, RawUpdate, RejectionKind, StoreError, TaskAction, TelegramApi,
+    TelegramHandler, TelegramProcessor, TelegramService, UpdateHandler, UpdateStatus, UpdateStore,
+    User, DEFAULT_MAX_UPDATE_BYTES, MAX_APPROVAL_NONCE_BYTES, MAX_COMMAND_ARGUMENT_BYTES,
     TELEGRAM_MAX_UTF16,
 };
