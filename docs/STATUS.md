@@ -386,3 +386,12 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `/compact`: explicit bounded compaction in Telegram/generic channel commands (`pico-gateway::telegram::Command::Compact`), reporting kept/dropped turns, summary version and source sequence range.
 - Live history replay now reconstructs assistant tool calls and tool-role results from persisted events; turns with invalid/incomplete pairing are marked incomplete and omitted visibly instead of splitting pairs.
 - Tests: pinned-fact compaction preserving tool pairs and repeated-compaction bounds, live history tool-pair reconstruction/invalid-pair omission, summary failure fallback + warning, explicit `/compact` report/reuse, command parsing.
+
+### Parity backlog — PC-22 / issue #22 (`/memory` recall, corrections, tombstones)
+
+- `/memory show|search|add|edit|forget|pending|confirm|reject` wired in Telegram + generic chat commands (`Command::Memory`); writes are explicit owner commands with revision-checked atomic updates, and model proposals still require `confirm`.
+- `memory_cli::search`: bounded local lexical recall over `MEMORY.md`, `USER.md` and session events with source (`MEMORY.md`/`USER.md`/`session:<id> turn=<n>`), date, capped excerpts (240 chars), capped results (10) and capped output (4 KiB). Cross-owner searches are refused. Works with no embedding provider; optional semantic search remains the existing `memory search` CLI/tool.
+- Corrections (`edit`/`replace`) update visible memory immediately. `forget` removes the fact and writes an atomic bounded tombstone list (`memories/tombstones.json`, 500 max) that filters both lexical recall and semantic indexing (`semantic_cli::collect_documents`); a corrupt tombstone file fails closed.
+- CLI: `memory edit`, `memory forget`, `memory recall`; `pico-store::SearchMatch` now exposes event timestamps for dated source results.
+- Known gap: normal session lookup still uses the existing bounded streaming keyword search (`Store::search`), not a separate full-text index; the semantic index remains atomic/opt-in.
+- Tests: add/edit/forget/search with sources and dates, cross-owner refusal, tombstone filtering across memory + sessions, output caps, corrupt tombstone fail-closed.

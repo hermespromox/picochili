@@ -274,6 +274,27 @@ pub enum MemoryCommand {
         #[arg(long)]
         expected_revision: Option<u64>,
     },
+    /// Correct an existing fact (alias of replace).
+    Edit {
+        old: String,
+        new: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Remove a fact and tombstone it from search/indexes.
+    Forget {
+        text: String,
+        #[arg(long, default_value = "memory")]
+        target: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
     /// List pending memory proposals from the model `memory` tool.
     Pending,
     /// Apply a pending memory proposal by id.
@@ -284,6 +305,8 @@ pub enum MemoryCommand {
     Index,
     /// Search the semantic memory index.
     Search { query: String },
+    /// Local lexical recall across MEMORY.md/USER.md and sessions (no embeddings).
+    Recall { query: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -760,6 +783,33 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
                     crate::memory_cli::remove(&paths, target, text, *expected_revision)
                         .map_err(store_cli_error)
+                }
+                MemoryCommand::Edit {
+                    old,
+                    new,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::edit(&paths, target, old, new, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Forget {
+                    text,
+                    target,
+                    confirm: _,
+                    expected_revision,
+                } => {
+                    let target =
+                        crate::memory_cli::MemoryTarget::parse(target).map_err(store_cli_error)?;
+                    crate::memory_cli::forget(&paths, target, text, *expected_revision)
+                        .map_err(store_cli_error)
+                }
+                MemoryCommand::Recall { query } => {
+                    let owner = cfg.telegram.owner_id.to_string();
+                    crate::memory_cli::search(&cfg, &paths, &owner, query).map_err(store_cli_error)
                 }
                 MemoryCommand::Pending => {
                     crate::memory_cli::pending(&paths).map_err(store_cli_error)

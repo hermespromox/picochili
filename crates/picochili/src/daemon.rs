@@ -396,6 +396,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let current = self.current_session();
         let compact_config = self.config.clone();
         let compact_paths = self.paths.clone();
+        let owner = self.config.telegram.owner_id.to_string();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -441,7 +442,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                 },
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory"
                         .to_string(),
                 ),
                 Command::Compact => {
@@ -454,6 +455,18 @@ impl TelegramHandler for DaemonTelegramHandler {
                         Err(err) => format!("compact failed: {}", err.message),
                     };
                     ("control:compact", text)
+                }
+                Command::Memory { args } => {
+                    let text = match crate::memory_cli::handle_command(
+                        &compact_config,
+                        &compact_paths,
+                        &owner,
+                        &args,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("memory failed: {err}"),
+                    };
+                    ("control:memory", text)
                 }
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -706,6 +719,7 @@ impl ChatHandler for DaemonChatHandler {
         let channel_name = self.channel_name.clone();
         let compact_config = self.config.clone();
         let compact_paths = self.paths.clone();
+        let owner = self.config.telegram.owner_id.to_string();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -747,7 +761,7 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact"
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact /memory"
                         .to_string()
                 }
                 Command::Compact => {
@@ -756,6 +770,15 @@ impl ChatHandler for DaemonChatHandler {
                         Err(err) => format!("compact failed: {}", err.message),
                     }
                 }
+                Command::Memory { args } => match crate::memory_cli::handle_command(
+                    &compact_config,
+                    &compact_paths,
+                    &owner,
+                    &args,
+                ) {
+                    Ok(lines) => lines.join("\n"),
+                    Err(err) => format!("memory failed: {err}"),
+                },
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
             Ok(Some(reply))
