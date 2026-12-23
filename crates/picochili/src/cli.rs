@@ -1507,10 +1507,14 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
         "tools.web: disabled".to_string()
     };
     let terminal_tools_line = if config.tools.terminal.enabled {
-        format!(
-            "tools.terminal: enabled commands={}",
-            config.tools.terminal.allow_commands.len()
-        )
+        if config.tools.terminal.shell {
+            "tools.terminal: enabled shell=true (owner approval required)".to_string()
+        } else {
+            format!(
+                "tools.terminal: enabled commands={}",
+                config.tools.terminal.allow_commands.len()
+            )
+        }
     } else {
         "tools.terminal: disabled".to_string()
     };
@@ -1652,6 +1656,7 @@ fn doctor_report(config: &Config, path: &Path, json_output: bool) -> Vec<String>
                 "terminal": {
                     "enabled": config.tools.terminal.enabled,
                     "commands": config.tools.terminal.allow_commands.len(),
+                    "shell": config.tools.terminal.shell,
                 },
                 "ssh": {
                     "enabled": config.tools.ssh.enabled,

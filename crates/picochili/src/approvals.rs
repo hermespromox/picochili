@@ -1396,6 +1396,38 @@ storage_mib = 4
     }
 
     #[test]
+    fn gated_shell_terminal_requires_nonce_then_approve_executes() {
+        let (tmp, mut config, paths) = terminal_setup();
+        config.tools.terminal.allow_commands.clear();
+        config.tools.terminal.shell = true;
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let mut gated =
+            GatedTerminal::new(terminal_tool(&config), WriteGate::Broker(broker.clone()));
+        let args = serde_json::json!({"command": "printf shell > shell-approved.txt"}).to_string();
+
+        let nonce = denied_nonce(gated.execute("terminal", &args));
+        assert!(!tmp.path().join("work/shell-approved.txt").exists());
+        let notices = broker.drain_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].1.contains("printf shell > shell-approved.txt"));
+
+        let confirmation = broker.approve("42", &nonce, now_unix()).unwrap();
+        assert!(confirmation.contains("executed"), "{confirmation}");
+        assert!(tmp.path().join("work/shell-approved.txt").exists());
+        assert!(broker.approve("42", &nonce, now_unix()).is_err());
+    }
+
+    #[test]
+    fn gated_shell_terminal_denied_without_approval_gate() {
+        let (_tmp, mut config, _paths) = terminal_setup();
+        config.tools.terminal.allow_commands.clear();
+        config.tools.terminal.shell = true;
+        let mut gated = GatedTerminal::new(terminal_tool(&config), WriteGate::Denied);
+        let args = serde_json::json!({"command": "echo nope"}).to_string();
+        assert!(gated.execute("terminal", &args).is_denied());
+    }
+
+    #[test]
     fn gated_terminal_broker_deny_refuses_without_executing() {
         let (tmp, config, paths) = terminal_setup();
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));

@@ -1600,6 +1600,12 @@ pub struct TerminalToolsConfig {
     pub max_output_bytes: usize,
     #[serde(default)]
     pub cwd_subdir: Option<String>,
+    /// Opt-in shell mode: run `command` through `/bin/sh -c` (pipes,
+    /// redirection, expansion) instead of the argv allowlist. Still requires
+    /// `enabled = true` and owner approval, workspace-confined cwd, cleared
+    /// environment, timeout and bounded output.
+    #[serde(default)]
+    pub shell: bool,
 }
 
 impl Default for TerminalToolsConfig {
@@ -1610,6 +1616,7 @@ impl Default for TerminalToolsConfig {
             timeout_secs: default_terminal_timeout_secs(),
             max_output_bytes: default_terminal_max_output_bytes(),
             cwd_subdir: None,
+            shell: false,
         }
     }
 }
@@ -3634,6 +3641,7 @@ chat_id = 123456789
         assert_eq!(config.tools.terminal.timeout_secs, 30);
         assert_eq!(config.tools.terminal.max_output_bytes, 16_384);
         assert!(config.tools.terminal.cwd_subdir.is_none());
+        assert!(!config.tools.terminal.shell);
 
         assert!(!config.tools.ssh.enabled);
         assert!(config.tools.ssh.known_hosts_file.is_none());
@@ -3658,7 +3666,7 @@ enabled = true\n\
 allow_commands = [\"touch\", \"printf\"]\n\
 timeout_secs = 12\n\
 max_output_bytes = 2048\n\
-cwd_subdir = \"sub\"\n"
+cwd_subdir = \"sub\"\nshell = true\n"
         );
         let config = Config::parse_str(&full).unwrap();
         assert!(config.tools.web.enabled);
@@ -3683,6 +3691,7 @@ cwd_subdir = \"sub\"\n"
         assert_eq!(config.tools.terminal.timeout_secs, 12);
         assert_eq!(config.tools.terminal.max_output_bytes, 2048);
         assert_eq!(config.tools.terminal.cwd_subdir.as_deref(), Some("sub"));
+        assert!(config.tools.terminal.shell);
 
         let brave = format!(
             "{VALID_EXAMPLE}\n\

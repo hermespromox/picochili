@@ -568,7 +568,8 @@ impl pico_agent::ToolExecutor for WebTools { /* specs + execute */ }
 New `crates/pico-tools/src/terminal.rs` (exported `pub mod terminal;`), sync, no new deps:
 ```rust
 pub struct TerminalConfig { pub enabled: bool /*false*/, pub allow_commands: Vec<String> /*empty = deny all*/,
-    pub timeout_secs: u64 /*30*/, pub max_output_bytes: usize /*16384*/, pub cwd_subdir: Option<String> }
+    pub timeout_secs: u64 /*30*/, pub max_output_bytes: usize /*16384*/, pub cwd_subdir: Option<String>,
+    pub shell: bool /*false; opt-in `/bin/sh -c` mode, pipes/redirects allowed, allowlist not consulted*/ }
 pub struct TerminalTool { /* root: PathBuf, config */ }
 impl TerminalTool { pub fn new(workspace_root: PathBuf, config: TerminalConfig) -> Self; }
 impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ }
@@ -579,10 +580,18 @@ impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ 
   basename match). If `enabled == false` or allowlist empty → denial outcome.
 - Execution: `std::process::Command::new(argv[0])` with args, `current_dir` resolved
   inside workspace (reject `..`/absolute/symlink escape via `canonicalize` check),
-  `env_clear()` then set only `PATH=/usr/bin:/bin`, `HOME`=workspace, `LANG=C.UTF-8`,
-  `stdin(Stdio::null())`, piped stdout/stderr, `kill()` + wait on timeout (poll with
-  short sleeps; capture in reader threads bounded to `max_output_bytes + 1` so a
-  chatty child cannot exhaust memory; on timeout report `timed_out: true`).
+  `env_clear()` then set only `PATH` (`/usr/bin:/bin`; shell mode adds the usual
+  sbin/local dirs), `HOME`=workspace, `LANG=C.UTF-8`, `stdin(Stdio::null())`, piped
+  stdout/stderr, own process group (`process_group(0)`) and process-group SIGKILL +
+  wait on timeout (poll with short sleeps; capture in reader threads bounded to
+  `max_output_bytes + 1` so a chatty child cannot exhaust memory; on timeout report
+  `timed_out: true`).
+- Shell mode (`[tools.terminal] shell = true`, disabled by default): runs
+  `/bin/sh -c <command>` (pipes, redirections, expansion, `&&`); `allow_commands`
+  is not consulted but `enabled`, workspace-confined cwd, cleared env, timeout,
+  bounded output and the owner-approval gate all still apply. Intended for
+  Hermes-like workflows on owner-approved turns; never enabled in the minimal
+  profile.
 - Output JSON: `{"exit_code": Option<i32>, "stdout": "...", "stderr": "...",
   "timed_out": bool, "truncated": bool}`; both streams truncated to
   `max_output_bytes` total-ish with marker.

@@ -407,6 +407,7 @@ storage_mib = 4
                 timeout_secs: 5,
                 max_output_bytes: 1024,
                 cwd_subdir: None,
+                shell: false,
             },
         );
         let mut gated = GatedTerminal::new(terminal, WriteGate::Broker(backend.broker.clone()));
