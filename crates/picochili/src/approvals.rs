@@ -296,6 +296,15 @@ impl ApprovalBroker {
             self.deny(&self.owner, id, now)
         }
     }
+
+    /// Bounded `/tools list` / `/tools show <name>` diagnostic report.
+    pub fn tools_report(&self, show: Option<&str>) -> String {
+        let text = match crate::agent_tools::tool_report_lines(&self.config, &self.paths, show) {
+            Ok(lines) => lines.join("\n"),
+            Err(err) => format!("tools unavailable: {}", err.message),
+        };
+        bound_text(&text, 16 * 1024)
+    }
 }
 
 fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
@@ -359,6 +368,11 @@ impl GatedWorkspace {
             gate,
             owner: owner.into(),
         }
+    }
+
+    /// Effective workspace policy (read-only diagnostic access).
+    pub fn policy(&self) -> &pico_tools::policy::Policy {
+        self.inner.policy()
     }
 }
 

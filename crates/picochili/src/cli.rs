@@ -138,6 +138,13 @@ pub enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// Typed tool registry diagnostics.
+    Tools {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: ToolsCommand,
+    },
     /// Revision-checked memory operations.
     Memory {
         #[arg(long, global = true)]
@@ -215,6 +222,14 @@ pub enum AuthCommand {
 pub enum SessionsCommand {
     List,
     Show { id: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ToolsCommand {
+    /// List all known tools and availability diagnostics.
+    List,
+    /// Show metadata and policy diagnostics for one tool.
+    Show { name: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -702,6 +717,21 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     }
                     crate::skills_cli::propose(&paths, name, body.as_deref(), file.as_deref())
                         .map_err(store_cli_error)
+                }
+            }
+        }
+        Command::Tools { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            match command {
+                ToolsCommand::List => {
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, None).map_err(run_error)
+                }
+                ToolsCommand::Show { name } => {
+                    if name.trim().is_empty() {
+                        return Err(CliError::usage("usage", "tool name must not be empty"));
+                    }
+                    crate::agent_tools::tool_report_lines(&cfg, &paths, Some(name))
+                        .map_err(run_error)
                 }
             }
         }

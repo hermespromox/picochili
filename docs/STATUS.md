@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-24 / issue #24 (tool registry, `/tools`, pipelines)
+
+- Unified typed tool metadata (`pico-tools::registry`): groups, locality (local vs off-device), capability, mutation/approval flags, argument fields, MCP-prefixed discovery validation; diagnostics explain unavailable/disabled/policy-denied tools and never include secrets.
+- `picochili tools list|show <name>` and Telegram `/tools [list|show <name>]`; `[tools] disabled = [...]` narrows the model-visible toolset (parent config is inherited by child agents).
+- Declarative bounded pipelines (`[[tools.pipeline]]`, `pico-tools::pipeline`): <= 8 static steps, `{{input}}`/`{{prev}}` substitution, simple `when` conditionals, no scripting/eval; unknown/unsafe names, recursive steps (`pipeline`/`delegate`/`delegate_agents`), malformed schemas, disabled-step escalation and oversized input/output rejected; steps keep existing approval gates.
+- Optional `[tools.runner]` external runner is diagnostic/metadata only (off-device locality); unavailable/missing runner does not break core turns. No interpreter/WASM/Python/Node/browser engine added to the minimal binary.
+- Tests: registry metadata/MCP names, pipeline validation/substitution/conditions, disabled-tool denial/diagnostics, pipeline execution/conditions/escalation/oversize, runner-unavailable turn continuity, `/tools` parsing.

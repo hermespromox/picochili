@@ -392,6 +392,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let cancel_handle = self.active_cancel.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -435,9 +436,15 @@ impl TelegramHandler for DaemonTelegramHandler {
                     },
                     None => ("control:resume", format!("current session: {current}")),
                 },
+                Command::ToolsList => {
+                    ("control:tools", broker.tools_report(None))
+                }
+                Command::ToolsShow { name } => {
+                    ("control:tools", broker.tools_report(Some(&name)))
+                }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /tools [list|show <name>] /help".to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -686,6 +693,7 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let broker = self.broker.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -726,8 +734,10 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::ToolsList => broker.tools_report(None),
+                Command::ToolsShow { name } => broker.tools_report(Some(&name)),
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /tools [list|show <name>] /help".to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
