@@ -704,6 +704,25 @@ pub struct ProviderConfig {
     /// `amazon.nova-micro-v1:0`). `model` is also accepted.
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Opt-in: this OpenAI-compatible provider accepts a `reasoning_effort`
+    /// request field (used by `/think`). Default false so unknown endpoints
+    /// never receive unsupported fields.
+    #[serde(default)]
+    pub supports_reasoning_effort: bool,
+    /// Session-level reasoning effort applied at turn time (not persisted in
+    /// config; `/think` writes the per-session state file).
+    #[serde(skip)]
+    pub reasoning_effort: Option<String>,
+    /// Optional estimated price in micro-USD per million input tokens.
+    #[serde(default)]
+    pub price_input_micros_per_million: Option<u64>,
+    /// Optional estimated price in micro-USD per million output tokens.
+    #[serde(default)]
+    pub price_output_micros_per_million: Option<u64>,
+    /// Explicit vision input support override for inbound Telegram images.
+    /// When unset, a conservative model-name heuristic is used.
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
 }
 
 impl Default for ProviderConfig {
@@ -721,7 +740,45 @@ impl Default for ProviderConfig {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            supports_reasoning_effort: false,
+            reasoning_effort: None,
+            price_input_micros_per_million: None,
+            price_output_micros_per_million: None,
+            supports_vision: None,
         }
+    }
+}
+
+impl Config {
+    /// Whether the configured provider model accepts image input. Explicit
+    /// `supports_vision` wins; otherwise the model name is matched against a
+    /// conservative list of known vision-capable families.
+    pub fn provider_supports_vision(&self) -> bool {
+        if let Some(explicit) = self.provider.supports_vision {
+            return explicit;
+        }
+        let model = self.provider.model.to_ascii_lowercase();
+        let kind = self.provider.kind.to_ascii_lowercase();
+        if kind == "gemini" {
+            return true;
+        }
+        [
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-4-turbo",
+            "gpt-5",
+            "claude",
+            "gemini",
+            "vision",
+            "pixtral",
+            "llava",
+            "qwen-vl",
+            "qwen2-vl",
+            "qwen2.5-vl",
+            "nova",
+        ]
+        .iter()
+        .any(|needle| model.contains(needle))
     }
 }
 
@@ -2376,6 +2433,11 @@ impl Config {
             fallbacks: Vec::new(),
             region: Some(bedrock.region),
             model_id: Some(bedrock.model_id),
+            supports_reasoning_effort: false,
+            reasoning_effort: None,
+            price_input_micros_per_million: None,
+            price_output_micros_per_million: None,
+            supports_vision: None,
         };
         Ok(())
     }

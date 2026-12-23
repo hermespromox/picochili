@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use pico_agent::{ToolExecutor, ToolOutcome, ToolSpec};
 use pico_tools::approval::Approval;
-use pico_tools::schema::{validate_raw_arguments, ToolName, ValidatedArgs};
+use pico_tools::schema::{sha256_hex, validate_raw_arguments, ToolName, ValidatedArgs};
 use pico_tools::ssh::SshTool;
 use pico_tools::terminal::TerminalTool;
 use pico_tools::workspace::Workspace;
@@ -41,6 +41,7 @@ pub enum WriteGate {
 struct PendingWrite {
     action: PendingAction,
     summary: String,
+    args_digest: String,
 }
 
 enum PendingAction {
@@ -63,6 +64,16 @@ struct ApprovalState {
     writes: BTreeMap<String, PendingWrite>,
 }
 
+/// Keyboard-bearing approval notice ready to be delivered to Telegram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalNotice {
+    pub chat_id: i64,
+    pub text: String,
+    pub buttons: Vec<Vec<(String, String)>>,
+    pub nonce: String,
+    pub action_digest: String,
+}
+
 /// Shared approval broker between the turn worker and the Telegram handler.
 pub struct ApprovalBroker {
     owner: String,
@@ -71,6 +82,10 @@ pub struct ApprovalBroker {
     paths: RuntimePaths,
     state: Mutex<ApprovalState>,
     notices: Mutex<Vec<(i64, String)>>,
+    keyboard_notices: Mutex<Vec<ApprovalNotice>>,
+    callbacks: Mutex<pico_gateway::PendingCallbacks>,
+    session: Mutex<String>,
+    notifier: Mutex<Option<tokio::sync::mpsc::Sender<ApprovalNotice>>>,
 }
 
 impl ApprovalBroker {
@@ -85,11 +100,37 @@ impl ApprovalBroker {
                 writes: BTreeMap::new(),
             }),
             notices: Mutex::new(Vec::new()),
+            keyboard_notices: Mutex::new(Vec::new()),
+            callbacks: Mutex::new(pico_gateway::PendingCallbacks::new()),
+            session: Mutex::new("telegram".to_string()),
+            notifier: Mutex::new(None),
+        }
+    }
+
+    /// Install a bounded async sink for immediate keyboard notice delivery.
+    /// When the sink is full or closed, notices fall back to the drain queues.
+    pub fn set_notifier(&self, tx: tokio::sync::mpsc::Sender<ApprovalNotice>) {
+        if let Ok(mut guard) = self.notifier.lock() {
+            *guard = Some(tx);
         }
     }
 
     pub fn owner(&self) -> &str {
         &self.owner
+    }
+
+    /// Bind newly created approval buttons to the currently active session.
+    pub fn set_session(&self, session: &str) {
+        if let Ok(mut guard) = self.session.lock() {
+            *guard = session.to_string();
+        }
+    }
+
+    fn current_session(&self) -> String {
+        self.session
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "telegram".to_string())
     }
 
     /// Register a pending approval for a validated mutating tool call and
@@ -169,7 +210,8 @@ impl ApprovalBroker {
     ) -> Result<String, String> {
         let summary = bound_text(description, MAX_DESCRIPTION_BYTES);
         let now = now_unix();
-        let (nonce, text) = {
+        let session = self.current_session();
+        let (nonce, text, notice) = {
             let mut state = self
                 .state
                 .lock()
@@ -194,17 +236,127 @@ impl ApprovalBroker {
                 PendingWrite {
                     action,
                     summary: summary.clone(),
+                    args_digest: args_digest.to_string(),
                 },
             );
             let text = format!(
                 "approval required: {description}\nreply /approve {nonce} to execute or /deny {nonce} to reject (expires in {APPROVAL_TTL_SECS}s)"
             );
-            (nonce, text)
+            let (approve_id, deny_id) = {
+                let mut callbacks = self
+                    .callbacks
+                    .lock()
+                    .map_err(|_| "callback state is unavailable".to_string())?;
+                let approve_id = callbacks.register(
+                    &self.owner,
+                    self.chat_id,
+                    &session,
+                    args_digest,
+                    pico_gateway::CallbackAction::Approve {
+                        nonce: nonce.clone(),
+                    },
+                    now,
+                );
+                let deny_id = callbacks.register(
+                    &self.owner,
+                    self.chat_id,
+                    &session,
+                    args_digest,
+                    pico_gateway::CallbackAction::Deny {
+                        nonce: nonce.clone(),
+                    },
+                    now,
+                );
+                (approve_id, deny_id)
+            };
+            let notice = ApprovalNotice {
+                chat_id: self.chat_id,
+                text: text.clone(),
+                buttons: vec![vec![
+                    (
+                        "Approve".to_string(),
+                        pico_gateway::telegram::approve_callback_data(&approve_id),
+                    ),
+                    (
+                        "Deny".to_string(),
+                        pico_gateway::telegram::deny_callback_data(&deny_id),
+                    ),
+                ]],
+                nonce: nonce.clone(),
+                action_digest: args_digest.to_string(),
+            };
+            (nonce, text, notice)
         };
+        let notifier = self.notifier.lock().ok().and_then(|guard| guard.clone());
+        if let Some(tx) = notifier {
+            if tx.try_send(notice.clone()).is_ok() {
+                return Ok(nonce);
+            }
+        }
         if let Ok(mut notices) = self.notices.lock() {
             notices.push((self.chat_id, text));
         }
+        if let Ok(mut keyboard) = self.keyboard_notices.lock() {
+            keyboard.push(notice);
+        }
         Ok(nonce)
+    }
+
+    /// Resolve an inline keyboard approval/deny callback bound to owner, chat,
+    /// session, action digest, TTL and one-shot consumption.
+    pub fn resolve_callback(
+        &self,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        callback_id: &str,
+        now: u64,
+    ) -> Result<String, String> {
+        let resolved = {
+            let mut callbacks = self
+                .callbacks
+                .lock()
+                .map_err(|_| "callback state is unavailable".to_string())?;
+            callbacks
+                .resolve(callback_id, owner, chat_id, session, now)
+                .map_err(|e| e.to_string())?
+        };
+        match resolved.action {
+            pico_gateway::CallbackAction::Approve { nonce } => {
+                self.verify_binding(&nonce, &resolved.action_digest)?;
+                self.approve(owner, &nonce, now)
+            }
+            pico_gateway::CallbackAction::Deny { nonce } => {
+                self.verify_binding(&nonce, &resolved.action_digest)?;
+                self.deny(owner, &nonce, now)
+            }
+            pico_gateway::CallbackAction::Clarification { .. } => {
+                Err("callback is not an approval action".to_string())
+            }
+        }
+    }
+
+    fn verify_binding(&self, nonce: &str, digest: &str) -> Result<(), String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "approval state is unavailable".to_string())?;
+        let write = state
+            .writes
+            .get(nonce)
+            .ok_or_else(|| "approval request details are unavailable".to_string())?;
+        if write.args_digest != digest {
+            return Err("approval does not match the bound action".to_string());
+        }
+        Ok(())
+    }
+
+    /// Take queued keyboard notices (with inline buttons), if any.
+    pub fn drain_keyboard_notices(&self) -> Vec<ApprovalNotice> {
+        match self.keyboard_notices.lock() {
+            Ok(mut notices) => std::mem::take(&mut *notices),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Approve a pending nonce and execute its stored write or terminal
@@ -630,6 +782,281 @@ impl ToolExecutor for GatedWorkspace {
     }
 }
 
+/// Maximum pending clarification questions retained at once.
+pub const MAX_PENDING_CLARIFICATIONS: usize = 32;
+/// Lifetime of a pending clarification question (seconds).
+pub const CLARIFICATION_TTL_SECS: u64 = 300;
+/// Maximum question text length accepted (bytes).
+pub const MAX_CLARIFICATION_QUESTION_BYTES: usize = 512;
+/// Maximum number of selectable choices per clarification.
+pub const MAX_CLARIFICATION_CHOICES: usize = 8;
+/// Maximum free-form typed clarification answer length (bytes).
+pub const MAX_CLARIFICATION_ANSWER_BYTES: usize = 512;
+
+/// Ready-to-send clarification prompt with inline choice buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClarificationPrompt {
+    pub question_id: String,
+    pub text: String,
+    pub buttons: Vec<Vec<(String, String)>>,
+}
+
+#[derive(Clone)]
+struct PendingClarification {
+    owner: String,
+    chat_id: i64,
+    session: String,
+    question: String,
+    choices: Vec<String>,
+    action_digest: String,
+    expires_at_unix: u64,
+}
+
+/// Bounded clarification broker: questions pause at a checkpoint and resume
+/// when answered by an inline choice callback or typed text fallback. One-shot
+/// and bound to owner + chat + session + question digest; expiry fails closed.
+pub struct ClarificationBroker {
+    pending: Mutex<BTreeMap<String, PendingClarification>>,
+    callbacks: Mutex<pico_gateway::PendingCallbacks>,
+    counter: Mutex<u64>,
+}
+
+impl Default for ClarificationBroker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClarificationBroker {
+    pub fn new() -> Self {
+        Self {
+            pending: Mutex::new(BTreeMap::new()),
+            callbacks: Mutex::new(pico_gateway::PendingCallbacks::new()),
+            counter: Mutex::new(0),
+        }
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().map(|p| p.len()).unwrap_or(0)
+    }
+
+    /// Register a clarification question and its choice buttons.
+    pub fn ask(
+        &self,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        question: &str,
+        choices: &[String],
+        now: u64,
+    ) -> Result<ClarificationPrompt, String> {
+        let question = question.trim();
+        if question.is_empty() || question.len() > MAX_CLARIFICATION_QUESTION_BYTES {
+            return Err("clarification question is empty or too long".to_string());
+        }
+        if choices.is_empty() || choices.len() > MAX_CLARIFICATION_CHOICES {
+            return Err(format!(
+                "clarification requires 1..={MAX_CLARIFICATION_CHOICES} choices"
+            ));
+        }
+        let mut clean = Vec::with_capacity(choices.len());
+        for choice in choices {
+            let trimmed = choice.trim();
+            if trimmed.is_empty() || trimmed.len() > 64 || trimmed.contains('\n') {
+                return Err("clarification choice is empty or malformed".to_string());
+            }
+            clean.push(trimmed.to_string());
+        }
+        let action_digest = sha256_hex(format!("{question}\0{}", clean.join("\0")).as_bytes());
+        let mut counter = self
+            .counter
+            .lock()
+            .map_err(|_| "clarification state is unavailable".to_string())?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| "clarification state is unavailable".to_string())?;
+        pending.retain(|_, entry| now < entry.expires_at_unix);
+        if pending.len() >= MAX_PENDING_CLARIFICATIONS {
+            if let Some(first) = pending.keys().next().cloned() {
+                pending.remove(&first);
+            }
+        }
+        let question_id = loop {
+            let seq = *counter;
+            *counter = counter.wrapping_add(1);
+            let id = format!("q{seq:x}");
+            if !pending.contains_key(&id) {
+                break id;
+            }
+        };
+        let expires_at_unix = now.saturating_add(CLARIFICATION_TTL_SECS);
+        let mut callbacks = self
+            .callbacks
+            .lock()
+            .map_err(|_| "callback state is unavailable".to_string())?;
+        let mut buttons = Vec::with_capacity(clean.len());
+        for (index, choice) in clean.iter().enumerate() {
+            let callback_id = callbacks.register(
+                owner,
+                chat_id,
+                session,
+                &action_digest,
+                pico_gateway::CallbackAction::Clarification {
+                    question_id: question_id.clone(),
+                    choice: index,
+                },
+                now,
+            );
+            let label = if choice.chars().count() > 32 {
+                let mut short: String = choice.chars().take(31).collect();
+                short.push('…');
+                short
+            } else {
+                choice.clone()
+            };
+            buttons.push(vec![(
+                format!("{}. {label}", index + 1),
+                pico_gateway::telegram::clarification_callback_data(&callback_id, index),
+            )]);
+        }
+        let mut text = format!("clarification required: {question}");
+        for (index, choice) in clean.iter().enumerate() {
+            text.push_str(&format!("\n{}. {choice}", index + 1));
+        }
+        text.push_str("\nTap a choice or reply with the number/text.");
+        pending.insert(
+            question_id.clone(),
+            PendingClarification {
+                owner: owner.to_string(),
+                chat_id,
+                session: session.to_string(),
+                question: question.to_string(),
+                choices: clean,
+                action_digest,
+                expires_at_unix,
+            },
+        );
+        Ok(ClarificationPrompt {
+            question_id,
+            text,
+            buttons,
+        })
+    }
+
+    /// Resolve an inline choice callback. Fails closed on wrong binding,
+    /// expiry, replay or an unknown question.
+    pub fn resolve_callback(
+        &self,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        callback_id: &str,
+        now: u64,
+    ) -> Result<String, String> {
+        let resolved = {
+            let mut callbacks = self
+                .callbacks
+                .lock()
+                .map_err(|_| "callback state is unavailable".to_string())?;
+            callbacks
+                .resolve(callback_id, owner, chat_id, session, now)
+                .map_err(|e| e.to_string())?
+        };
+        let (question_id, choice) = match resolved.action {
+            pico_gateway::CallbackAction::Clarification {
+                question_id,
+                choice,
+            } => (question_id, choice),
+            _ => return Err("callback is not a clarification action".to_string()),
+        };
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| "clarification state is unavailable".to_string())?;
+        let Some(entry) = pending.get(&question_id) else {
+            return Err("clarification is no longer pending".to_string());
+        };
+        if entry.owner != owner
+            || entry.chat_id != chat_id
+            || entry.session != session
+            || entry.action_digest != resolved.action_digest
+        {
+            return Err("clarification is not bound to this chat".to_string());
+        }
+        if now >= entry.expires_at_unix {
+            pending.remove(&question_id);
+            return Err("clarification has expired".to_string());
+        }
+        let Some(answer) = entry.choices.get(choice).cloned() else {
+            return Err("clarification choice is out of range".to_string());
+        };
+        pending.remove(&question_id);
+        Ok(format!("clarification answer: {answer}"))
+    }
+
+    /// Resolve a pending clarification from typed owner text (fallback when
+    /// inline buttons are unavailable). Returns `None` when no question is
+    /// pending for this session.
+    pub fn resolve_typed(
+        &self,
+        owner: &str,
+        chat_id: i64,
+        session: &str,
+        text: &str,
+        now: u64,
+    ) -> Option<Result<String, String>> {
+        let mut pending = self.pending.lock().ok()?;
+        let key = pending
+            .iter()
+            .find(|(_, entry)| {
+                entry.owner == owner && entry.chat_id == chat_id && entry.session == session
+            })
+            .map(|(id, _)| id.clone())?;
+        let expired = pending
+            .get(&key)
+            .is_some_and(|entry| now >= entry.expires_at_unix);
+        if expired {
+            pending.remove(&key);
+            return Some(Err("clarification has expired".to_string()));
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Some(Err("clarification answer is empty".to_string()));
+        }
+        if trimmed.len() > MAX_CLARIFICATION_ANSWER_BYTES {
+            return Some(Err("clarification answer is too long".to_string()));
+        }
+        let entry = pending.get(&key)?.clone();
+        let answer = if let Ok(index) = trimmed.parse::<usize>() {
+            if index >= 1 && index <= entry.choices.len() {
+                entry.choices[index - 1].clone()
+            } else {
+                trimmed.to_string()
+            }
+        } else if let Some(choice) = entry
+            .choices
+            .iter()
+            .find(|choice| choice.eq_ignore_ascii_case(trimmed))
+        {
+            choice.clone()
+        } else {
+            trimmed.to_string()
+        };
+        pending.remove(&key);
+        Some(Ok(format!("clarification answer: {answer}")))
+    }
+
+    /// Pending question text for a session, for diagnostics/tests.
+    pub fn pending_question(&self, session: &str) -> Option<String> {
+        let pending = self.pending.lock().ok()?;
+        pending
+            .values()
+            .find(|entry| entry.session == session)
+            .map(|entry| entry.question.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -976,5 +1403,181 @@ storage_mib = 4
             }
             other => panic!("expected unknown-host denial, got {other:?}"),
         }
+    }
+
+    fn approval_button_callback(notice: &ApprovalNotice, approve: bool) -> String {
+        let row = &notice.buttons[0];
+        row.iter()
+            .find(|(label, _)| label == if approve { "Approve" } else { "Deny" })
+            .expect("button")
+            .1
+            .clone()
+    }
+
+    fn callback_id(data: &str) -> String {
+        match pico_gateway::parse_callback_data(data) {
+            pico_gateway::CallbackData::Approve { id }
+            | pico_gateway::CallbackData::Deny { id }
+            | pico_gateway::CallbackData::Clarification { id, .. } => id,
+            pico_gateway::CallbackData::Invalid => panic!("invalid callback data {data}"),
+        }
+    }
+
+    #[test]
+    fn keyboard_approval_callback_executes_once_and_fails_closed() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("cb.txt", "approved via button\n");
+        let nonce = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
+        let notice = broker.drain_keyboard_notices().pop().expect("notice");
+        assert_eq!(notice.nonce, nonce);
+        let approve_data = approval_button_callback(&notice, true);
+        let deny_data = approval_button_callback(&notice, false);
+        assert!(
+            !approve_data.contains(&nonce),
+            "callback data must not expose the raw nonce"
+        );
+        let approve_id = callback_id(&approve_data);
+        let _ = broker.drain_notices();
+
+        let now = now_unix();
+        // Wrong owner, chat and session all fail closed without consuming.
+        assert!(broker
+            .resolve_callback("999", 77, "telegram", &approve_id, now)
+            .is_err());
+        assert!(broker
+            .resolve_callback("42", 88, "telegram", &approve_id, now)
+            .is_err());
+        assert!(broker
+            .resolve_callback("42", 77, "other-session", &approve_id, now)
+            .is_err());
+        assert!(!tmp.path().join("work/cb.txt").exists());
+
+        // Authorized approval executes exactly once.
+        let confirmation = broker
+            .resolve_callback("42", 77, "telegram", &approve_id, now)
+            .unwrap();
+        assert!(confirmation.contains("approved"), "{confirmation}");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("work/cb.txt")).unwrap(),
+            "approved via button\n"
+        );
+        // Replay fails closed.
+        assert!(broker
+            .resolve_callback("42", 77, "telegram", &approve_id, now)
+            .is_err());
+        // Deny button for the same already-consumed approval also fails.
+        let deny_id = callback_id(&deny_data);
+        assert!(broker
+            .resolve_callback("42", 77, "telegram", &deny_id, now)
+            .is_err());
+
+        // Deny path does not write.
+        let (tool, args, _) = write_request("cb-deny.txt", "never\n");
+        let _ = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
+        let notice = broker.drain_keyboard_notices().pop().expect("notice");
+        let deny_id = callback_id(&approval_button_callback(&notice, false));
+        let reply = broker
+            .resolve_callback("42", 77, "telegram", &deny_id, now)
+            .unwrap();
+        assert!(reply.contains("denied"), "{reply}");
+        assert!(!tmp.path().join("work/cb-deny.txt").exists());
+    }
+
+    #[test]
+    fn expired_keyboard_approval_callback_fails_closed() {
+        let (tmp, config, paths) = test_setup();
+        let broker = ApprovalBroker::new(&config, &paths);
+        let (tool, args, _) = write_request("late-cb.txt", "late\n");
+        let _ = broker
+            .request(tool, &args, config.workspace.clone())
+            .unwrap();
+        let notice = broker.drain_keyboard_notices().pop().expect("notice");
+        let approve_id = callback_id(&approval_button_callback(&notice, true));
+        let now = now_unix();
+        let err = broker
+            .resolve_callback(
+                "42",
+                77,
+                "telegram",
+                &approve_id,
+                now + APPROVAL_TTL_SECS + 1,
+            )
+            .unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        assert!(!tmp.path().join("work/late-cb.txt").exists());
+    }
+
+    #[test]
+    fn clarification_callback_and_typed_fallback_are_one_shot() {
+        let broker = ClarificationBroker::new();
+        let choices = vec!["Yes".to_string(), "No".to_string()];
+        let prompt = broker
+            .ask("42", 77, "telegram", "Proceed?", &choices, 100)
+            .unwrap();
+        assert_eq!(broker.pending_count(), 1);
+        assert_eq!(prompt.buttons.len(), 2);
+        let data = &prompt.buttons[1][0].1;
+        let id = callback_id(data);
+        assert_eq!(
+            broker.resolve_callback("42", 77, "telegram", &id, 101),
+            Ok("clarification answer: No".to_string())
+        );
+        // Replay fails closed.
+        assert!(broker
+            .resolve_callback("42", 77, "telegram", &id, 102)
+            .is_err());
+        assert_eq!(broker.pending_count(), 0);
+
+        // Typed fallback by number and free text.
+        let _ = broker
+            .ask("42", 77, "telegram", "Proceed?", &choices, 100)
+            .unwrap();
+        assert_eq!(
+            broker.resolve_typed("42", 77, "telegram", "2", 101),
+            Some(Ok("clarification answer: No".to_string()))
+        );
+        assert_eq!(broker.resolve_typed("42", 77, "telegram", "2", 102), None);
+        let _ = broker
+            .ask("42", 77, "telegram", "Name?", &choices, 100)
+            .unwrap();
+        assert_eq!(
+            broker.resolve_typed("42", 77, "telegram", "custom answer", 101),
+            Some(Ok("clarification answer: custom answer".to_string()))
+        );
+
+        // Wrong session never sees the pending question.
+        let _ = broker
+            .ask("42", 77, "telegram", "Proceed?", &choices, 100)
+            .unwrap();
+        assert_eq!(
+            broker.resolve_typed("42", 77, "other-session", "Yes", 101),
+            None
+        );
+    }
+
+    #[test]
+    fn expired_clarification_fails_closed() {
+        let broker = ClarificationBroker::new();
+        let choices = vec!["Yes".to_string()];
+        let prompt = broker
+            .ask("42", 77, "telegram", "Proceed?", &choices, 100)
+            .unwrap();
+        let id = callback_id(&prompt.buttons[0][0].1);
+        let err = broker
+            .resolve_callback("42", 77, "telegram", &id, 100 + CLARIFICATION_TTL_SECS)
+            .unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        let _ = broker
+            .ask("42", 77, "telegram", "Proceed?", &choices, 100)
+            .unwrap();
+        assert!(matches!(
+            broker.resolve_typed("42", 77, "telegram", "1", 100 + CLARIFICATION_TTL_SECS),
+            Some(Err(_))
+        ));
     }
 }

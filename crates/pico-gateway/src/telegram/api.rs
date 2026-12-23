@@ -4,6 +4,66 @@ use crate::runtime::BoxFuture;
 use crate::telegram::{Command, RejectionKind};
 use serde_json::Value;
 
+/// Inbound media kind accepted from the owner chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Photo,
+    Document,
+}
+
+/// Downloaded inbound media handed to the handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaAttachment {
+    pub kind: MediaKind,
+    pub bytes: Vec<u8>,
+    pub filename: String,
+    pub mime: String,
+    pub caption: Option<String>,
+    pub reply_to_text: Option<String>,
+}
+
+/// Inline-keyboard callback query extracted from a Telegram update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallbackQuery {
+    /// Telegram callback query id (used for `answerCallbackQuery`).
+    pub id: String,
+    /// Raw `callback_data` payload.
+    pub data: String,
+    /// Sender user id (validated against the owner before dispatch).
+    pub user_id: i64,
+    /// Chat id the keyboard message belongs to.
+    pub chat_id: i64,
+    /// Message id carrying the keyboard (for edits).
+    pub message_id: i64,
+}
+
+/// Handler answer for one callback query. The service always acknowledges the
+/// callback; edit/reply fields are applied best effort.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CallbackResponse {
+    pub ack_text: Option<String>,
+    pub show_alert: bool,
+    pub edit_message: Option<String>,
+    pub reply: Option<String>,
+}
+
+impl CallbackResponse {
+    pub fn ack(text: impl Into<String>) -> Self {
+        Self {
+            ack_text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn alert(text: impl Into<String>) -> Self {
+        Self {
+            ack_text: Some(text.into()),
+            show_alert: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// Transport used by [`super::service::TelegramService`]. The integration
 /// layer adapts `pico-wire`'s Telegram client to this trait.
 pub trait TelegramApi {
@@ -16,8 +76,12 @@ pub trait TelegramApi {
 
     fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>>;
 
-    /// Publish the bot command menu (best effort; default is a no-op).
-    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+    /// Publish the bot command menu from the typed registry (best effort;
+    /// default is a no-op).
+    fn set_my_commands(
+        &self,
+        _commands: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -57,6 +121,29 @@ pub trait TelegramApi {
         Box::pin(async {
             Err("Telegram file download is not supported by this transport".to_string())
         })
+    }
+
+    /// Acknowledge an inline-keyboard callback query (`answerCallbackQuery`).
+    /// Best effort; the default is a no-op for transports without callbacks.
+    fn answer_callback_query(
+        &self,
+        _callback_query_id: &str,
+        _text: Option<&str>,
+        _show_alert: bool,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Send a text message with inline keyboard buttons (rows of
+    /// `(button_text, callback_data)`). Default falls back to plain text.
+    fn send_message_with_keyboard(
+        &self,
+        chat_id: i64,
+        text: &str,
+        _buttons: Vec<Vec<(String, String)>>,
+        _reply_to_message_id: Option<i64>,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        self.send_message(chat_id, text)
     }
 }
 
@@ -111,5 +198,35 @@ pub trait TelegramHandler {
     /// Carries a bounded reason without secrets.
     fn on_voice_error(&mut self, _reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
         Box::pin(async { Ok(Some("voice message could not be processed".to_string())) })
+    }
+
+    /// Handle an inline-keyboard callback after owner/chat validation. The
+    /// default fails closed: the callback is acknowledged with an alert and no
+    /// action is executed.
+    fn on_callback(
+        &mut self,
+        _query: CallbackQuery,
+    ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
+        Box::pin(async { Ok(CallbackResponse::alert("this action is not available")) })
+    }
+
+    /// Called when a callback payload is malformed or cannot be decoded. Must
+    /// not echo the raw payload back to the user or logs.
+    fn on_callback_error(
+        &mut self,
+        _reason: &str,
+    ) -> BoxFuture<'_, Result<CallbackResponse, String>> {
+        Box::pin(async { Ok(CallbackResponse::alert("invalid or expired action")) })
+    }
+
+    /// Handle an inbound photo or document after bounded download.
+    fn on_media(&mut self, _media: MediaAttachment) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["media messages are not supported".to_string()]) })
+    }
+
+    /// Called when inbound media is refused before or during download. Carries
+    /// a bounded reason without secrets.
+    fn on_media_error(&mut self, _reason: &str) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(Some("media message could not be processed".to_string())) })
     }
 }

@@ -595,6 +595,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     crate::agent_runs::AgentRunManager::open(&cfg, &paths)
                         .map_err(|message| CliError::usage("agents", message))?,
                 )),
+                steering: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,

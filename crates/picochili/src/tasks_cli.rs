@@ -279,6 +279,7 @@ pub async fn run_task(
         channel: "task".to_string(),
         refresh: None,
         agent_runs: None,
+        steering: None,
     };
     let result = execute_turn_streaming(
         config,

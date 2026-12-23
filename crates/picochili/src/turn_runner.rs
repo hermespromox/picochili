@@ -50,7 +50,7 @@ impl DaemonTurnRunner {
     }
 }
 
-fn read_only_config(config: &Config) -> Config {
+pub(crate) fn read_only_config(config: &Config) -> Config {
     let mut cfg = config.clone();
     cfg.tools.web.enabled = false;
     cfg.tools.terminal.enabled = false;
@@ -96,6 +96,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             channel,
                             refresh,
                             agent_runs: None,
+                            steering: None,
                         },
                         &mut on_event,
                     );
