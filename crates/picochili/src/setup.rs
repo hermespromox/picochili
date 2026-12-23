@@ -107,7 +107,7 @@ fn parse_bool(value: &str, default: bool) -> bool {
 fn default_model_for(preset: &str) -> &'static str {
     match preset {
         "deepseek" => "deepseek-chat",
-        "openrouter" => "openai/gpt-4o-mini",
+        "openrouter" => "deepseek/deepseek-v4.1-flash-1214",
         "xai" => "grok-4",
         "groq" => "llama-3.3-70b-versatile",
         "mistral" => "mistral-large-latest",
@@ -741,6 +741,14 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_preset_defaults_to_deepseek_v41_flash() {
+        assert_eq!(
+            default_model_for("openrouter"),
+            "deepseek/deepseek-v4.1-flash-1214"
+        );
+    }
+
+    #[test]
     fn scripted_interactive_wizard_writes_valid_config_and_secret() {
         let tmp = tempfile::tempdir().unwrap();
         let output = tmp.path().join("config.toml");
@@ -846,7 +854,10 @@ mod tests {
                 tmp.path().join("w").display().to_string(),
             ),
             ("PICOCHILI_PRESET", "openrouter".to_string()),
-            ("PICOCHILI_MODEL", "openai/gpt-4o-mini".to_string()),
+            (
+                "PICOCHILI_MODEL",
+                "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            ),
             ("PICOCHILI_API_KEY", "sk-env-key".to_string()),
             ("PICOCHILI_ENABLE_WEB", "1".to_string()),
             ("PICOCHILI_ENABLE_WEBUI", "1".to_string()),

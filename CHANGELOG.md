@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2 — 2026-12-23
+
+- Default model for the `openrouter` setup preset is now
+  `deepseek/deepseek-v4.1-flash-1214` (previously `openai/gpt-4o-mini`).
+  Verified live: `PICOCHILI_PRESET=openrouter picochili setup --non-interactive`
+  writes that model and a one-shot turn returns exit 0.
+- Telegram command list registered with Bot API (`setMyCommands`): `/status`,
+  `/cancel`, `/new`, `/resume`, `/help` now appear in the Telegram menu.
+
 ## 0.2.1 — 2026-12-23
 
 - **Fix OpenRouter streaming**: OpenRouter repeats the terminal chunk

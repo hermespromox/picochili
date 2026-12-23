@@ -5,6 +5,16 @@ use serde_json::{json, Value};
 use crate::client::{error_for_status, parse_json_body, HttpClient};
 use crate::error::HttpError;
 
+/// Commands published to Telegram via `setMyCommands` (name, description).
+/// Must stay in sync with the gateway's `/command` parser.
+pub const BOT_COMMANDS: &[(&str, &str)] = &[
+    ("status", "Daemon status and active session"),
+    ("new", "Start a new session"),
+    ("resume", "Resume a session: /resume <id>"),
+    ("cancel", "Cancel the active turn"),
+    ("help", "Show available commands"),
+];
+
 /// Telegram Bot API client bound to one bot token.
 #[derive(Debug, Clone)]
 pub struct Bot {
@@ -87,6 +97,23 @@ impl Bot {
             json!({
                 "chat_id": chat_id,
                 "text": text,
+            }),
+        )
+        .await
+    }
+
+    /// Publish the bot command menu shown in Telegram clients.
+    pub async fn set_my_commands(&self) -> Result<Value, HttpError> {
+        self.post(
+            "setMyCommands",
+            json!({
+                "commands": BOT_COMMANDS
+                    .iter()
+                    .map(|(command, description)| json!({
+                        "command": command,
+                        "description": description,
+                    }))
+                    .collect::<Vec<_>>()
             }),
         )
         .await

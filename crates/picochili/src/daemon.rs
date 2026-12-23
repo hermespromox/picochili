@@ -260,6 +260,16 @@ impl TelegramApi for BotApi {
         })
     }
 
+    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+        let bot = self.bot.clone();
+        Box::pin(async move {
+            bot.set_my_commands()
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
     fn get_file(&self, file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
         let media = self.media.clone();
         let file_id = file_id.to_string();
@@ -820,6 +830,10 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         }
     };
     status_update(&status, |s| s.telegram_polling = true);
+    // Publish the bot command menu (best effort; polling works without it).
+    if let Err(err) = api.set_my_commands().await {
+        eprintln!("telegram setMyCommands failed: {err}");
+    }
     loop {
         if stop.is_stopped() {
             break;
@@ -2609,5 +2623,24 @@ successes_to_close = 4
         assert!(!tmp.path().join("work/denied-via-telegram.txt").exists());
         // Nonces are single-use through the broker.
         assert!(broker.approve("42", &nonce_ok, now_unix()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bot_menu_tests {
+    #[test]
+    fn published_telegram_menu_matches_supported_commands() {
+        for (name, description) in pico_wire::telegram::BOT_COMMANDS {
+            assert!(!description.is_empty(), "{name} needs a description");
+            let cmd = pico_gateway::telegram::command::parse_command(&format!("/{name}"))
+                .expect("menu command must parse");
+            assert!(
+                !matches!(cmd, pico_gateway::telegram::Command::Unknown(_)),
+                "/{name} is published in the Telegram menu but not handled"
+            );
+        }
+        assert!(pico_wire::telegram::BOT_COMMANDS
+            .iter()
+            .any(|(n, _)| *n == "status"));
     }
 }

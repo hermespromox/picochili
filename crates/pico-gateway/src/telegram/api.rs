@@ -16,6 +16,11 @@ pub trait TelegramApi {
 
     fn send_message(&self, chat_id: i64, text: &str) -> BoxFuture<'_, Result<Value, String>>;
 
+    /// Publish the bot command menu (best effort; default is a no-op).
+    fn set_my_commands(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Resolve a Telegram `file_id` via `getFile`. Returns the `result` object
     /// (at least `file_path`).
     fn get_file(&self, _file_id: &str) -> BoxFuture<'_, Result<Value, String>> {
