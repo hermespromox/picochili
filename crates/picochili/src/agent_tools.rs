@@ -916,4 +916,60 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
             ToolOutcome::Err(_)
         ));
     }
+
+    #[test]
+    fn schedule_manage_tool_is_policy_filtered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = config_with_hooks(tmp.path(), "");
+        let paths = RuntimePaths::from_config(&config);
+        let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&tools)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "schedule_manage"), "{names:?}");
+
+        // Owner chat add succeeds and lists next run + timezone.
+        let outcome = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"s1","prompt":"check disk","every":60,"budget_tokens":64}"#,
+        );
+        match outcome {
+            ToolOutcome::Ok(text) => {
+                assert!(text.contains("added schedule s1"), "{text}");
+                assert!(text.contains("next run:"), "{text}");
+                assert!(text.contains("UTC"), "{text}");
+            }
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        // Unauthorized notification destination is denied by policy.
+        let denied = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"s2","prompt":"x","every":60,"notify_chat_id":999}"#,
+        );
+        assert!(matches!(denied, ToolOutcome::Denied(_)), "{denied:?}");
+        // Consequential external-action schedules are paused until confirmed.
+        let outcome = tools.execute(
+            "schedule_manage",
+            r#"{"action":"add","id":"ext","prompt":"restart service","every":60,"external":true}"#,
+        );
+        match outcome {
+            ToolOutcome::Ok(text) => assert!(text.contains("confirmation required"), "{text}"),
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        assert!(matches!(
+            tools.execute("schedule_manage", r#"{"action":"resume","id":"ext"}"#,),
+            ToolOutcome::Err(_)
+        ));
+        let confirmed = tools.execute("schedule_manage", r#"{"action":"confirm","id":"ext"}"#);
+        match confirmed {
+            ToolOutcome::Ok(text) => assert!(text.contains("enabled"), "{text}"),
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        // Tool cannot grant arbitrary actions.
+        assert!(matches!(
+            tools.execute("schedule_manage", r#"{"action":"grant_admin"}"#),
+            ToolOutcome::Err(_)
+        ));
+    }
 }

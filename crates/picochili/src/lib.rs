@@ -43,6 +43,7 @@ pub mod tui_cmd;
 pub mod turn_runner;
 pub mod voice_cli;
 pub mod webui_web;
+pub mod workflow_cli;
 
 pub use cli::{dispatch, format_machine_error, run_with_args, Cli, CliError, Command};
 pub use config::{

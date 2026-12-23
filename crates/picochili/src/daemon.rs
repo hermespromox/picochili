@@ -349,11 +349,14 @@ async fn run_tasks_command(
     args: &str,
     turn_tx: &mpsc::Sender<TurnRequest>,
 ) -> Result<Vec<String>, String> {
-    let _ = (turn_tx, config, paths);
-    if args.trim().is_empty() {
-        return Ok(vec!["tasks board: /tasks [page] | /tasks show <id> | /tasks run <task-id> | /tasks block <workflow> <node> [reason] | /tasks unblock <workflow> <node> | /tasks approve <workflow> <node>".to_string()]);
+    let _ = turn_tx;
+    let action = crate::workflow_cli::parse_tasks_command(config, paths, args)?;
+    match action {
+        crate::workflow_cli::TasksAction::Reply(lines) => Ok(lines),
+        other => {
+            crate::workflow_cli::spawn_run_and_wait(config.clone(), paths.clone(), other).await
+        }
     }
-    Ok(vec!["unknown /tasks subcommand; try /tasks".to_string()])
 }
 
 struct DaemonTelegramHandler {
@@ -2328,6 +2331,14 @@ pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonErr
     Ok(count)
 }
 
+/// Recover workflow nodes left `running` by a previous process.
+pub(crate) fn recover_workflows_on_start(config: &Config) -> Result<usize, DaemonError> {
+    let count = crate::workflow_cli::recover_on_start(config)
+        .map_err(|err| DaemonError::storage(format!("workflows: {err}")))?;
+    eprintln!("workflows: recovered={count}");
+    Ok(count)
+}
+
 /// Sequentially run eligible interrupted/paused tasks after startup recovery.
 /// Errors are logged and never propagated so the daemon keeps serving.
 pub(crate) async fn auto_resume_tasks(config: &Config, paths: &RuntimePaths) {
@@ -2363,6 +2374,7 @@ async fn run_daemon_async(
         .ensure()
         .map_err(|e| DaemonError::storage(e.to_string()))?;
     recover_tasks_on_start(&config)?;
+    recover_workflows_on_start(&config)?;
     let status = Arc::new(Mutex::new(StatusSnapshot::new(&config, &config_path)));
     if let Err(err) = write_status(&paths.status_path, &status.lock().unwrap()) {
         return Err(DaemonError::storage(err));
@@ -2388,6 +2400,7 @@ async fn run_daemon_async(
         let task_paths = paths.clone();
         handles.push(tokio::task::spawn_local(async move {
             auto_resume_tasks(&cfg, &task_paths).await;
+            crate::workflow_cli::auto_resume(&cfg, &task_paths).await;
         }));
     }
 

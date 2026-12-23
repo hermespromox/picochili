@@ -25,6 +25,7 @@ pub mod store;
 pub mod summary;
 pub mod tasks;
 pub mod time;
+pub mod workflow;
 
 pub use attachments::{AttachmentMeta, AttachmentStore, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_LIST};
 pub use error::StoreError;

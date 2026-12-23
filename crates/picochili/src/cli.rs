@@ -166,6 +166,13 @@ pub enum Command {
         #[command(subcommand)]
         command: CronCommand,
     },
+    /// Lightweight workflow DAG operations (`/tasks` board).
+    Workflow {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
@@ -285,6 +292,56 @@ pub enum CronCommand {
     },
     Confirm {
         id: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorkflowCommand {
+    /// List workflows (paged).
+    List {
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+    },
+    Show {
+        id: String,
+    },
+    /// Add a workflow from a bounded JSON definition file.
+    Add {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Execute eligible workflow steps.
+    Run {
+        id: String,
+    },
+    /// Recover interrupted nodes and resume eligible steps.
+    Resume {
+        id: String,
+    },
+    Block {
+        id: String,
+        node: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Unblock {
+        id: String,
+        node: String,
+    },
+    Approve {
+        id: String,
+        node: String,
+    },
+    Deny {
+        id: String,
+        node: String,
     },
     Remove {
         id: String,
@@ -547,6 +604,14 @@ fn cron_cli_error(error: crate::cron_cli::CronError) -> CliError {
             CliError::new(ExitCode::StorageRecovery, "storage", message)
         }
         crate::cron_cli::CronError::Turn(error) => run_error(error),
+    }
+}
+
+fn workflow_cli_error(error: crate::workflow_cli::WorkflowError) -> CliError {
+    match error {
+        crate::workflow_cli::WorkflowError::Store(error) => store_cli_error(error),
+        crate::workflow_cli::WorkflowError::Invalid(message) => CliError::usage("usage", message),
+        crate::workflow_cli::WorkflowError::Turn(error) => run_error(error),
     }
 }
 
@@ -1041,6 +1106,37 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 }
             };
             result.map_err(cron_cli_error)
+        }
+        Command::Workflow { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            let result = match command {
+                WorkflowCommand::List { page } => crate::workflow_cli::list(&paths, *page),
+                WorkflowCommand::Show { id } => crate::workflow_cli::show(&paths, id),
+                WorkflowCommand::Add { file, id, title } => crate::workflow_cli::add_from_file(
+                    &paths,
+                    id.as_deref(),
+                    title.as_deref(),
+                    file,
+                ),
+                WorkflowCommand::Run { id } | WorkflowCommand::Resume { id } => {
+                    let runtime = current_thread_runtime()?;
+                    runtime.block_on(crate::workflow_cli::run(&cfg, &paths, id))
+                }
+                WorkflowCommand::Block { id, node, reason } => {
+                    crate::workflow_cli::block(&paths, id, node, reason.as_deref().unwrap_or(""))
+                }
+                WorkflowCommand::Unblock { id, node } => {
+                    crate::workflow_cli::unblock(&paths, id, node)
+                }
+                WorkflowCommand::Approve { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, true)
+                }
+                WorkflowCommand::Deny { id, node } => {
+                    crate::workflow_cli::approve(&paths, id, node, false)
+                }
+                WorkflowCommand::Remove { id } => crate::workflow_cli::remove(&paths, id),
+            };
+            result.map_err(workflow_cli_error)
         }
         Command::Probe {
             host,

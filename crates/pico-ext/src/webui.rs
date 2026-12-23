@@ -24,6 +24,11 @@
 //! * `POST {path}api/approvals/{id}` — JSON `{ "approve": true|false }` → 200
 //!   `{ "result": ".." }` (400 bad JSON, 404 unknown id, 413 body over 4 KiB,
 //!   502 on backend error);
+//! * `GET {path}api/tasks` — 200
+//!   `{ "tasks": [{ "id": "..", "kind": "..", "title": "..", "status": "..", "detail": ".." }],
+//!      "page": 0, "page_size": 10, "total": N }` (bounded page);
+//! * `GET {path}api/tasks/{page}` (optionally `/{page}/{page_size}`) — the
+//!   same board payload for another bounded page;
 //! * anything else — 404, or 405 for an unsupported method/route combination.
 
 use std::fmt;
@@ -61,6 +66,22 @@ pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 1024;
 pub const MAX_APPROVAL_ID_BYTES: usize = 128;
 /// Bound on approval summaries returned by the API and rendered in the UI.
 pub const MAX_APPROVAL_SUMMARY_BYTES: usize = 1024;
+/// Default board page size.
+pub const DEFAULT_TASKS_PAGE_SIZE: usize = 10;
+/// Maximum board page size accepted by `GET {path}api/tasks...`.
+pub const MAX_TASKS_PAGE_SIZE: usize = 20;
+/// Maximum board page index accepted.
+pub const MAX_TASKS_PAGE: usize = 1000;
+/// Bound on board ids.
+pub const MAX_TASK_ID_BYTES: usize = 128;
+/// Bound on board kinds.
+pub const MAX_TASK_KIND_BYTES: usize = 32;
+/// Bound on board titles.
+pub const MAX_TASK_TITLE_BYTES: usize = 256;
+/// Bound on board status labels.
+pub const MAX_TASK_STATUS_BYTES: usize = 64;
+/// Bound on board detail text.
+pub const MAX_TASK_DETAIL_BYTES: usize = 512;
 
 /// Configuration for [`WebUi`].
 #[derive(Clone, PartialEq, Eq)]
@@ -127,6 +148,26 @@ pub struct WebApproval {
     pub summary: String,
 }
 
+/// One bounded entry in the `/tasks` workflow/task board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTaskEntry {
+    pub id: String,
+    /// `task` or `workflow`.
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub detail: String,
+}
+
+/// One bounded page of board entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebTaskPage {
+    pub entries: Vec<WebTaskEntry>,
+    pub page: usize,
+    pub page_size: usize,
+    pub total: usize,
+}
+
 /// Chat backend invoked for each accepted prompt.
 pub trait WebChatBackend: Send + Sync {
     /// Produce a reply for `prompt` or return an error message.
@@ -146,6 +187,16 @@ pub trait WebChatBackend: Send + Sync {
     /// Approve or deny a pending approval by `id`.
     fn decide_approval(&self, _id: &str, _approve: bool) -> Result<String, String> {
         Err("approvals not supported by this backend".into())
+    }
+
+    /// One bounded page of the task/workflow board.
+    fn task_page(&self, page: usize, page_size: usize) -> WebTaskPage {
+        WebTaskPage {
+            entries: Vec::new(),
+            page,
+            page_size,
+            total: 0,
+        }
     }
 }
 
@@ -186,6 +237,16 @@ impl WebUi {
         format!("{}api/approvals/", self.config.path)
     }
 
+    /// Path of the task board endpoint (`{path}api/tasks`).
+    pub fn tasks_path(&self) -> String {
+        format!("{}api/tasks", self.config.path)
+    }
+
+    /// Prefix of the paged task board endpoint (`{path}api/tasks/`).
+    pub fn tasks_page_prefix(&self) -> String {
+        format!("{}api/tasks/", self.config.path)
+    }
+
     /// Render the single-page HTML chat UI.
     pub fn page_html(&self) -> String {
         render_page(
@@ -193,6 +254,7 @@ impl WebUi {
             &self.chat_path(),
             &self.tools_path(),
             &self.approvals_path(),
+            &self.tasks_path(),
         )
     }
 
@@ -276,6 +338,35 @@ impl WebUi {
         WebhookResponse::json_body(200, &serde_json::json!({ "approvals": approvals }))
     }
 
+    fn handle_tasks(&self, page: usize, page_size: usize) -> WebhookResponse {
+        let page = page.min(MAX_TASKS_PAGE);
+        let page_size = page_size.clamp(1, MAX_TASKS_PAGE_SIZE);
+        let board = self.backend.task_page(page, page_size);
+        let tasks: Vec<Value> = board
+            .entries
+            .into_iter()
+            .take(MAX_TASKS_PAGE_SIZE)
+            .map(|entry| {
+                serde_json::json!({
+                    "id": truncate_with_marker(&entry.id, MAX_TASK_ID_BYTES),
+                    "kind": truncate_with_marker(&entry.kind, MAX_TASK_KIND_BYTES),
+                    "title": truncate_with_marker(&entry.title, MAX_TASK_TITLE_BYTES),
+                    "status": truncate_with_marker(&entry.status, MAX_TASK_STATUS_BYTES),
+                    "detail": truncate_with_marker(&entry.detail, MAX_TASK_DETAIL_BYTES),
+                })
+            })
+            .collect();
+        WebhookResponse::json_body(
+            200,
+            &serde_json::json!({
+                "tasks": tasks,
+                "page": page,
+                "page_size": page_size,
+                "total": board.total,
+            }),
+        )
+    }
+
     fn handle_decide(&self, id: &str, req: &WebhookRequest) -> WebhookResponse {
         if req.body.len() > MAX_APPROVAL_BODY_BYTES {
             return Self::error(413, "request body too large");
@@ -355,6 +446,35 @@ impl WebhookHandler for WebUi {
             }
             return Self::error(405, "method not allowed");
         }
+        if req.path == self.tasks_path() {
+            if method == "GET" {
+                return self.handle_tasks(0, DEFAULT_TASKS_PAGE_SIZE);
+            }
+            return Self::error(405, "method not allowed");
+        }
+        let tasks_prefix = self.tasks_page_prefix();
+        if let Some(rest) = req.path.strip_prefix(&tasks_prefix) {
+            let mut parts = rest.split('/');
+            let page_part = parts.next().unwrap_or("");
+            let size_part = parts.next();
+            if parts.next().is_some() || page_part.is_empty() {
+                return Self::error(404, "not found");
+            }
+            let Ok(page) = page_part.parse::<usize>() else {
+                return Self::error(404, "not found");
+            };
+            let page_size = match size_part {
+                Some(text) => match text.parse::<usize>() {
+                    Ok(value) => value,
+                    Err(_) => return Self::error(404, "not found"),
+                },
+                None => DEFAULT_TASKS_PAGE_SIZE,
+            };
+            if method == "GET" {
+                return self.handle_tasks(page, page_size);
+            }
+            return Self::error(405, "method not allowed");
+        }
         Self::error(404, "not found")
     }
 }
@@ -408,12 +528,19 @@ fn js_string(value: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-fn render_page(title: &str, chat_path: &str, tools_path: &str, approvals_path: &str) -> String {
+fn render_page(
+    title: &str,
+    chat_path: &str,
+    tools_path: &str,
+    approvals_path: &str,
+    tasks_path: &str,
+) -> String {
     let title_html = escape_html(title);
     let favicon_uri = FAVICON_DATA_URI;
     let chat_path_js = js_string(chat_path);
     let tools_path_js = js_string(tools_path);
     let approvals_path_js = js_string(approvals_path);
+    let tasks_path_js = js_string(tasks_path);
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -441,6 +568,9 @@ header h1{{margin:0;font-size:1.05rem}}
 .approval button{{padding:.25rem .6rem;border:0;border-radius:.35rem;font:inherit;font-size:.75rem;cursor:pointer;color:#fff}}
 .approve{{background:#1f7a4d}}
 .deny{{background:#8a2f2f}}
+.panel .pager{{display:flex;gap:.35rem;margin-top:.3rem}}
+.panel .pager button{{padding:.15rem .45rem;border:0;border-radius:.3rem;font:inherit;font-size:.72rem;cursor:pointer;background:#2b5cd9;color:#fff}}
+.panel .pager button:disabled{{opacity:.4;cursor:default}}
 #log{{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}}
 .msg{{max-width:80%;padding:.55rem .75rem;border-radius:.6rem;white-space:pre-wrap;word-wrap:break-word;line-height:1.4}}
 .msg.user{{align-self:flex-end;background:#2b5cd9;color:#fff}}
@@ -463,6 +593,11 @@ header h1{{margin:0;font-size:1.05rem}}
 <h2>Approvals</h2>
 <ul id="approvals"><li class="empty">No pending approvals</li></ul>
 </div>
+<div class="panel" id="tasks-panel">
+<h2>Tasks</h2>
+<ul id="tasks"><li class="empty">Loading...</li></ul>
+<div class="pager"><button id="tasks-prev" type="button" disabled>Prev</button><button id="tasks-next" type="button" disabled>Next</button></div>
+</div>
 </section>
 <main id="log" aria-live="polite"></main>
 <form id="composer">
@@ -475,6 +610,7 @@ header h1{{margin:0;font-size:1.05rem}}
   var API = {chat_path_js};
   var TOOLS_API = {tools_path_js};
   var APPROVALS_API = {approvals_path_js};
+  var TASKS_API = {tasks_path_js};
   var SECRET = new URLSearchParams(location.search).get('secret') || '';
   var MAX_HISTORY = 50;
   var POLL_MS = 2000;
@@ -484,6 +620,12 @@ header h1{{margin:0;font-size:1.05rem}}
   var send = document.getElementById('send');
   var toolsList = document.getElementById('tools');
   var approvalsList = document.getElementById('approvals');
+  var tasksList = document.getElementById('tasks');
+  var tasksPrev = document.getElementById('tasks-prev');
+  var tasksNext = document.getElementById('tasks-next');
+  var tasksPage = 0;
+  var tasksTotal = 0;
+  var TASKS_PAGE_SIZE = 10;
 
   function esc(text) {{
     return String(text).replace(/[&<>"']/g, function (ch) {{
@@ -593,6 +735,48 @@ header h1{{margin:0;font-size:1.05rem}}
     }});
   }}
 
+  function renderTasks(data) {{
+    var items = (data && Array.isArray(data.tasks)) ? data.tasks : [];
+    tasksTotal = (data && typeof data.total === 'number') ? data.total : items.length;
+    tasksPage = (data && typeof data.page === 'number') ? data.page : tasksPage;
+    tasksList.textContent = '';
+    if (!items.length) {{
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No tasks or workflows';
+      tasksList.appendChild(empty);
+    }}
+    items.forEach(function (item) {{
+      var li = document.createElement('li');
+      var head = document.createElement('span');
+      head.className = 'tool-name';
+      head.textContent = String(item && item.kind !== undefined ? item.kind : '') + ': ' +
+        String(item && item.id !== undefined ? item.id : '') + ' [' +
+        String(item && item.status !== undefined ? item.status : '') + ']';
+      var body = document.createElement('div');
+      body.className = 'tool-desc';
+      body.textContent = String(item && item.title !== undefined ? item.title : '') +
+        (item && item.detail && item.detail !== '-' ? ' - ' + String(item.detail) : '');
+      li.appendChild(head);
+      li.appendChild(body);
+      tasksList.appendChild(li);
+    }});
+    tasksPrev.disabled = tasksPage <= 0;
+    tasksNext.disabled = (tasksPage + 1) * TASKS_PAGE_SIZE >= tasksTotal;
+  }}
+
+  function refreshTasks() {{
+    return getJSON(TASKS_API + '/' + tasksPage + '/' + TASKS_PAGE_SIZE)
+      .then(renderTasks)
+      .catch(function () {{
+        tasksList.textContent = '';
+        var err = document.createElement('li');
+        err.className = 'empty';
+        err.textContent = 'Tasks unavailable';
+        tasksList.appendChild(err);
+      }});
+  }}
+
   getJSON(TOOLS_API).then(renderTools).catch(function () {{
     toolsList.textContent = '';
     var err = document.createElement('li');
@@ -602,6 +786,14 @@ header h1{{margin:0;font-size:1.05rem}}
   }});
   refreshApprovals();
   setInterval(refreshApprovals, POLL_MS);
+  refreshTasks();
+  setInterval(refreshTasks, POLL_MS * 3);
+  tasksPrev.addEventListener('click', function () {{
+    if (tasksPage > 0) {{ tasksPage -= 1; refreshTasks(); }}
+  }});
+  tasksNext.addEventListener('click', function () {{
+    if ((tasksPage + 1) * TASKS_PAGE_SIZE < tasksTotal) {{ tasksPage += 1; refreshTasks(); }}
+  }});
 
   form.addEventListener('submit', function (event) {{
     event.preventDefault();
@@ -1318,5 +1510,106 @@ mod tests {
         let html = ui.page_html();
         assert!(!html.contains("<script>x"));
         assert!(html.contains("\\u003cscript\\u003e"));
+    }
+
+    struct BoardBackend {
+        total: usize,
+    }
+
+    impl WebChatBackend for BoardBackend {
+        fn reply(&self, _prompt: &str) -> Result<String, String> {
+            Ok("ok".to_string())
+        }
+
+        fn task_page(&self, page: usize, page_size: usize) -> WebTaskPage {
+            let entries: Vec<WebTaskEntry> = (0..self.total)
+                .map(|i| WebTaskEntry {
+                    id: format!("wf-{i}"),
+                    kind: "workflow".to_string(),
+                    title: format!("Workflow {i}"),
+                    status: "pending".to_string(),
+                    detail: "0/3 done".to_string(),
+                })
+                .collect();
+            let start = (page * page_size).min(entries.len());
+            let end = (start + page_size).min(entries.len());
+            WebTaskPage {
+                entries: entries[start..end].to_vec(),
+                page,
+                page_size,
+                total: entries.len(),
+            }
+        }
+    }
+
+    #[test]
+    fn tasks_endpoint_pages_and_bounds_and_renders_panel() {
+        let ui = WebUi::new(WebUiConfig::default(), Arc::new(BoardBackend { total: 30 }));
+        assert_eq!(ui.tasks_path(), "/api/tasks");
+        assert_eq!(ui.tasks_page_prefix(), "/api/tasks/");
+        let resp = ui.respond(&request("GET", "/api/tasks", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["page"], 0);
+        assert_eq!(body["page_size"], DEFAULT_TASKS_PAGE_SIZE);
+        assert_eq!(body["total"], 30);
+        assert_eq!(
+            body["tasks"].as_array().unwrap().len(),
+            DEFAULT_TASKS_PAGE_SIZE
+        );
+        assert_eq!(body["tasks"][0]["kind"], "workflow");
+
+        let resp = ui.respond(&request("GET", "/api/tasks/1/1000", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["page"], 1);
+        assert_eq!(body["page_size"], MAX_TASKS_PAGE_SIZE);
+        assert_eq!(
+            body["tasks"].as_array().unwrap().len(),
+            30 - MAX_TASKS_PAGE_SIZE
+        );
+
+        // Out-of-range page index is clamped, never unbounded.
+        let resp = ui.respond(&request("GET", "/api/tasks/999999/10", &[]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(json(&resp)["page"], MAX_TASKS_PAGE);
+
+        for (method, path) in [
+            ("POST", "/api/tasks"),
+            ("POST", "/api/tasks/0"),
+            ("GET", "/api/tasks/abc"),
+            ("GET", "/api/tasks/1/abc"),
+            ("GET", "/api/tasks/1/2/3"),
+            ("GET", "/api/tasks/"),
+        ] {
+            let resp = ui.respond(&request(method, path, &[]));
+            assert!(
+                resp.status == 404 || resp.status == 405,
+                "{method} {path} -> {}",
+                resp.status
+            );
+        }
+
+        let html = ui.page_html();
+        assert!(html.len() < MAX_PAGE_BYTES, "page is {} bytes", html.len());
+        assert!(html.contains("id=\"tasks-panel\""));
+        assert!(html.contains("<h2>Tasks</h2>"));
+        assert!(html.contains("var TASKS_API = \"/api/tasks\""));
+        assert!(html.contains("tasksPrev.addEventListener"));
+    }
+
+    #[test]
+    fn tasks_endpoint_follows_mount_path_and_empty_default() {
+        let config = WebUiConfig {
+            path: "/ui/".to_owned(),
+            ..WebUiConfig::default()
+        };
+        let ui = ui_with(FakeBackend::ok("hi"), config);
+        let resp = ui.respond(&request("GET", "/ui/api/tasks", &[]));
+        assert_eq!(resp.status, 200);
+        let body = json(&resp);
+        assert_eq!(body["total"], 0);
+        assert!(body["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(ui.respond(&request("GET", "/api/tasks", &[])).status, 404);
     }
 }
