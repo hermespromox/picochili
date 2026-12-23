@@ -6,6 +6,8 @@
 
 pub mod a2a_web;
 pub mod adapters;
+pub mod agent_profiles;
+pub mod agent_runs;
 pub mod agent_tools;
 pub mod approvals;
 pub mod attachments_cli;

@@ -11,8 +11,8 @@ pub mod service;
 pub use api::{DedupeStore, TelegramApi, TelegramHandler};
 pub use chunk::{chunk_text, utf16_len, TELEGRAM_MAX_UTF16};
 pub use command::{
-    parse_approval_command, parse_command, ApprovalCommand, ApprovalParse, Command,
-    MAX_APPROVAL_NONCE_BYTES,
+    parse_approval_command, parse_command, AgentsCommand, ApprovalCommand, ApprovalParse, Command,
+    MAX_AGENTS_STEER_BYTES, MAX_AGENT_RUN_ID_BYTES, MAX_APPROVAL_NONCE_BYTES,
 };
 pub use progress::{
     progress_loop, ProgressEvent, ProgressHandle, ProgressOutcome, ProgressSettings,

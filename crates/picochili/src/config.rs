@@ -1123,6 +1123,10 @@ fn default_orchestra_max_agents() -> usize {
     4
 }
 
+fn default_orchestra_max_parallel() -> usize {
+    1
+}
+
 fn default_orchestra_mode() -> String {
     "parallel".to_string()
 }
@@ -1139,6 +1143,10 @@ pub struct OrchestraToolsConfig {
     pub enabled: bool,
     #[serde(default = "default_orchestra_max_agents")]
     pub max_agents: usize,
+    /// Maximum concurrent child runs. `1` is the minimal profile default;
+    /// standard deployments opt into measured `2` or `4`.
+    #[serde(default = "default_orchestra_max_parallel")]
+    pub max_parallel: usize,
     #[serde(default = "default_orchestra_mode")]
     pub mode: String,
     #[serde(default = "default_orchestra_failure_policy")]
@@ -1150,6 +1158,7 @@ impl Default for OrchestraToolsConfig {
         Self {
             enabled: false,
             max_agents: default_orchestra_max_agents(),
+            max_parallel: default_orchestra_max_parallel(),
             mode: default_orchestra_mode(),
             failure_policy: default_orchestra_failure_policy(),
         }
@@ -1194,6 +1203,10 @@ fn default_subagent_max_tool_calls() -> u32 {
     16
 }
 
+fn default_subagent_allowed_toolsets() -> Vec<String> {
+    vec!["research".to_string(), "reviewer".to_string()]
+}
+
 /// `[tools.subagent]` section controlling the optional `delegate` tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1206,6 +1219,25 @@ pub struct SubagentConfig {
     pub max_total_tool_calls: u32,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// Additional typed toolsets beyond the always-available `read_only`
+    /// (for example `research`, `reviewer`, or owner-approved `engineering`).
+    #[serde(default = "default_subagent_allowed_toolsets")]
+    pub allowed_toolsets: Vec<String>,
+    /// Model ids a child may select. Empty means only the configured parent
+    /// model is allowed.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    /// Provider identities (`kind` or `preset`) a child may select. Empty means
+    /// only the configured parent provider is allowed.
+    #[serde(default)]
+    pub allowed_providers: Vec<String>,
+    /// Whether engineering children may keep configured MCP servers.
+    #[serde(default)]
+    pub allow_mcp: bool,
+    /// Parent workspace subdirectory under which per-child confined directories
+    /// are created (relative, no `..`). Defaults to `.picochili/agents`.
+    #[serde(default)]
+    pub child_root_subdir: Option<String>,
 }
 
 impl Default for SubagentConfig {
@@ -1215,6 +1247,11 @@ impl Default for SubagentConfig {
             max_turns: default_subagent_max_turns(),
             max_total_tool_calls: default_subagent_max_tool_calls(),
             allowed_tools: Vec::new(),
+            allowed_toolsets: default_subagent_allowed_toolsets(),
+            allowed_models: Vec::new(),
+            allowed_providers: Vec::new(),
+            allow_mcp: false,
+            child_root_subdir: None,
         }
     }
 }
@@ -1921,6 +1958,34 @@ impl ToolsConfig {
                 )));
             }
         }
+        for (index, toolset) in subagent.allowed_toolsets.iter().enumerate() {
+            if pico_agent::subagent::AgentToolset::parse(toolset).is_none() {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_toolsets[{index}] must be one of read_only, research, reviewer, engineering"
+                )));
+            }
+        }
+        for (index, model) in subagent.allowed_models.iter().enumerate() {
+            if model.trim().is_empty() || model.len() > 128 || model.contains('\0') {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_models[{index}] must be a non-empty model id (<= 128 bytes, no NUL)"
+                )));
+            }
+        }
+        for (index, provider) in subagent.allowed_providers.iter().enumerate() {
+            if provider.trim().is_empty() || provider.len() > 128 || provider.contains('\0') {
+                return Err(validation(format!(
+                    "tools.subagent.allowed_providers[{index}] must be a non-empty provider identity (<= 128 bytes, no NUL)"
+                )));
+            }
+        }
+        if let Some(subdir) = &subagent.child_root_subdir {
+            pico_agent::subagent::validate_relative_subdir(
+                "tools.subagent.child_root_subdir",
+                subdir,
+            )
+            .map_err(validation)?;
+        }
         for (index, command) in terminal.allow_commands.iter().enumerate() {
             if command.trim().is_empty() {
                 return Err(validation(format!(
@@ -1943,6 +2008,11 @@ impl ToolsConfig {
         if orchestra.max_agents == 0 || orchestra.max_agents > 8 {
             return Err(validation(
                 "tools.orchestra.max_agents must be between 1 and 8",
+            ));
+        }
+        if !matches!(orchestra.max_parallel, 1 | 2 | 4) {
+            return Err(validation(
+                "tools.orchestra.max_parallel must be 1 (minimal) or an opt-in 2/4 (standard)",
             ));
         }
         if orchestra.mode != "parallel" && orchestra.mode != "sequential" {

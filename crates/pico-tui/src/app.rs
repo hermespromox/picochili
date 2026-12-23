@@ -18,7 +18,7 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 
 const TRUNCATION_MARKER: &str = "\n… [truncated]";
 
-const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request";
+const HELP_TEXT: &str = "Commands:\n  /help     show this help\n  /clear    clear scrollback\n  /new      start a new conversation\n  /quit     exit\n  /status   show model and status\n  /agents [list|show|stop|steer|resume]  manage child agents\n  /approve <id>  approve a pending tool request\n  /deny <id>     deny a pending tool request";
 
 /// Result of handling a key press.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,6 +503,18 @@ pub fn is_approval_command(command: &str) -> bool {
         return false;
     }
     matches!(cmd.to_ascii_lowercase().as_str(), "/approve" | "/deny")
+}
+
+/// True when `command` should be routed to [`crate::backend::ChatBackend::submit_command`]:
+/// approval commands and `/agents ...` supervision commands.
+pub fn is_backend_command(command: &str) -> bool {
+    if is_approval_command(command) {
+        return true;
+    }
+    let Some(first) = command.split_whitespace().next() else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("/agents") || first.to_ascii_lowercase().starts_with("/agents@")
 }
 
 fn line_color(line: &str) -> Color {

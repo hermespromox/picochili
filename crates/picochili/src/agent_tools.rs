@@ -31,7 +31,7 @@ use crate::paths::RuntimePaths;
 use crate::run::{build_tool_workspace, RunError};
 use crate::semantic_cli::MemorySearchTool;
 use crate::skill_tool::SkillToolBackend;
-use crate::subagent_tool::{delegate_spec, run_delegate};
+use crate::subagent_tool::{delegate_spec, run_delegate_with_gate};
 
 /// Executor exposed to the model for one turn.
 pub struct AgentTools {
@@ -51,6 +51,10 @@ pub struct AgentTools {
     subagent_enabled: bool,
     config: Option<Config>,
     paths: Option<RuntimePaths>,
+    owner: String,
+    session: Option<String>,
+    agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
+    gate: WriteGate,
 }
 
 impl AgentTools {
@@ -63,8 +67,9 @@ impl AgentTools {
         let notices: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let memory = MemoryTool::new(MemoryToolBackend::new(paths.clone(), notices.clone()));
         let skill = SkillTool::new(SkillToolBackend::new(paths.clone(), notices.clone()));
+        let owner = owner.into();
         Self {
-            workspace: GatedWorkspace::new(workspace, gate, owner),
+            workspace: GatedWorkspace::new(workspace, gate.clone(), owner.clone()),
             memory,
             skill,
             web: None,
@@ -80,7 +85,33 @@ impl AgentTools {
             subagent_enabled: false,
             config: None,
             paths: Some(paths),
+            owner,
+            session: None,
+            agent_runs: None,
+            gate,
         }
+    }
+
+    /// Scope child agent runs to the current session.
+    pub fn set_session(&mut self, session: impl Into<String>) {
+        self.session = Some(session.into());
+    }
+
+    /// Share the daemon's child agent-run registry with this tool set.
+    pub fn set_agent_runs(&mut self, manager: Arc<crate::agent_runs::AgentRunManager>) {
+        self.agent_runs = Some(manager);
+    }
+
+    fn ensure_agent_runs(&mut self) -> Result<Arc<crate::agent_runs::AgentRunManager>, String> {
+        if let Some(manager) = &self.agent_runs {
+            return Ok(Arc::clone(manager));
+        }
+        let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+            return Err("agent run registry is unavailable".to_string());
+        };
+        let manager = Arc::new(crate::agent_runs::AgentRunManager::open(config, paths)?);
+        self.agent_runs = Some(Arc::clone(&manager));
+        Ok(manager)
     }
 
     /// Take pending memory/skill proposal notices for owner delivery.
@@ -105,9 +136,39 @@ impl AgentTools {
                 return ToolOutcome::Denied("sub-agent tool is disabled".to_string());
             }
             return match (&self.config, &self.paths) {
-                (Some(config), Some(paths)) => run_delegate(config, paths, arguments_json),
+                (Some(config), Some(paths)) => {
+                    run_delegate_with_gate(config, paths, arguments_json, &self.gate)
+                }
                 _ => ToolOutcome::Err("sub-agent configuration is unavailable".to_string()),
             };
+        }
+        if name == "agents" {
+            if !self.subagent_enabled {
+                return ToolOutcome::Denied("agent lifecycle tool is disabled".to_string());
+            }
+            let manager = match self.ensure_agent_runs() {
+                Ok(manager) => manager,
+                Err(message) => return ToolOutcome::Err(message),
+            };
+            let (Some(config), Some(paths)) = (&self.config, &self.paths) else {
+                return ToolOutcome::Err(
+                    "agent lifecycle configuration is unavailable".to_string(),
+                );
+            };
+            let spec = crate::subagent_tool::subagent_spec_from_config(config, "subagent");
+            let _ = paths;
+            let owner = self.owner.clone();
+            let session = self
+                .session
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            return crate::agent_runs::execute_agents_tool(
+                &manager,
+                &owner,
+                &session,
+                &spec,
+                arguments_json,
+            );
         }
         if name.starts_with("mcp__") {
             return match &self.mcp {
@@ -192,6 +253,7 @@ impl ToolExecutor for AgentTools {
         }
         if self.subagent_enabled {
             specs.push(delegate_spec());
+            specs.push(crate::agent_runs::agents_tool_spec());
         }
         specs
     }
@@ -399,7 +461,7 @@ fn build_agent_tools_inner(
 
     if config.tools.ssh.enabled {
         let ssh = SshTool::new(ssh_tool_config(&config.tools.ssh));
-        tools.ssh = Some(GatedSsh::new(ssh, gate));
+        tools.ssh = Some(GatedSsh::new(ssh, gate.clone()));
     }
 
     if config.tools.browser.enabled {
@@ -417,7 +479,11 @@ fn build_agent_tools_inner(
     }
 
     if config.tools.orchestra.enabled {
-        tools.orchestra = Some(DelegateAgentsTool::new(config, paths));
+        tools.orchestra = Some(DelegateAgentsTool::new_with_gate(
+            config,
+            paths,
+            gate.clone(),
+        ));
     }
 
     if config.memory.semantic.enabled {
