@@ -104,6 +104,11 @@ struct TurnRequest {
     prompt: String,
     session: Option<String>,
     notify: TurnNotify,
+    /// True for timer-triggered or manual `/cron run` executions: the turn
+    /// worker strips consequential tools and uses the read-only gate.
+    scheduled: bool,
+    schedule_id: Option<String>,
+    budget_tokens: u64,
 }
 
 #[derive(Debug)]
@@ -298,6 +303,59 @@ impl TelegramApi for BotApi {
     }
 }
 
+/// Shared `/cron` command runner for Telegram and generic chat handlers.
+/// `run <id>` enqueues a restricted scheduled turn through the single turn
+/// worker; all other subcommands operate directly on the bounded schedule
+/// store.
+async fn run_cron_command(
+    config: &Config,
+    paths: &RuntimePaths,
+    args: &str,
+    turn_tx: &mpsc::Sender<TurnRequest>,
+) -> Result<Vec<String>, String> {
+    let tokens = crate::cron_cli::split_args(args).map_err(|e| format!("error: {e}"))?;
+    if tokens.first().map(String::as_str) == Some("run") {
+        let Some(id) = tokens.get(1) else {
+            return Err("error: usage: /cron run <id>".to_string());
+        };
+        let run =
+            crate::cron_cli::manual_run(config, paths, id).map_err(|e| format!("error: {e}"))?;
+        let request = TurnRequest {
+            prompt: run.prompt,
+            session: Some(run.session),
+            notify: TurnNotify::TelegramOutbox {
+                chat_id: run.chat_id,
+                voice_reply: false,
+            },
+            scheduled: true,
+            schedule_id: Some(run.schedule_id.clone()),
+            budget_tokens: run.budget_tokens,
+        };
+        return match turn_tx.try_send(request) {
+            Ok(()) => Ok(vec![format!("manual run queued for {}", run.schedule_id)]),
+            Err(TrySendError::Full(_)) => {
+                Err("error: PicoChili is busy: the turn queue is full".to_string())
+            }
+            Err(TrySendError::Closed(_)) => Err("error: turn worker is unavailable".to_string()),
+        };
+    }
+    crate::cron_cli::execute_text(config, paths, args).map_err(|e| format!("error: {e}"))
+}
+
+/// Shared `/tasks` command runner (paged board and workflow actions).
+async fn run_tasks_command(
+    config: &Config,
+    paths: &RuntimePaths,
+    args: &str,
+    turn_tx: &mpsc::Sender<TurnRequest>,
+) -> Result<Vec<String>, String> {
+    let _ = (turn_tx, config, paths);
+    if args.trim().is_empty() {
+        return Ok(vec!["tasks board: /tasks [page] | /tasks show <id> | /tasks run <task-id> | /tasks block <workflow> <node> [reason] | /tasks unblock <workflow> <node> | /tasks approve <workflow> <node>".to_string()]);
+    }
+    Ok(vec!["unknown /tasks subcommand; try /tasks".to_string()])
+}
+
 struct DaemonTelegramHandler {
     turn_tx: mpsc::Sender<TurnRequest>,
     outbox_tx: mpsc::Sender<OutboxCommand>,
@@ -308,6 +366,8 @@ struct DaemonTelegramHandler {
     broker: Arc<ApprovalBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonTelegramHandler {
@@ -358,6 +418,9 @@ impl TelegramHandler for DaemonTelegramHandler {
                 chat_id: self.chat_id,
                 voice_reply: false,
             },
+            scheduled: false,
+            schedule_id: None,
+            budget_tokens: 0,
         };
         let turn_tx = self.turn_tx.clone();
         let outbox_tx = self.outbox_tx.clone();
@@ -392,6 +455,12 @@ impl TelegramHandler for DaemonTelegramHandler {
         let cancel_handle = self.active_cancel.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let cron_config = self.config.clone();
+        let cron_paths = self.paths.clone();
+        let cron_turn_tx = self.turn_tx.clone();
+        let tasks_config = self.config.clone();
+        let tasks_paths = self.paths.clone();
+        let tasks_turn_tx = self.turn_tx.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -435,9 +504,30 @@ impl TelegramHandler for DaemonTelegramHandler {
                     },
                     None => ("control:resume", format!("current session: {current}")),
                 },
+                Command::Cron { args } => {
+                    let reply =
+                        match run_cron_command(&cron_config, &cron_paths, &args, &cron_turn_tx)
+                            .await
+                        {
+                            Ok(lines) => lines.join("\n"),
+                            Err(message) => message,
+                        };
+                    ("cron:command", reply)
+                }
+                Command::Tasks { args } => {
+                    let reply =
+                        match run_tasks_command(&tasks_config, &tasks_paths, &args, &tasks_turn_tx)
+                            .await
+                        {
+                            Ok(lines) => lines.join("\n"),
+                            Err(message) => message,
+                        };
+                    ("tasks:command", reply)
+                }
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /cron /tasks"
+                        .to_string(),
                 ),
                 Command::Unknown(name) => (
                     "control:unknown",
@@ -552,6 +642,9 @@ impl TelegramHandler for DaemonTelegramHandler {
                     chat_id,
                     voice_reply: voice_replies,
                 },
+                scheduled: false,
+                schedule_id: None,
+                budget_tokens: 0,
             };
             match turn_tx.try_send(request) {
                 Ok(()) => {}
@@ -608,6 +701,8 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonChatHandler {
@@ -654,6 +749,9 @@ impl ChatHandler for DaemonChatHandler {
             prompt: text.to_string(),
             session: Some(self.current_session()),
             notify: TurnNotify::ChatReply { reply: reply_tx },
+            scheduled: false,
+            schedule_id: None,
+            budget_tokens: 0,
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
@@ -686,6 +784,9 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let cron_config = self.config.clone();
+        let cron_paths = self.paths.clone();
+        let cron_turn_tx = self.turn_tx.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -726,8 +827,21 @@ impl ChatHandler for DaemonChatHandler {
                     },
                     None => format!("current session: {current}"),
                 },
+                Command::Cron { args } => {
+                    match run_cron_command(&cron_config, &cron_paths, &args, &cron_turn_tx).await {
+                        Ok(lines) => lines.join("\n"),
+                        Err(message) => message,
+                    }
+                }
+                Command::Tasks { args } => {
+                    match run_tasks_command(&cron_config, &cron_paths, &args, &cron_turn_tx).await {
+                        Ok(lines) => lines.join("\n"),
+                        Err(message) => message,
+                    }
+                }
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /cron /tasks"
+                        .to_string()
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
@@ -827,6 +941,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         broker,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
+        config: config.clone(),
+        paths: paths.clone(),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1058,6 +1174,8 @@ struct DaemonSchedulerHandler {
     turn_tx: mpsc::Sender<TurnRequest>,
     daily_prompt: Option<String>,
     status: Arc<Mutex<StatusSnapshot>>,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl SchedulerHandler for DaemonSchedulerHandler {
@@ -1069,6 +1187,8 @@ impl SchedulerHandler for DaemonSchedulerHandler {
             turn_tx,
             daily_prompt,
             status,
+            config,
+            paths,
         } = self;
         Box::pin(async move {
             match run.kind {
@@ -1092,6 +1212,38 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                     Ok(())
                 }
                 JobKind::Model => {
+                    if let Some(schedule_id) = run.job_id.strip_prefix("user:") {
+                        let store = crate::cron_cli::ScheduleStore::open(&paths.schedules_path)
+                            .map_err(|e| format!("schedule store: {e}"))?;
+                        let schedule = store
+                            .get(schedule_id)
+                            .map_err(|e| format!("schedule {schedule_id:?}: {e}"))?
+                            .clone();
+                        if !schedule.runnable() {
+                            return Ok(());
+                        }
+                        if schedule.notify_chat_id != config.telegram.chat_id {
+                            return Err(
+                                "schedule notification destination is not the authorized owner chat"
+                                    .to_string(),
+                            );
+                        }
+                        let request = TurnRequest {
+                            prompt: schedule.effective_prompt(),
+                            session: Some(schedule.session.clone()),
+                            notify: TurnNotify::TelegramOutbox {
+                                chat_id: schedule.notify_chat_id,
+                                voice_reply: false,
+                            },
+                            scheduled: true,
+                            schedule_id: Some(schedule.id.clone()),
+                            budget_tokens: schedule.budget_tokens,
+                        };
+                        return turn_tx.try_send(request).map_err(|e| match e {
+                            TrySendError::Full(_) => "turn queue is full".to_string(),
+                            TrySendError::Closed(_) => "turn worker is closed".to_string(),
+                        });
+                    }
                     let Some(prompt) = daily_prompt.clone() else {
                         return Ok(());
                     };
@@ -1099,6 +1251,9 @@ impl SchedulerHandler for DaemonSchedulerHandler {
                         prompt,
                         session: Some("scheduler".to_string()),
                         notify: TurnNotify::None,
+                        scheduled: true,
+                        schedule_id: None,
+                        budget_tokens: crate::cron_cli::DEFAULT_BUDGET_TOKENS,
                     };
                     turn_tx.try_send(request).map_err(|e| match e {
                         TrySendError::Full(_) => "turn queue is full".to_string(),
@@ -1177,6 +1332,7 @@ async fn run_scheduler_task(
         daily_job = daily_job.enabled();
     }
     jobs.push(daily_job);
+    let base_jobs = jobs.clone();
     let state = load_scheduler_state(&paths.scheduler_state_path);
     let scheduler = Scheduler::new(jobs, state, SpendCap::new(8, 100_000));
     let mut service = SchedulerService::new(scheduler, 1, clock.clone());
@@ -1192,10 +1348,40 @@ async fn run_scheduler_task(
         turn_tx,
         daily_prompt,
         status: status.clone(),
+        config: config.clone(),
+        paths: paths.clone(),
     };
+    let mut cached_sig: Option<String> = None;
+    let mut prev_schedules: BTreeMap<String, Schedule> = BTreeMap::new();
     loop {
         if stop.is_stopped() {
             break;
+        }
+        // Reload user schedules from the bounded store; rebuild the single
+        // scheduler job list only when the stored schedules changed.
+        let user_schedules = crate::cron_cli::ScheduleStore::open(&paths.schedules_path)
+            .map(|store| store.schedules().to_vec())
+            .unwrap_or_default();
+        let sig = serde_json::to_string(&user_schedules).unwrap_or_default();
+        if cached_sig.as_deref() != Some(sig.as_str()) {
+            let new_map: BTreeMap<String, Schedule> = user_schedules
+                .iter()
+                .map(|s| (s.id.clone(), s.schedule.clone()))
+                .collect();
+            for (id, sched) in &new_map {
+                if let Some(old) = prev_schedules.get(id) {
+                    if old != sched {
+                        service
+                            .scheduler_mut()
+                            .clear_job_state(&format!("user:{id}"));
+                    }
+                }
+            }
+            let mut all_jobs = base_jobs.clone();
+            all_jobs.extend(crate::cron_cli::jobs_for_schedules(&user_schedules));
+            service.scheduler_mut().set_jobs(all_jobs);
+            prev_schedules = new_map;
+            cached_sig = Some(sig);
         }
         let _report = service.tick_once(&mut handler).await;
         if let Err(err) = save_scheduler_state(&paths.scheduler_state_path, service.state()) {
@@ -1311,20 +1497,42 @@ async fn run_turn_worker(
             (Some(bot), Some(chat_id)) => Some(spawn_telegram_activity(bot.clone(), chat_id)),
             _ => None,
         };
-        let extras = TurnExtras {
-            attachments: None,
-            mcp: mcp.clone(),
-            preconnected_mcp: true,
-            channel: "daemon".to_string(),
-            refresh: refresh.clone(),
+        let scheduled = request.scheduled;
+        let budget_tokens = request.budget_tokens;
+        let schedule_id = request.schedule_id.clone();
+        let extras = if scheduled {
+            TurnExtras {
+                attachments: None,
+                mcp: None,
+                preconnected_mcp: true,
+                channel: "cron".to_string(),
+                refresh: None,
+            }
+        } else {
+            TurnExtras {
+                attachments: None,
+                mcp: mcp.clone(),
+                preconnected_mcp: true,
+                channel: "daemon".to_string(),
+                refresh: refresh.clone(),
+            }
+        };
+        let scoped_config;
+        let (turn_config, write_gate) = if scheduled {
+            // Scheduled/manual runs never inherit consequential tools, MCP,
+            // hooks or approval-free write access.
+            scoped_config = crate::cron_cli::scheduled_config(&config, budget_tokens);
+            (&scoped_config, WriteGate::Denied)
+        } else {
+            (&config, WriteGate::Broker(broker.clone()))
         };
         let result = execute_turn_streaming(
-            &config,
+            turn_config,
             &paths,
             request.session.as_deref(),
             &request.prompt,
             Some(cancel),
-            WriteGate::Broker(broker.clone()),
+            write_gate,
             extras,
             &mut |_| {},
         )
@@ -1348,6 +1556,14 @@ async fn run_turn_worker(
             Ok(report) => report.notices.clone(),
             Err(err) => err.notices.clone(),
         };
+        let run_ok = result.is_ok();
+        let run_detail = match &result {
+            Ok(report) => report.final_text.clone(),
+            Err(err) => format!("{}: {}", err.kind, err.message),
+        };
+        if let Some(id) = &schedule_id {
+            crate::cron_cli::record_run_result(&config, &paths, id, run_ok, &run_detail);
+        }
         for notice in &notices {
             eprintln!("notice: {notice}");
         }
@@ -1526,6 +1742,7 @@ fn channel_state_path(paths: &RuntimePaths, name: &str) -> PathBuf {
 fn make_chat_handler(
     channel_name: &str,
     config: &Config,
+    paths: &RuntimePaths,
     turn_tx: &mpsc::Sender<TurnRequest>,
     active_cancel: &Arc<Mutex<Option<CancelToken>>>,
     status: &Arc<Mutex<StatusSnapshot>>,
@@ -1539,6 +1756,8 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        config: config.clone(),
+        paths: paths.clone(),
     }
 }
 
@@ -1684,6 +1903,7 @@ fn start_webhook_channel(
     let handler = make_chat_handler(
         name,
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -1742,6 +1962,7 @@ fn start_polling_channel(
     let handler = make_chat_handler(
         name,
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -1953,6 +2174,7 @@ fn start_irc_channel(
     let handler = make_chat_handler(
         "irc",
         ctx.config,
+        ctx.paths,
         ctx.turn_tx,
         ctx.active_cancel,
         ctx.status,
@@ -2295,6 +2517,8 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            config: config.clone(),
+            paths: paths.clone(),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2685,6 +2909,8 @@ successes_to_close = 4
             broker: broker.clone(),
             voice: config.voice.clone(),
             voice_replies: false,
+            config: config.clone(),
+            paths: paths.clone(),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();

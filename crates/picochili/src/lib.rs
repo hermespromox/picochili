@@ -13,6 +13,7 @@ pub mod auth;
 pub mod browser_tool;
 pub mod cli;
 pub mod config;
+pub mod cron_cli;
 pub mod daemon;
 pub mod doctor;
 pub mod env_compat;

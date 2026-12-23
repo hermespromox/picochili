@@ -211,16 +211,21 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Bound `text` to the task checkpoint cap without splitting UTF-8.
-fn bound_checkpoint(text: &str) -> String {
-    if text.len() <= MAX_CHECKPOINT_BYTES {
+/// Bound `text` to `max_bytes` without splitting UTF-8.
+pub fn bound_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
         return text.to_string();
     }
-    let mut end = MAX_CHECKPOINT_BYTES;
+    let mut end = max_bytes;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
     text[..end].to_string()
+}
+
+/// Bound `text` to the task checkpoint cap without splitting UTF-8.
+fn bound_checkpoint(text: &str) -> String {
+    bound_text(text, MAX_CHECKPOINT_BYTES)
 }
 
 /// Build the prompt for a task: title plus every remaining (not done) step.

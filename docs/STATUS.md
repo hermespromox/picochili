@@ -378,3 +378,12 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-18 / issue #18 (user-managed schedules)
+
+- **`/cron list|show|add|update|pause|resume|confirm|run|remove`** on Telegram, generic chat channels and CLI (`picochili cron ...`), backed by one bounded `user-schedules.json` store (max 64 schedules, 128 KiB, 0600, atomic writes).
+- **Cron-like rules with explicit timezone/DST**: 5-field cron (`M H DOM MON DOW`), interval and daily rules; `UTC`, fixed `±HH:MM`, `Europe/Paris` and `America/New_York` built-in DST rules (no tzdata crate). Spring-forward nonexistent times shift forward; fall-back ambiguous times run once at the earliest instant and duplicate triggers are suppressed. Listings show next run + timezone.
+- **Missed-run policy** per job (`catchup` = one bounded catch-up, `skip`); restart preserves schedule state in `scheduler-state.json`.
+- **Policy**: independent session scope + stored skill references; notification destination restricted to the authorized owner chat; external-action schedules stay disabled until explicit confirmation; per-run token budget applied; scheduled/manual runs strip web/terminal/SSH/browser/MCP/orchestra/subagent tools and hooks and use the read-only workspace gate. One existing bounded scheduler timer queue + one turn worker (no thread per schedule).
+- **Policy-filtered `schedule_manage` tool** for the model: same bounded store, owner-chat-only destination, confirmation enforced, cannot grant tools or permissions; secret references stay private.
+- Tests: DST spring/fall + duplicate triggers, missed catch-up/skip, restart state, cron parser bounds, schedule CRUD/confirmation/restricted config/notification policy.

@@ -8,8 +8,18 @@ pub enum Command {
     Status,
     Cancel,
     New,
-    Resume { session: Option<String> },
+    Resume {
+        session: Option<String>,
+    },
     Help,
+    /// `/cron list|add|update|pause|resume|run|remove ...` (raw argument text).
+    Cron {
+        args: String,
+    },
+    /// `/tasks [board|show|run|block|unblock|approve|deny ...]` (raw text).
+    Tasks {
+        args: String,
+    },
     Unknown(String),
 }
 
@@ -97,7 +107,46 @@ pub fn parse_command(text: &str) -> Option<Command> {
             },
         },
         "help" => Command::Help,
+        "cron" => Command::Cron {
+            args: rest.to_string(),
+        },
+        "tasks" => Command::Tasks {
+            args: rest.to_string(),
+        },
         _ => Command::Unknown(name),
     };
     Some(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cron_and_tasks_commands_with_arguments() {
+        assert_eq!(
+            parse_command("/cron list"),
+            Some(Command::Cron {
+                args: "list".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/cron@bot add --every 60 --prompt hello world"),
+            Some(Command::Cron {
+                args: "add --every 60 --prompt hello world".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/tasks board 2"),
+            Some(Command::Tasks {
+                args: "board 2".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/tasks"),
+            Some(Command::Tasks {
+                args: String::new()
+            })
+        );
+    }
 }
