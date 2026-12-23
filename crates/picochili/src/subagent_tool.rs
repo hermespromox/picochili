@@ -66,7 +66,8 @@ pub fn delegate_spec() -> ToolSpec {
                 "provider": {"type": "string", "description": "Optional authorized provider identity"},
                 "workspace_subdir": {"type": "string", "description": "Optional confined workspace subdirectory relative to the parent root"},
                 "cwd": {"type": "string", "description": "Optional confined child working directory"},
-                "session_id": {"type": "string", "description": "Optional isolated child session id"}
+                "session_id": {"type": "string", "description": "Optional isolated child session id"},
+                "profile": {"type": "string", "description": "Optional named, versioned agent profile"}
             },
             "required": ["task"],
             "additionalProperties": false
@@ -80,11 +81,15 @@ pub struct DelegateRequest {
     pub name: String,
     pub task: String,
     pub toolset: AgentToolset,
+    /// True when the caller explicitly provided a toolset (used to reject
+    /// profile conflicts instead of silently widening).
+    pub explicit_toolset: bool,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub workspace_subdir: Option<String>,
     pub cwd_subdir: Option<String>,
     pub session_id: Option<String>,
+    pub profile: Option<String>,
 }
 
 impl Default for DelegateRequest {
@@ -93,11 +98,13 @@ impl Default for DelegateRequest {
             name: "subagent".to_string(),
             task: String::new(),
             toolset: AgentToolset::ReadOnly,
+            explicit_toolset: false,
             model: None,
             provider: None,
             workspace_subdir: None,
             cwd_subdir: None,
             session_id: None,
+            profile: None,
         }
     }
 }
@@ -204,6 +211,7 @@ pub fn parse_delegate_request(arguments_json: &str) -> Result<DelegateRequest, S
                 | "workspace_subdir"
                 | "cwd"
                 | "session_id"
+                | "profile"
         ) {
             return Err(format!("unknown field `{key}` for delegate"));
         }
@@ -221,8 +229,9 @@ pub fn parse_delegate_request(arguments_json: &str) -> Result<DelegateRequest, S
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "subagent".to_string());
-    let toolset = match optional_string(object, "toolset")? {
-        Some(value) => AgentToolset::parse(&value)
+    let toolset_value = optional_string(object, "toolset")?;
+    let toolset = match &toolset_value {
+        Some(value) => AgentToolset::parse(value)
             .ok_or_else(|| format!("unknown delegate toolset `{value}`"))?,
         None => AgentToolset::ReadOnly,
     };
@@ -230,11 +239,13 @@ pub fn parse_delegate_request(arguments_json: &str) -> Result<DelegateRequest, S
         name,
         task: task.to_string(),
         toolset,
+        explicit_toolset: toolset_value.is_some(),
         model: optional_string(object, "model")?.map(|s| s.trim().to_string()),
         provider: optional_string(object, "provider")?.map(|s| s.trim().to_string()),
         workspace_subdir: optional_string(object, "workspace_subdir")?,
         cwd_subdir: optional_string(object, "cwd")?,
         session_id: optional_string(object, "session_id")?,
+        profile: optional_string(object, "profile")?.map(|s| s.trim().to_string()),
     };
     if let Some(subdir) = &request.workspace_subdir {
         validate_relative_subdir("delegate `workspace_subdir`", subdir)?;
@@ -331,6 +342,17 @@ pub fn subagent_spec_from_request(
     request: &DelegateRequest,
     profile_system_prompt: Option<&str>,
 ) -> Result<SubAgentSpec, String> {
+    subagent_spec_from_resolved(config, request, profile_system_prompt, None)
+}
+
+/// Build a validated spec including optional resolved profile overrides. The
+/// profile can only narrow the parent config limits and tool policy.
+pub fn subagent_spec_from_resolved(
+    config: &Config,
+    request: &DelegateRequest,
+    profile_system_prompt: Option<&str>,
+    resolved: Option<&crate::agent_profiles::ResolvedProfile>,
+) -> Result<SubAgentSpec, String> {
     authorize_toolset(config, request.toolset)?;
     authorize_model_override(
         config,
@@ -346,9 +368,34 @@ pub fn subagent_spec_from_request(
     if let Some(session) = &request.session_id {
         validate_session_id(session)?;
     }
-    let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
-    let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
-    let allowed = allowed_tools_for_toolset(config, request.toolset);
+    if let Some(namespace) = resolved.and_then(|r| r.memory_namespace.as_deref()) {
+        validate_memory_namespace(namespace)?;
+    }
+    let max_turns = resolved
+        .map(|run| run.max_turns)
+        .unwrap_or(config.tools.subagent.max_turns)
+        .min(config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS))
+        .max(1);
+    let max_calls = resolved
+        .map(|run| run.max_tool_calls)
+        .unwrap_or(config.tools.subagent.max_total_tool_calls)
+        .min(config.tools.subagent.max_total_tool_calls.max(1))
+        .max(1);
+    let max_output = resolved
+        .map(|run| run.max_output_bytes)
+        .unwrap_or(DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES)
+        .min(DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES);
+    let mut allowed = allowed_tools_for_toolset(config, request.toolset);
+    if let Some(run) = resolved {
+        if !run.allowed_tools.is_empty() {
+            let restricted: Vec<String> = run
+                .allowed_tools
+                .iter()
+                .map(|tool| tool.to_ascii_lowercase())
+                .collect();
+            allowed.retain(|tool| restricted.iter().any(|allowed| allowed == tool));
+        }
+    }
     let approval_route = if request.toolset.is_read_only() {
         ApprovalRoute::Denied
     } else {
@@ -356,13 +403,16 @@ pub fn subagent_spec_from_request(
     };
     let mut spec = SubAgentSpec::new(
         &request.name,
-        profile_system_prompt.unwrap_or(DELEGATE_SYSTEM_PROMPT),
+        resolved
+            .map(|run| run.instructions.as_str())
+            .or(profile_system_prompt)
+            .unwrap_or(DELEGATE_SYSTEM_PROMPT),
     )
     .with_max_turns(max_turns)
     .with_max_tool_calls(max_calls)
     .with_toolset(request.toolset)
     .with_allowed_tools(allowed)
-    .with_max_output_bytes(DEFAULT_SUBAGENT_MAX_OUTPUT_BYTES)
+    .with_max_output_bytes(max_output)
     .with_model_override(request.provider.clone(), request.model.clone())
     .with_approval_route(approval_route);
     if let Some(subdir) = &request.workspace_subdir {
@@ -373,6 +423,12 @@ pub fn subagent_spec_from_request(
     }
     if let Some(session) = &request.session_id {
         spec = spec.with_session_id(session.clone());
+    }
+    if let Some(run) = resolved {
+        if let Some(namespace) = &run.memory_namespace {
+            spec = spec.with_memory_namespace(namespace.clone());
+        }
+        spec = spec.with_profile(run.name.clone());
     }
     Ok(spec)
 }
@@ -660,15 +716,28 @@ pub fn run_delegate_with_gate(
     arguments_json: &str,
     gate: &WriteGate,
 ) -> ToolOutcome {
-    let request = match parse_delegate_request(arguments_json) {
+    let parsed = match parse_delegate_request(arguments_json) {
         Ok(parsed) => parsed,
         Err(message) => return ToolOutcome::Err(message),
     };
-    let spec = match subagent_spec_from_request(config, &request, None) {
+    let (request, resolved, store) = if parsed.profile.is_some() {
+        let store = match crate::agent_profiles::ProfileStore::new(&paths.data_dir) {
+            Ok(store) => store,
+            Err(message) => return ToolOutcome::Denied(message),
+        };
+        let (request, run) = match store.apply_to_request(config, &parsed) {
+            Ok(resolved) => resolved,
+            Err(message) => return ToolOutcome::Denied(message),
+        };
+        (request, run, Some(store))
+    } else {
+        (parsed, None, None)
+    };
+    let spec = match subagent_spec_from_resolved(config, &request, None, resolved.as_ref()) {
         Ok(spec) => spec,
         Err(message) => return ToolOutcome::Denied(message),
     };
-    match execute_subagent(
+    let outcome = execute_subagent(
         config,
         paths,
         &request.name,
@@ -676,8 +745,28 @@ pub fn run_delegate_with_gate(
         &spec,
         gate,
         None,
-    ) {
-        Ok(text) => ToolOutcome::Ok(text),
+    );
+    let task_ref = crate::agent_profiles::new_task_ref("delegate");
+    let result_ref = crate::agent_profiles::result_reference(&task_ref, &request.name);
+    if let (Some(store), Some(profile)) = (&store, request.profile.as_deref()) {
+        let status = if outcome.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        let _ = store.record_link(
+            profile,
+            &task_ref,
+            request.session_id.as_deref().unwrap_or("isolated"),
+            &result_ref,
+            status,
+        );
+    }
+    match outcome {
+        Ok(mut text) => {
+            text.push_str(&format!("\n[result_ref={result_ref}]"));
+            ToolOutcome::Ok(bound_tool_output(&text, MAX_DELEGATE_OUTPUT_BYTES))
+        }
         Err(message) => ToolOutcome::Err(message),
     }
 }

@@ -22,9 +22,7 @@ use std::sync::{Arc, Mutex};
 use crate::approvals::WriteGate;
 use crate::config::Config;
 use crate::paths::RuntimePaths;
-use crate::subagent_tool::{
-    execute_subagent, subagent_spec_from_config, subagent_spec_from_request, DelegateRequest,
-};
+use crate::subagent_tool::{execute_subagent, subagent_spec_from_config, DelegateRequest};
 
 /// Maximum byte length of an orchestrated agent name.
 pub const MAX_AGENT_NAME_BYTES: usize = 32;
@@ -47,7 +45,14 @@ pub fn delegate_agents_spec() -> ToolSpec {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string", "description": "Agent name ([a-z0-9_-]{1,32})"},
-                            "prompt": {"type": "string", "description": "Task prompt (<= 2048 bytes)"}
+                            "prompt": {"type": "string", "description": "Task prompt (<= 2048 bytes)"},
+                            "profile": {"type": "string", "description": "Optional named, versioned agent profile"},
+                            "toolset": {"type": "string", "enum": ["read_only", "research", "reviewer", "engineering"]},
+                            "model": {"type": "string", "description": "Optional authorized model override"},
+                            "provider": {"type": "string", "description": "Optional authorized provider identity"},
+                            "workspace_subdir": {"type": "string", "description": "Optional confined workspace subdirectory"},
+                            "cwd": {"type": "string", "description": "Optional confined child working directory"},
+                            "session_id": {"type": "string", "description": "Optional isolated child session id"}
                         },
                         "required": ["name", "prompt"],
                         "additionalProperties": false
@@ -77,6 +82,8 @@ struct AgentEntry {
     cwd: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,11 +156,13 @@ pub fn parse_agents_requests(
             name: agent.name,
             task: agent.prompt,
             toolset,
+            explicit_toolset: agent.toolset.is_some(),
             model: agent.model.filter(|value| !value.trim().is_empty()),
             provider: agent.provider.filter(|value| !value.trim().is_empty()),
             workspace_subdir: agent.workspace_subdir,
             cwd_subdir: agent.cwd,
             session_id: agent.session_id,
+            profile: agent.profile.filter(|value| !value.trim().is_empty()),
         });
     }
     Ok(parsed)
@@ -225,6 +234,46 @@ pub fn build_plan_from_requests(
     config: &Config,
     agents: Vec<DelegateRequest>,
 ) -> Result<OrchestrationPlan, String> {
+    if agents.iter().any(|agent| agent.profile.is_some()) {
+        return Err("profile-routed requests require runtime paths".to_string());
+    }
+    build_plan_resolved(
+        config,
+        agents.into_iter().map(|agent| (agent, None)).collect(),
+    )
+}
+
+/// Build a validated plan resolving named profiles through the persistent
+/// profile store. Disabled, unknown or invalid profiles fail closed before any
+/// child starts; explicit request fields that conflict or widen are refused.
+pub fn build_plan_from_requests_with_profiles(
+    config: &Config,
+    paths: &RuntimePaths,
+    agents: Vec<DelegateRequest>,
+) -> Result<OrchestrationPlan, String> {
+    let store = if agents.iter().any(|agent| agent.profile.is_some()) {
+        Some(crate::agent_profiles::ProfileStore::new(&paths.data_dir)?)
+    } else {
+        None
+    };
+    let mut resolved = Vec::with_capacity(agents.len());
+    for request in agents {
+        let (request, profile) = match &store {
+            Some(store) => store.apply_to_request(config, &request)?,
+            None => (request, None),
+        };
+        resolved.push((request, profile));
+    }
+    build_plan_resolved(config, resolved)
+}
+
+fn build_plan_resolved(
+    config: &Config,
+    agents: Vec<(
+        DelegateRequest,
+        Option<crate::agent_profiles::ResolvedProfile>,
+    )>,
+) -> Result<OrchestrationPlan, String> {
     let max_turns = config.tools.subagent.max_turns.clamp(1, MAX_SUBAGENT_TURNS);
     let max_calls = config.tools.subagent.max_total_tool_calls.max(1);
     let count = agents.len() as u32;
@@ -233,8 +282,13 @@ pub fn build_plan_from_requests(
         max_calls.saturating_mul(count),
     );
     let mut entries = Vec::with_capacity(agents.len());
-    for request in agents {
-        let spec = subagent_spec_from_request(config, &request, None)?;
+    for (request, profile) in agents {
+        let spec = crate::subagent_tool::subagent_spec_from_resolved(
+            config,
+            &request,
+            None,
+            profile.as_ref(),
+        )?;
         entries.push(OrchestratedAgent::new(request.name, request.task, spec));
     }
     Ok(OrchestrationPlan::new(
@@ -246,24 +300,41 @@ pub fn build_plan_from_requests(
 }
 
 /// Execute a plan with an injected runner and map outcomes to the tool JSON.
+#[cfg(test)]
 pub(crate) fn execute_plan_with_runner(
     plan: OrchestrationPlan,
     runner: &dyn AgentRunner,
 ) -> ToolOutcome {
     let result = Orchestrator::run(plan, runner);
-    orchestration_result_to_outcome(&result)
+    orchestration_result_to_outcome(&result, None, &[])
 }
 
-fn orchestration_result_to_outcome(result: &OrchestrationResult) -> ToolOutcome {
+fn profile_for<'a>(profiles: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    profiles
+        .iter()
+        .find(|(agent, _)| agent == name)
+        .and_then(|(_, profile)| profile.as_deref())
+}
+
+fn orchestration_result_to_outcome(
+    result: &OrchestrationResult,
+    task_ref: Option<&str>,
+    profiles: &[(String, Option<String>)],
+) -> ToolOutcome {
     let outcomes: Vec<Value> = result
         .outcomes
         .iter()
         .map(|outcome| {
+            let profile = profile_for(profiles, &outcome.name);
+            let result_ref =
+                task_ref.map(|task| crate::agent_profiles::result_reference(task, &outcome.name));
             json!({
                 "name": outcome.name,
                 "ok": outcome.ok,
                 "summary": outcome.summary,
                 "error": outcome.error,
+                "profile": profile,
+                "result_ref": result_ref,
             })
         })
         .collect();
@@ -271,10 +342,15 @@ fn orchestration_result_to_outcome(result: &OrchestrationResult) -> ToolOutcome 
         .skipped
         .iter()
         .map(|skipped| {
+            let profile = profile_for(profiles, &skipped.name);
+            let result_ref =
+                task_ref.map(|task| crate::agent_profiles::result_reference(task, &skipped.name));
             json!({
                 "name": skipped.name,
                 "skipped": true,
                 "reason": skipped.reason,
+                "profile": profile,
+                "result_ref": result_ref,
             })
         })
         .collect();
@@ -283,6 +359,7 @@ fn orchestration_result_to_outcome(result: &OrchestrationResult) -> ToolOutcome 
             "outcomes": outcomes,
             "skipped": skipped,
             "running": result.running_at_end,
+            "task_ref": task_ref,
         })
         .to_string(),
     )
@@ -419,7 +496,8 @@ impl DelegateAgentsTool {
                 Ok(requests) => requests,
                 Err(message) => return ToolOutcome::Err(message),
             };
-        let plan = match build_plan_from_requests(&self.config, requests) {
+        let plan = match build_plan_from_requests_with_profiles(&self.config, &self.paths, requests)
+        {
             Ok(plan) => plan,
             Err(message) => return ToolOutcome::Denied(message),
         };
@@ -439,14 +517,44 @@ impl DelegateAgentsTool {
             paths: self.paths.clone(),
             gate: self.gate.clone(),
         };
+        let task_ref = crate::agent_profiles::new_task_ref("plan");
+        let profiles: Vec<(String, Option<String>)> = plan
+            .agents
+            .iter()
+            .map(|agent| (agent.name.clone(), agent.spec.profile.clone()))
+            .collect();
         let result = Orchestrator::run_admitted(plan, &runner, Arc::clone(&self.pool), admission);
-        orchestration_result_to_outcome(&result)
+        if let Ok(store) = crate::agent_profiles::ProfileStore::new(&self.paths.data_dir) {
+            for outcome in &result.outcomes {
+                if let Some(profile) = profile_for(&profiles, &outcome.name) {
+                    let result_ref =
+                        crate::agent_profiles::result_reference(&task_ref, &outcome.name);
+                    let _ = store.record_link(
+                        profile,
+                        &task_ref,
+                        "isolated",
+                        &result_ref,
+                        if outcome.ok { "completed" } else { "failed" },
+                    );
+                }
+            }
+            for skipped in &result.skipped {
+                if let Some(profile) = profile_for(&profiles, &skipped.name) {
+                    let result_ref =
+                        crate::agent_profiles::result_reference(&task_ref, &skipped.name);
+                    let _ =
+                        store.record_link(profile, &task_ref, "isolated", &result_ref, "skipped");
+                }
+            }
+        }
+        orchestration_result_to_outcome(&result, Some(&task_ref), &profiles)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pico_agent::orchestrator::{AgentOutcome, SkippedAgent};
     use pico_agent::subagent::SubAgentSpec;
     use std::collections::HashSet;
 
@@ -703,5 +811,53 @@ mode = "parallel"
         drop(reservation);
         assert_eq!(pool.usage().turns, 0);
         assert_eq!(pool.usage().concurrency, 0);
+    }
+
+    #[test]
+    fn profile_routed_outcomes_include_bounded_result_references() {
+        let result = OrchestrationResult {
+            outcomes: vec![
+                AgentOutcome {
+                    name: "r".to_string(),
+                    ok: true,
+                    summary: "short finding".to_string(),
+                    error: None,
+                },
+                AgentOutcome {
+                    name: "v".to_string(),
+                    ok: false,
+                    summary: String::new(),
+                    error: Some("boom".to_string()),
+                },
+            ],
+            skipped: vec![SkippedAgent {
+                name: "s".to_string(),
+                reason: "skipped after fail_fast failure at v".to_string(),
+            }],
+            running_at_end: 0,
+        };
+        let profiles = vec![
+            ("r".to_string(), Some("researcher".to_string())),
+            ("v".to_string(), Some("reviewer".to_string())),
+            ("s".to_string(), Some("researcher".to_string())),
+        ];
+        let ToolOutcome::Ok(text) =
+            orchestration_result_to_outcome(&result, Some("plan-1"), &profiles)
+        else {
+            panic!("expected Ok");
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["task_ref"], "plan-1");
+        assert_eq!(value["outcomes"][0]["profile"], "researcher");
+        assert_eq!(value["outcomes"][0]["result_ref"], "agent://plan-1/r");
+        assert_eq!(value["outcomes"][1]["profile"], "reviewer");
+        assert_eq!(value["skipped"][0]["name"], "s");
+        assert_eq!(
+            value["skipped"][0]["reason"],
+            "skipped after fail_fast failure at v"
+        );
+        // Result references avoid copying logs and stay bounded.
+        assert!(value["outcomes"][0]["result_ref"].as_str().unwrap().len() <= 160);
+        assert!(!text.contains("transcript"));
     }
 }

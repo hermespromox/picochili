@@ -159,6 +159,13 @@ pub enum Command {
         #[command(subcommand)]
         command: TasksCommand,
     },
+    /// Named, versioned agent profile operations.
+    Profiles {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        command: ProfilesCommand,
+    },
     /// Read-only host monitoring probe (optional host API extension).
     Probe {
         #[arg(long)]
@@ -194,6 +201,73 @@ pub enum TasksCommand {
     Abandon {
         id: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfilesCommand {
+    List,
+    Show {
+        name: String,
+    },
+    Create {
+        name: String,
+        #[arg(long)]
+        instructions: String,
+        #[arg(long)]
+        toolset: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+        #[arg(long)]
+        memory_namespace: Option<String>,
+        #[arg(long)]
+        workspace_subdir: Option<String>,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_tool_calls: Option<u32>,
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        background: bool,
+    },
+    Update {
+        name: String,
+        #[arg(long)]
+        instructions: Option<String>,
+        #[arg(long)]
+        toolset: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+        #[arg(long)]
+        memory_namespace: Option<String>,
+        #[arg(long)]
+        workspace_subdir: Option<String>,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_tool_calls: Option<u32>,
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    Links,
 }
 
 #[derive(Subcommand, Debug)]
@@ -820,6 +894,11 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                     crate::tasks_cli::abandon(data_dir, id).map_err(store_cli_error)
                 }
             }
+        }
+        Command::Profiles { config, command } => {
+            let (cfg, paths) = config_and_paths(config.as_deref())?;
+            crate::agent_profiles::run_cli_command(&cfg, &paths, command)
+                .map_err(|message| CliError::usage("profiles", message))
         }
         Command::Probe {
             host,

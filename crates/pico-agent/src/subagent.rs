@@ -162,6 +162,8 @@ pub struct SubAgentSpec {
     pub cwd_subdir: Option<String>,
     /// Optional private memory namespace for a named profile.
     pub memory_namespace: Option<String>,
+    /// Optional resolved named profile (versioned role).
+    pub profile: Option<String>,
     /// Approval routing for privileged child tool calls.
     pub approval_route: ApprovalRoute,
     /// Optional bounded parent context (never the full parent transcript).
@@ -184,6 +186,7 @@ impl Default for SubAgentSpec {
             session_id: None,
             cwd_subdir: None,
             memory_namespace: None,
+            profile: None,
             approval_route: ApprovalRoute::Denied,
             parent_context: None,
         }
@@ -288,6 +291,11 @@ impl SubAgentSpec {
 
     pub fn with_memory_namespace(mut self, namespace: impl Into<String>) -> Self {
         self.memory_namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
         self
     }
 
