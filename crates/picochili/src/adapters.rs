@@ -1745,6 +1745,7 @@ mod tests {
             fallbacks: Vec::new(),
             region: None,
             model_id: None,
+            supports_vision: None,
             ..ProviderConfig::default()
         };
         assert!(build_model_client(&http, &provider, None).is_err());

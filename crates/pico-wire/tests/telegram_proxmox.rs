@@ -52,7 +52,7 @@ fn telegram_get_updates_and_send_message() {
         let sent = bot.send_message(99, "pong").await.expect("send_message");
         assert_eq!(sent["message_id"], 7);
         let edited = bot
-            .edit_message_text(99, 7, "pong edited")
+            .edit_message_text(99, 7, "pong edited", false)
             .await
             .expect("edit_message_text");
         assert_eq!(edited["text"], "pong edited");
@@ -72,7 +72,7 @@ fn telegram_edit_message_surfaces_429_retry_after() {
         .await;
         let bot = Bot::with_base_url(server.client(), server.url(""), "123:ABC".to_owned());
         let err = bot
-            .edit_message_text(99, 7, "edit")
+            .edit_message_text(99, 7, "edit", false)
             .await
             .expect_err("429 must fail");
         assert!(matches!(err, pico_wire::HttpError::Transient(_)), "{err:?}");

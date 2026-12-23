@@ -19,6 +19,8 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "Set progress verbosity: /verbose off|summary|tools",
     ),
     ("streaming", "Toggle live progress edits: /streaming on|off"),
+    ("voice", "Voice replies: /voice on|off|auto"),
+    ("send", "Send a workspace file: /send <path>"),
     ("help", "Show available commands or help for one topic"),
     ("start", "Show the bot introduction and commands"),
     ("version", "Show the PicoChili version"),
@@ -50,7 +52,6 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "Undo the last turn in context (external actions are not reverted)",
     ),
 ];
-
 /// Telegram Bot API client bound to one bot token.
 #[derive(Debug, Clone)]
 pub struct Bot {
@@ -151,25 +152,6 @@ impl Bot {
         .await
     }
 
-    /// Edit the text of a previously sent message (plain text, no parse mode).
-    /// Returns the Telegram `result` object.
-    pub async fn edit_message_text(
-        &self,
-        chat_id: i64,
-        message_id: i64,
-        text: &str,
-    ) -> Result<Value, HttpError> {
-        self.post(
-            "editMessageText",
-            json!({
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "text": text,
-            }),
-        )
-        .await
-    }
-
     /// Publish an explicit command menu (name, description) via
     /// `setMyCommands`.
     pub async fn set_my_commands_list(
@@ -198,5 +180,107 @@ impl Bot {
             .map(|(command, description)| (command.to_string(), description.to_string()))
             .collect();
         self.set_my_commands_list(&commands).await
+    }
+
+    /// Send a plain text message with an inline keyboard. Each inner vector is
+    /// one row of `(button_text, callback_data)` pairs.
+    pub async fn send_message_with_keyboard(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: &[Vec<(String, String)>],
+        reply_to_message_id: Option<i64>,
+    ) -> Result<Value, HttpError> {
+        let mut body = json!({
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": inline_keyboard_markup(buttons),
+        });
+        if let Some(reply_to) = reply_to_message_id {
+            body["reply_to_message_id"] = json!(reply_to);
+        }
+        self.post("sendMessage", body).await
+    }
+
+    /// Acknowledge an inline-keyboard callback (`answerCallbackQuery`).
+    pub async fn answer_callback_query(
+        &self,
+        callback_query_id: &str,
+        text: Option<&str>,
+        show_alert: bool,
+    ) -> Result<Value, HttpError> {
+        let mut body = json!({
+            "callback_query_id": callback_query_id,
+        });
+        if let Some(text) = text {
+            body["text"] = json!(text);
+        }
+        if show_alert {
+            body["show_alert"] = json!(true);
+        }
+        self.post("answerCallbackQuery", body).await
+    }
+
+    /// Replace the text of a message (optionally clearing its inline keyboard).
+    pub async fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+        clear_keyboard: bool,
+    ) -> Result<Value, HttpError> {
+        let mut body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+        });
+        if clear_keyboard {
+            body["reply_markup"] = inline_keyboard_markup(&[]);
+        }
+        self.post("editMessageText", body).await
+    }
+}
+
+/// Build Telegram `InlineKeyboardMarkup` JSON from rows of
+/// `(button_text, callback_data)`. Callback data longer than the Bot API limit
+/// (64 bytes) is truncated by callers; this helper keeps the shape valid.
+pub fn inline_keyboard_markup(buttons: &[Vec<(String, String)>]) -> Value {
+    json!({
+        "inline_keyboard": buttons
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(text, data)| {
+                        json!({
+                            "text": text,
+                            "callback_data": data,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_keyboard_markup_shape_is_stable() {
+        let markup = inline_keyboard_markup(&[vec![
+            ("Approve".to_string(), "ap:0123456789abcdef".to_string()),
+            ("Deny".to_string(), "dn:0123456789abcdef".to_string()),
+        ]]);
+        assert_eq!(
+            markup,
+            json!({
+                "inline_keyboard": [[
+                    {"text": "Approve", "callback_data": "ap:0123456789abcdef"},
+                    {"text": "Deny", "callback_data": "dn:0123456789abcdef"}
+                ]]
+            })
+        );
+        assert_eq!(inline_keyboard_markup(&[]), json!({"inline_keyboard": []}));
     }
 }

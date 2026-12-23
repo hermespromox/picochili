@@ -13,6 +13,95 @@ pub const MAX_COMMAND_NAME_CHARS: usize = 32;
 pub const MAX_HELP_TOPIC_CHARS: usize = 32;
 /// Legacy help prefix preserved for existing clients and tests.
 pub const LEGACY_HELP_PREFIX: &str = "PicoChili commands: /status /cancel /new /resume [id] /help";
+/// Telegram Bot API limit for `callback_data` (bytes).
+pub const MAX_CALLBACK_DATA_BYTES: usize = 64;
+/// Length of opaque callback ids in `callback_data` payloads.
+pub const CALLBACK_ID_LEN: usize = 16;
+
+/// Parsed inline-keyboard callback payload.
+///
+/// Wire format (ASCII, <= 64 bytes):
+/// * `ap:<id>` — approve the bound action
+/// * `dn:<id>` — deny the bound action
+/// * `cl:<id>:<n>` — choose clarification option `n`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallbackData {
+    Approve { id: String },
+    Deny { id: String },
+    Clarification { id: String, choice: usize },
+    Invalid,
+}
+
+fn valid_callback_id(id: &str) -> bool {
+    id.len() == CALLBACK_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Build approve callback payload for an opaque binding id.
+pub fn approve_callback_data(id: &str) -> String {
+    format!("ap:{id}")
+}
+
+/// Build deny callback payload for an opaque binding id.
+pub fn deny_callback_data(id: &str) -> String {
+    format!("dn:{id}")
+}
+
+/// Build a clarification choice callback payload.
+pub fn clarification_callback_data(id: &str, choice: usize) -> String {
+    format!("cl:{id}:{choice}")
+}
+
+/// Parse `callback_data` from an inline keyboard. Anything malformed or longer
+/// than [`MAX_CALLBACK_DATA_BYTES`] is [`CallbackData::Invalid`].
+pub fn parse_callback_data(data: &str) -> CallbackData {
+    if data.is_empty() || data.len() > MAX_CALLBACK_DATA_BYTES {
+        return CallbackData::Invalid;
+    }
+    let mut parts = data.split(':');
+    let kind = parts.next().unwrap_or_default();
+    match kind {
+        "ap" | "dn" => {
+            let Some(id) = parts.next() else {
+                return CallbackData::Invalid;
+            };
+            if parts.next().is_some() || !valid_callback_id(id) {
+                return CallbackData::Invalid;
+            }
+            if kind == "ap" {
+                CallbackData::Approve { id: id.to_string() }
+            } else {
+                CallbackData::Deny { id: id.to_string() }
+            }
+        }
+        "cl" => {
+            let Some(id) = parts.next() else {
+                return CallbackData::Invalid;
+            };
+            let Some(choice_raw) = parts.next() else {
+                return CallbackData::Invalid;
+            };
+            if parts.next().is_some()
+                || !valid_callback_id(id)
+                || choice_raw.is_empty()
+                || choice_raw.len() > 3
+                || !choice_raw.bytes().all(|b| b.is_ascii_digit())
+            {
+                return CallbackData::Invalid;
+            }
+            match choice_raw.parse::<usize>() {
+                Ok(choice) if choice < 100 => CallbackData::Clarification {
+                    id: id.to_string(),
+                    choice,
+                },
+                _ => CallbackData::Invalid,
+            }
+        }
+        _ => CallbackData::Invalid,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -57,6 +146,14 @@ pub enum Command {
     Retry,
     Undo,
     Compact,
+    /// `/voice` query, or `/voice on|off|auto`.
+    Voice {
+        arg: Option<String>,
+    },
+    /// `/send <workspace-relative path>`.
+    Send {
+        path: Option<String>,
+    },
     Unknown(String),
 }
 
@@ -158,6 +255,8 @@ pub enum CommandHandler {
     Compact,
     Verbose,
     Streaming,
+    Voice,
+    Send,
 }
 
 /// Static description of one Telegram command.
@@ -230,6 +329,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "Toggle live progress edits: /streaming on|off",
         capability: CommandCapability::Core,
         handler: CommandHandler::Streaming,
+    },
+    CommandSpec {
+        name: "voice",
+        aliases: &[],
+        usage: "[on|off|auto]",
+        help: "Voice replies: /voice on|off|auto",
+        capability: CommandCapability::Session,
+        handler: CommandHandler::Voice,
+    },
+    CommandSpec {
+        name: "send",
+        aliases: &[],
+        usage: "<path>",
+        help: "Send a workspace file: /send <path>",
+        capability: CommandCapability::Session,
+        handler: CommandHandler::Send,
     },
     CommandSpec {
         name: "help",
@@ -553,6 +668,22 @@ pub fn parse_command(text: &str) -> Option<Command> {
         CommandHandler::Retry => Command::Retry,
         CommandHandler::Undo => Command::Undo,
         CommandHandler::Compact => Command::Compact,
+        CommandHandler::Voice => Command::Voice {
+            arg: if rest.is_empty() {
+                None
+            } else if rest.len() <= 16 {
+                Some(rest.to_ascii_lowercase())
+            } else {
+                Some("invalid".to_string())
+            },
+        },
+        CommandHandler::Send => Command::Send {
+            path: if rest.is_empty() || rest.len() > 512 {
+                None
+            } else {
+                Some(rest.to_string())
+            },
+        },
     };
     Some(cmd)
 }
