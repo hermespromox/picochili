@@ -99,11 +99,63 @@ fn parse_delegate_args(arguments_json: &str) -> Result<(String, String), String>
     Ok((name, task.to_string()))
 }
 
-struct WorkerOutcome {
-    summary: String,
-    turns: u32,
-    tool_calls: u32,
-    stopped: SubAgentStop,
+pub(crate) struct WorkerOutcome {
+    pub(crate) summary: String,
+    pub(crate) turns: u32,
+    pub(crate) tool_calls: u32,
+    pub(crate) stopped: SubAgentStop,
+}
+
+/// Real durable-registry backend: runs one sub-agent job through the existing
+/// sub-agent/turn pipeline with read-only tools and the configured bounds.
+pub struct RealAgentRunBackend {
+    config: Config,
+    paths: RuntimePaths,
+}
+
+impl RealAgentRunBackend {
+    pub fn new(config: Config, paths: RuntimePaths) -> Self {
+        Self { config, paths }
+    }
+}
+
+impl crate::agent_runs::AgentRunBackend for RealAgentRunBackend {
+    fn run(&self, job: crate::agent_runs::AgentRunJob) -> crate::agent_runs::AgentRunOutcome {
+        let max_turns = self
+            .config
+            .tools
+            .subagent
+            .max_turns
+            .clamp(1, MAX_SUBAGENT_TURNS);
+        let max_calls = self.config.tools.subagent.max_total_tool_calls.max(1);
+        match run_subagent_job(
+            &self.config,
+            &self.paths,
+            &job.spec,
+            &job.task,
+            max_turns,
+            max_calls,
+            Some(job.cancel),
+        ) {
+            Ok(outcome) => crate::agent_runs::AgentRunOutcome::from_subagent(
+                pico_agent::subagent::SubAgentResult {
+                    name: job.name,
+                    summary: outcome.summary,
+                    turns: outcome.turns,
+                    tool_calls: outcome.tool_calls,
+                    stopped: outcome.stopped,
+                },
+            ),
+            Err(message) => crate::agent_runs::AgentRunOutcome {
+                status: crate::agent_runs::AgentRunStatus::Failed,
+                summary: String::new(),
+                turns: 0,
+                tool_calls: 0,
+                last_tool: None,
+                terminal_reason: Some(message),
+            },
+        }
+    }
 }
 
 /// Run a sub-agent task synchronously through the existing sub-agent/turn
@@ -131,13 +183,14 @@ pub(crate) fn execute_subagent(
     let spawned = std::thread::Builder::new()
         .name(thread_name.chars().take(32).collect())
         .spawn(move || {
-            let outcome = run_worker(
+            let outcome = run_subagent_job(
                 &worker_config,
                 &paths_owned,
                 &spec,
                 &task,
                 max_turns,
                 max_calls,
+                None,
             );
             let _ = tx.send(outcome);
         });
@@ -176,13 +229,15 @@ pub fn run_delegate(config: &Config, paths: &RuntimePaths, arguments_json: &str)
     }
 }
 
-fn run_worker(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_subagent_job(
     config: &Config,
     paths: &RuntimePaths,
     spec: &SubAgentSpec,
     task: &str,
     max_turns: u32,
     max_calls: u32,
+    cancel: Option<pico_agent::CancelToken>,
 ) -> Result<WorkerOutcome, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -193,7 +248,10 @@ fn run_worker(
     let mut tools = build_agent_tools(config, paths, WriteGate::Denied)
         .map_err(|e| format!("cannot build sub-agent tools: {}", e.message))?;
     let budget = Arc::new(Mutex::new(DelegationBudget::new(max_turns, max_calls)));
-    let runner = SubAgentRunner::new(budget);
+    let mut runner = SubAgentRunner::new(budget);
+    if let Some(token) = cancel {
+        runner = runner.with_cancel(token);
+    }
     let result = runtime.block_on(runner.run(
         spec,
         task,

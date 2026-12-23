@@ -1291,6 +1291,7 @@ async fn run_turn_worker(
     mcp: Option<McpRuntime>,
     refresh: Option<Arc<crate::semantic_refresh::SemanticRefresher>>,
     telegram_bot: Option<Bot>,
+    agent_runs: Arc<crate::agent_runs::AgentRunManager>,
 ) {
     while let Some(request) = rx.recv().await {
         let cancel = CancelToken::new();
@@ -1317,6 +1318,7 @@ async fn run_turn_worker(
             preconnected_mcp: true,
             channel: "daemon".to_string(),
             refresh: refresh.clone(),
+            agent_runs: Some(Arc::clone(&agent_runs)),
         };
         let result = execute_turn_streaming(
             &config,
@@ -2106,6 +2108,19 @@ pub(crate) fn recover_tasks_on_start(config: &Config) -> Result<usize, DaemonErr
     Ok(count)
 }
 
+/// Recover child agent runs left non-terminal by a previous process. In-flight
+/// children become explicit `interrupted` states, never false completions.
+pub(crate) fn recover_agents_on_start(config: &Config) -> Result<usize, DaemonError> {
+    let store = crate::agent_runs::AgentRunStore::new(&config.data_dir)
+        .map_err(|err| DaemonError::storage(format!("agents: {err}")))?;
+    let recovered = store
+        .recover_interrupted()
+        .map_err(|err| DaemonError::storage(format!("agents: {err}")))?;
+    let count = recovered.len();
+    eprintln!("agents: recovered={count}");
+    Ok(count)
+}
+
 /// Sequentially run eligible interrupted/paused tasks after startup recovery.
 /// Errors are logged and never propagated so the daemon keeps serving.
 pub(crate) async fn auto_resume_tasks(config: &Config, paths: &RuntimePaths) {
@@ -2141,6 +2156,11 @@ async fn run_daemon_async(
         .ensure()
         .map_err(|e| DaemonError::storage(e.to_string()))?;
     recover_tasks_on_start(&config)?;
+    recover_agents_on_start(&config)?;
+    let agent_runs = Arc::new(
+        crate::agent_runs::AgentRunManager::open(&config, &paths)
+            .map_err(|err| DaemonError::storage(format!("agents: {err}")))?,
+    );
     let status = Arc::new(Mutex::new(StatusSnapshot::new(&config, &config_path)));
     if let Err(err) = write_status(&paths.status_path, &status.lock().unwrap()) {
         return Err(DaemonError::storage(err));
@@ -2205,6 +2225,7 @@ async fn run_daemon_async(
             mcp,
             refresher.clone(),
             bot.clone(),
+            agent_runs.clone(),
         )));
     }
     {
@@ -2613,6 +2634,55 @@ successes_to_close = 4
         assert_eq!(store.get("pend").unwrap().status, TaskStatus::Pending);
         // Second start recovers nothing.
         assert_eq!(recover_tasks_on_start(&config).unwrap(), 0);
+    }
+
+    #[test]
+    fn daemon_start_recovery_marks_inflight_agents_interrupted() {
+        use crate::agent_runs::{AgentRunRecord, AgentRunStatus, AgentRunStore};
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let store = AgentRunStore::new(&config.data_dir).unwrap();
+        let make = |id: &str, status: AgentRunStatus| AgentRunRecord {
+            id: id.to_string(),
+            parent_id: None,
+            session: "sessions/a".to_string(),
+            owner: "1".to_string(),
+            name: "worker".to_string(),
+            task_brief: "task".to_string(),
+            status,
+            created_at: 100,
+            started_at: Some(100),
+            updated_at: 100,
+            finished_at: if status.is_terminal() {
+                Some(100)
+            } else {
+                None
+            },
+            turns: 0,
+            tool_calls: 0,
+            last_tool: None,
+            terminal_reason: None,
+            result_ref: None,
+            result_bytes: 0,
+            attempts: 0,
+            request_id: None,
+        };
+        store
+            .put(&make("run-active", AgentRunStatus::Running))
+            .unwrap();
+        store
+            .put(&make("run-done", AgentRunStatus::Completed))
+            .unwrap();
+        assert_eq!(recover_agents_on_start(&config).unwrap(), 1);
+        assert_eq!(
+            store.get("run-active").unwrap().status,
+            AgentRunStatus::Interrupted
+        );
+        assert_eq!(
+            store.get("run-done").unwrap().status,
+            AgentRunStatus::Completed
+        );
+        assert_eq!(recover_agents_on_start(&config).unwrap(), 0);
     }
 
     #[test]

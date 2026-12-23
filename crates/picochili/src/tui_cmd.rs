@@ -35,6 +35,7 @@ pub struct TuiBackend {
     mcp: Option<McpRuntime>,
     broker: Arc<ApprovalBroker>,
     refresh: Option<Arc<SemanticRefresher>>,
+    agent_runs: Arc<crate::agent_runs::AgentRunManager>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -55,6 +56,7 @@ impl TuiBackend {
             .map_err(|e| format!("cannot create runtime: {e}"))?;
         let broker = Arc::new(ApprovalBroker::new(&config, &paths));
         let refresh = SemanticRefresher::from_config(&config, &paths).map(Arc::new);
+        let agent_runs = Arc::new(crate::agent_runs::AgentRunManager::open(&config, &paths)?);
         Ok(Self {
             config,
             paths,
@@ -62,6 +64,7 @@ impl TuiBackend {
             mcp,
             broker,
             refresh,
+            agent_runs,
             runtime,
         })
     }
@@ -179,6 +182,7 @@ impl ChatBackend for TuiBackend {
             preconnected_mcp: true,
             channel: "tui".to_string(),
             refresh: self.refresh.clone(),
+            agent_runs: Some(Arc::clone(&self.agent_runs)),
         };
         let result = self.runtime.block_on(execute_turn_streaming(
             &self.config,

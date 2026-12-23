@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-09 / issue #7 (durable agent-run registry)
+
+- `picochili::agent_runs`: JSON registry under `<data_dir>/agents` (0600 records, 0700 root), states `queued/running/blocked/completed/failed/cancelled/interrupted`, session/owner scoping, paginated listing, oldest-terminal retention (64 runs) and results stored separately (`agents/results/<id>.txt`, 8 KiB cap).
+- Non-blocking `spawn` returns a stable run ID immediately; child runs on its own worker thread (no runtime per idle child). `list`/`status`/`wait` (condition variable, bounded timeout)/`result` service methods plus the model-facing `agents` tool when `[tools.subagent] enabled`; synchronous `delegate` remains unchanged.
+- Daemon startup runs `recover_agents_on_start` (`agents: recovered=N`): non-terminal runs become explicit `interrupted`, never false `completed`.
+- Duplicate `request_id` spawns are idempotent under a spawn lock; terminal records are never overwritten by late completion events.
+- Tests: restart recovery, prompt return + wait/result, duplicate/concurrent spawns, scope isolation, pagination, retention, bounded results.

@@ -517,6 +517,10 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 preconnected_mcp: true,
                 channel: "cli".to_string(),
                 refresh: None,
+                agent_runs: Some(std::sync::Arc::new(
+                    crate::agent_runs::AgentRunManager::open(&cfg, &paths)
+                        .map_err(|message| CliError::usage("agents", message))?,
+                )),
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,
