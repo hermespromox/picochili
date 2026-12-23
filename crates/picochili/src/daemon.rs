@@ -308,6 +308,8 @@ struct DaemonTelegramHandler {
     broker: Arc<ApprovalBroker>,
     voice: crate::config::VoiceConfig,
     voice_replies: bool,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonTelegramHandler {
@@ -392,6 +394,8 @@ impl TelegramHandler for DaemonTelegramHandler {
         let cancel_handle = self.active_cancel.clone();
         let summary = self.status_summary();
         let current = self.current_session();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
         Box::pin(async move {
             let (incident, reply) = match command {
                 Command::Status => ("control:status", summary),
@@ -437,8 +441,20 @@ impl TelegramHandler for DaemonTelegramHandler {
                 },
                 Command::Help => (
                     "control:help",
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string(),
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact"
+                        .to_string(),
                 ),
+                Command::Compact => {
+                    let text = match crate::run::compact_session(
+                        &compact_config,
+                        &compact_paths,
+                        &current,
+                    ) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    };
+                    ("control:compact", text)
+                }
                 Command::Unknown(name) => (
                     "control:unknown",
                     format!("unknown command /{name}; try /help"),
@@ -608,6 +624,8 @@ struct DaemonChatHandler {
     broker: Arc<ApprovalBroker>,
     channel_name: String,
     reply_timeout_secs: u64,
+    config: Config,
+    paths: RuntimePaths,
 }
 
 impl DaemonChatHandler {
@@ -686,6 +704,8 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        let compact_config = self.config.clone();
+        let compact_paths = self.paths.clone();
         Box::pin(async move {
             let reply = match command {
                 Command::Status => summary,
@@ -727,7 +747,14 @@ impl ChatHandler for DaemonChatHandler {
                     None => format!("current session: {current}"),
                 },
                 Command::Help => {
-                    "PicoChili commands: /status /cancel /new /resume [id] /help".to_string()
+                    "PicoChili commands: /status /cancel /new /resume [id] /help /compact"
+                        .to_string()
+                }
+                Command::Compact => {
+                    match crate::run::compact_session(&compact_config, &compact_paths, &current) {
+                        Ok(lines) => lines.join("\n"),
+                        Err(err) => format!("compact failed: {}", err.message),
+                    }
                 }
                 Command::Unknown(name) => format!("unknown command /{name}; try /help"),
             };
@@ -827,6 +854,8 @@ async fn run_telegram_task(args: TelegramTaskArgs) {
         broker,
         voice: config.voice.clone(),
         voice_replies: config.channels.telegram.voice_replies,
+        config: config.clone(),
+        paths: paths.clone(),
     };
     // TelegramService requires an outbox reference. All replies are forwarded
     // to the shared outbox actor, so this per-service file stays empty.
@@ -1539,6 +1568,8 @@ fn make_chat_handler(
         broker: broker.clone(),
         channel_name: channel_name.to_string(),
         reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+        config: config.clone(),
+        paths: RuntimePaths::from_config(config),
     }
 }
 
@@ -2295,6 +2326,8 @@ async fn run_daemon_async(
             broker: broker.clone(),
             channel_name: name.to_string(),
             reply_timeout_secs: config.limits.turn_timeout_secs.saturating_add(10),
+            config: config.clone(),
+            paths: RuntimePaths::from_config(&config),
         };
         let service = ChatService::new(
             name.to_string(),
@@ -2685,6 +2718,8 @@ successes_to_close = 4
             broker: broker.clone(),
             voice: config.voice.clone(),
             voice_replies: false,
+            config: config.clone(),
+            paths: paths.clone(),
         };
 
         handler.on_approve(&nonce_ok).await.unwrap();

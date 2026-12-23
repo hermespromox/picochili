@@ -378,3 +378,11 @@ the downloaded 0.2.1 binary completed a live OpenRouter turn (exit 0).
 - `pico-gateway::telegram::activity::activity_loop`: immediate `typing`, refresh every 4 s, stop via `Notify`; failures are best effort (reported, never fatal).
 - `daemon.rs`: heartbeat starts only when a Telegram-originated turn actually begins executing in the turn worker (never while queued, never for other channels), and is dropped before the final reply is enqueued.
 - Tests: `telegram::activity` cadence/stop/failure (paused clock, mock API), Send check.
+
+### Parity backlog — PC-21 / issue #21 (automatic bounded context compaction)
+
+- `pico-agent::context`: `extract_pinned_facts` (lines starting with `PIN:`, `PINNED:` or `!` in MEMORY.md, capped at 2 KiB) and `compact_turns` (recent complete, pairing-valid turns kept whole with tool call/result pairs; older/incomplete/invalid turns summarized; pinned facts preserved at the head of the bounded summary).
+- `run.rs`: automatic summary generation now includes pinned facts; summary persistence failures fall back to the deterministic summary with a visible `warning:` notice instead of failing the turn; existing versioned summaries are reused so repeated compaction stays bounded. Original durable transcript is never deleted.
+- `/compact`: explicit bounded compaction in Telegram/generic channel commands (`pico-gateway::telegram::Command::Compact`), reporting kept/dropped turns, summary version and source sequence range.
+- Live history replay now reconstructs assistant tool calls and tool-role results from persisted events; turns with invalid/incomplete pairing are marked incomplete and omitted visibly instead of splitting pairs.
+- Tests: pinned-fact compaction preserving tool pairs and repeated-compaction bounds, live history tool-pair reconstruction/invalid-pair omission, summary failure fallback + warning, explicit `/compact` report/reuse, command parsing.

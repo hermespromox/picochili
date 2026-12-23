@@ -10,6 +10,7 @@ pub enum Command {
     New,
     Resume { session: Option<String> },
     Help,
+    Compact,
     Unknown(String),
 }
 
@@ -97,6 +98,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
             },
         },
         "help" => Command::Help,
+        "compact" => Command::Compact,
         _ => Command::Unknown(name),
     };
     Some(cmd)
