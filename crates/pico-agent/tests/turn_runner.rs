@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::stream::{Completion, StreamEvent};
@@ -808,4 +809,88 @@ fn truncation_marker_respects_utf8_boundaries_and_limit() {
     assert!(bounded.contains("[truncated:"));
     assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
     assert_eq!(bound_tool_output("short", 100), "short");
+}
+
+// --------------------------------------------------------------- steering ---
+
+struct SteeringModel {
+    calls: RefCell<usize>,
+    steering: Arc<Mutex<Vec<String>>>,
+    second_call_messages: RefCell<Vec<Value>>,
+}
+
+impl ModelClient for SteeringModel {
+    fn stream_chat<'a>(
+        &'a self,
+        messages: &'a [Value],
+        _tools: &'a [Value],
+        on_event: &'a mut dyn FnMut(StreamEvent),
+    ) -> ModelFuture<'a> {
+        let call = *self.calls.borrow();
+        *self.calls.borrow_mut() += 1;
+        if call > 0 {
+            *self.second_call_messages.borrow_mut() = messages.to_vec();
+        }
+        let steering = self.steering.clone();
+        Box::pin(async move {
+            if call == 0 {
+                // Owner steers while the first model round is in flight.
+                steering.lock().unwrap().push("prefer logs".to_string());
+                for event in tool_events(&[("c1", "read_file", "{\"path\":\"a\"}")]) {
+                    on_event(event);
+                }
+            } else {
+                for event in text_events("done") {
+                    on_event(event);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn steer_lands_at_next_safe_boundary_without_replacing_prior_input() {
+    let steering = Arc::new(Mutex::new(Vec::new()));
+    let model = SteeringModel {
+        calls: RefCell::new(0),
+        steering: steering.clone(),
+        second_call_messages: RefCell::new(Vec::new()),
+    };
+    let mut exec = FakeExecutor::new();
+    let input = TurnInput::new("original prompt").with_steering(steering.clone());
+    let outcome = block_on(run_turn(&model, &mut exec, input, &mut |_| {}));
+    assert_eq!(outcome.terminal, terminal::COMPLETED);
+    assert!(
+        steering.lock().unwrap().is_empty(),
+        "steering consumed once"
+    );
+    let second = model.second_call_messages.borrow();
+    let user_messages: Vec<&str> = second
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(user_messages[0], "original prompt");
+    assert!(user_messages
+        .iter()
+        .any(|m| m.contains("[steering] prefer logs")));
+    // Persisted outcome contains the original prompt and steering exactly once.
+    let persisted_steer = outcome
+        .messages
+        .iter()
+        .filter(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("[steering] prefer logs"))
+        })
+        .count();
+    assert_eq!(persisted_steer, 1);
+    let persisted_original = outcome
+        .messages
+        .iter()
+        .filter(|m| m["content"] == "original prompt")
+        .count();
+    assert_eq!(persisted_original, 1);
+    assert_eq!(exec.calls.len(), 1);
 }

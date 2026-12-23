@@ -38,6 +38,7 @@ pub mod redact;
 pub mod run;
 pub mod semantic_cli;
 pub mod semantic_refresh;
+pub mod session_controls;
 pub mod sessions;
 pub mod setup;
 pub mod skill_tool;
@@ -45,12 +46,14 @@ pub mod skills_cli;
 pub mod status;
 pub mod subagent_tool;
 pub mod tasks_cli;
+pub mod telegram_media;
 pub mod telegram_voice;
 #[cfg(feature = "tui")]
 pub mod tui_cmd;
 pub mod turn_runner;
 pub mod update;
 pub mod voice_cli;
+pub mod voice_prefs;
 pub mod webui_web;
 pub mod workflow_cli;
 

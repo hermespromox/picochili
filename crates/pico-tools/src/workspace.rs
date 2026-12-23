@@ -593,6 +593,31 @@ impl Workspace {
         Ok(buf)
     }
 
+    /// Read an existing workspace file into memory with an explicit byte cap
+    /// (used by outbound channel delivery, e.g. `/send <path>`). Rejects path
+    /// traversal, secret paths, device paths, symlinks and oversized files.
+    pub fn read_bounded_bytes(&self, rel: &str, max_bytes: usize) -> Result<Vec<u8>, PathError> {
+        let cap = max_bytes.max(1);
+        let path = self.resolve_existing(rel)?;
+        let (mut file, meta) = self.open_regular_nofollow(&path)?;
+        if meta.len() > cap as u64 {
+            return Err(PathError::FileTooLarge {
+                size: meta.len(),
+                max: cap as u64,
+            });
+        }
+        let mut buf = Vec::with_capacity(meta.len().min(cap as u64) as usize);
+        let mut limited = (&mut file).take(cap as u64 + 1);
+        limited.read_to_end(&mut buf)?;
+        if buf.len() > cap {
+            return Err(PathError::FileTooLarge {
+                size: buf.len() as u64,
+                max: cap as u64,
+            });
+        }
+        Ok(buf)
+    }
+
     /// Read up to `max_bytes` (clamped to the workspace read limit) starting at
     /// `offset`. The whole file is size-checked before reading.
     pub fn read_file(

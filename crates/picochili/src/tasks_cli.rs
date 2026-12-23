@@ -441,6 +441,7 @@ pub async fn run_task_with_cancel(
         refresh: None,
         agent_runs: None,
         step_hooks: Some(hooks),
+        steering: None,
     };
     let turn_timeout = config.limits.turn_timeout_secs.max(1);
     let timeout_secs = task

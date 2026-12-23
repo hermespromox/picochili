@@ -867,6 +867,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                         .map_err(|message| CliError::usage("agents", message))?,
                 )),
                 step_hooks: None,
+                steering: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,

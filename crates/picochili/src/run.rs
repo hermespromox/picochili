@@ -2,7 +2,7 @@
 //! durable persistence. Used by `run`, the daemon worker and model schedules.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pico_agent::context::{
@@ -371,6 +371,8 @@ fn read_history(
             Ok(())
         })
         .map_err(|e| RunError::storage(e.to_string()))?;
+    let undone = crate::sessions::undone_turns(&store, session)
+        .map_err(|e| RunError::storage(e.to_string()))?;
     // Bounded scan: enough recent complete turns to find an older prefix that
     // needs summarizing without unbounded store reads.
     let recent = store
@@ -378,7 +380,7 @@ fn read_history(
         .map_err(|e| RunError::storage(e.to_string()))?;
     let filtered: Vec<CompleteTurn> = recent
         .into_iter()
-        .filter(|turn| turn.session == session)
+        .filter(|turn| turn.session == session && !undone.contains(&turn.turn))
         .collect();
     let history = history_from_complete(&filtered);
     Ok((max_turn + 1, history))
@@ -705,6 +707,7 @@ pub async fn execute_turn_with(
             refresh: None,
             agent_runs: None,
             step_hooks: None,
+            steering: None,
         },
         &mut |_| {},
         None,
@@ -721,6 +724,63 @@ pub trait ToolStepHooks {
     fn after_tool(&mut self, token: Option<usize>, name: &str, ok: bool, outcome_text: &str);
 }
 
+/// Extra per-turn wiring shared by `run`, `tui` and the daemon.
+pub struct TurnExtras {
+    pub attachments: Option<UserContent>,
+    pub mcp: Option<McpRuntime>,
+    /// When true, use `mcp` as-is (even `None`) instead of connecting now.
+    pub preconnected_mcp: bool,
+    pub channel: String,
+    /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
+    pub refresh: Option<Arc<SemanticRefresher>>,
+    /// Optional durable step-checkpoint observer around tool dispatch.
+    pub step_hooks: Option<Box<dyn ToolStepHooks>>,
+    /// Shared child agent-run registry (daemon/TUI/CLI).
+    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
+    /// Optional mid-turn steering buffer (owner `/steer`); appended at safe
+    /// boundaries and never changes tool permissions.
+    pub steering: Option<Arc<Mutex<Vec<String>>>>,
+}
+
+impl TurnExtras {
+    pub fn for_channel(channel: &str) -> Self {
+        Self {
+            attachments: None,
+            mcp: None,
+            preconnected_mcp: false,
+            channel: channel.to_string(),
+            refresh: None,
+            step_hooks: None,
+            agent_runs: None,
+            steering: None,
+        }
+    }
+}
+
+/// Compact progress events forwarded to interactive surfaces (Telegram).
+/// Only visible answer text and tool lifecycle names are emitted: never hidden
+/// prompts, chain-of-thought fields or raw tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEvent {
+    TextDelta(String),
+    ToolStarted {
+        name: String,
+    },
+    ToolSucceeded {
+        name: String,
+    },
+    ToolFailed {
+        name: String,
+    },
+    /// Provider-reported token usage for one model call. Forwarded so surfaces
+    /// can keep cumulative per-session counters without seeing hidden fields.
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+}
+
+/// Wraps the concrete tool executor to report tool lifecycle around dispatch.
 struct ObservedTools<'a, 'b> {
     inner: &'a mut dyn ToolExecutor,
     hooks: Option<Box<dyn ToolStepHooks>>,
@@ -761,46 +821,6 @@ impl ToolExecutor for ObservedTools<'_, '_> {
     }
 }
 
-/// Extra per-turn wiring shared by `run`, `tui` and the daemon.
-pub struct TurnExtras {
-    pub attachments: Option<UserContent>,
-    pub mcp: Option<McpRuntime>,
-    /// When true, use `mcp` as-is (even `None`) instead of connecting now.
-    pub preconnected_mcp: bool,
-    pub channel: String,
-    /// Shared semantic-memory refresher; `None` builds a per-turn ephemeral one.
-    pub refresh: Option<Arc<SemanticRefresher>>,
-    /// Optional durable step-checkpoint observer around tool dispatch.
-    pub step_hooks: Option<Box<dyn ToolStepHooks>>,
-    /// Shared child agent-run registry (daemon/TUI/CLI).
-    pub agent_runs: Option<Arc<crate::agent_runs::AgentRunManager>>,
-}
-
-impl TurnExtras {
-    pub fn for_channel(channel: &str) -> Self {
-        Self {
-            attachments: None,
-            mcp: None,
-            preconnected_mcp: false,
-            channel: channel.to_string(),
-            refresh: None,
-            step_hooks: None,
-            agent_runs: None,
-        }
-    }
-}
-
-/// Compact progress events forwarded to interactive surfaces (Telegram).
-/// Only visible answer text and tool lifecycle names are emitted: never hidden
-/// prompts, chain-of-thought fields or raw tool arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TurnEvent {
-    TextDelta(String),
-    ToolStarted { name: String },
-    ToolSucceeded { name: String },
-    ToolFailed { name: String },
-}
-
 struct EventBridge<'a> {
     on_event: std::cell::RefCell<&'a mut dyn FnMut(TurnEvent)>,
 }
@@ -827,12 +847,17 @@ pub async fn execute_turn_events(
     let bridge = EventBridge {
         on_event: std::cell::RefCell::new(on_event),
     };
-    let mut stream_event = |event: StreamEvent| {
-        if let StreamEvent::TextDelta(delta) = event {
+    let mut stream_event = |event: StreamEvent| match event {
+        StreamEvent::TextDelta(delta) => {
             if !delta.is_empty() {
                 bridge.emit(TurnEvent::TextDelta(delta));
             }
         }
+        StreamEvent::Usage(usage) => bridge.emit(TurnEvent::Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+        }),
+        _ => {}
     };
     let mut tool_event = |event: TurnEvent| bridge.emit(event);
     execute_turn_core(
@@ -895,6 +920,7 @@ async fn execute_turn_core(
         refresh,
         mut step_hooks,
         agent_runs,
+        steering: _,
     } = extras;
     let session = match session {
         Some(id) => {
@@ -1009,6 +1035,9 @@ async fn execute_turn_core(
         .with_deadline(Duration::from_secs(config.limits.turn_timeout_secs));
     if let Some(token) = cancel {
         input = input.with_cancel(token);
+    }
+    if let Some(steering) = extras.steering.clone() {
+        input = input.with_steering(steering);
     }
     let outcome = {
         let mut observed = ObservedTools {

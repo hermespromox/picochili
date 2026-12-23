@@ -86,8 +86,31 @@ fn write_config(fx: &Fixture, telegram: &TestServer, provider: &TestServer) {
 }
 
 fn write_config_with(fx: &Fixture, telegram: &TestServer, provider: &TestServer, extra: &str) {
+    write_config_full(fx, telegram, provider, extra, None);
+}
+
+fn write_config_vision(
+    fx: &Fixture,
+    telegram: &TestServer,
+    provider: &TestServer,
+    supports_vision: bool,
+) {
+    write_config_full(fx, telegram, provider, "", Some(supports_vision));
+}
+
+fn write_config_full(
+    fx: &Fixture,
+    telegram: &TestServer,
+    provider: &TestServer,
+    extra: &str,
+    supports_vision: Option<bool>,
+) {
     let bundle = format!("{}{}", telegram.pem(), provider.pem());
     write_file(&fx.ca_file, &bundle);
+    let vision_line = match supports_vision {
+        Some(value) => format!("supports_vision = {value}\n"),
+        None => String::new(),
+    };
     let text = format!(
         r#"schema_version = 1
 data_dir = "{}"
@@ -97,7 +120,7 @@ workspace = "{}"
 kind = "openai-compatible"
 base_url = "{}"
 model = "test-model"
-key_file = "{}"
+{}key_file = "{}"
 context_tokens = 8192
 reserve_output_tokens = 1024
 ca_file = "{}"
@@ -119,6 +142,7 @@ storage_mib = 4
         fx.data_dir.display(),
         fx.workspace.display(),
         provider.url("/v1"),
+        vision_line,
         fx.key_file.display(),
         fx.ca_file.display(),
         fx.token_file.display(),
@@ -135,6 +159,10 @@ struct TelegramMock {
     server: TestServer,
     queue: Arc<Mutex<Vec<Value>>>,
     sends: Arc<Mutex<Vec<(i64, String)>>>,
+    markups: Arc<Mutex<Vec<(i64, String, Value)>>>,
+    callback_answers: Arc<Mutex<Vec<Value>>>,
+    edits: Arc<Mutex<Vec<Value>>>,
+    media_sends: Arc<Mutex<Vec<(String, String)>>>,
     voice_sends: Arc<Mutex<Vec<String>>>,
 }
 
@@ -142,9 +170,17 @@ impl TelegramMock {
     async fn start() -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Value>::new()));
         let sends = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
+        let markups = Arc::new(Mutex::new(Vec::<(i64, String, Value)>::new()));
+        let callback_answers = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let edits = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let media_sends = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let voice_sends = Arc::new(Mutex::new(Vec::<String>::new()));
         let queue_h = queue.clone();
         let sends_h = sends.clone();
+        let markups_h = markups.clone();
+        let callback_answers_h = callback_answers.clone();
+        let edits_h = edits.clone();
+        let media_sends_h = media_sends.clone();
         let voice_sends_h = voice_sends.clone();
         let server = TestServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
             ("POST", path) if path.ends_with("/getUpdates") => {
@@ -166,7 +202,28 @@ impl TelegramMock {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
                 let chat_id = body["chat_id"].as_i64().unwrap_or(0);
                 let text = body["text"].as_str().unwrap_or("").to_string();
+                if let Some(markup) = body.get("reply_markup") {
+                    if markup.get("inline_keyboard").is_some() {
+                        markups_h
+                            .lock()
+                            .unwrap()
+                            .push((chat_id, text.clone(), markup.clone()));
+                    }
+                }
                 sends_h.lock().unwrap().push((chat_id, text));
+                MockResponse::json(
+                    200,
+                    json!({"ok": true, "result": {"message_id": 1}}).to_string(),
+                )
+            }
+            ("POST", path) if path.ends_with("/answerCallbackQuery") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                callback_answers_h.lock().unwrap().push(body);
+                MockResponse::json(200, json!({"ok": true, "result": true}).to_string())
+            }
+            ("POST", path) if path.ends_with("/editMessageText") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                edits_h.lock().unwrap().push(body);
                 MockResponse::json(
                     200,
                     json!({"ok": true, "result": {"message_id": 1}}).to_string(),
@@ -202,6 +259,21 @@ impl TelegramMock {
                     json!({"ok": true, "result": {"message_id": 2}}).to_string(),
                 )
             }
+            ("POST", path) if path.ends_with("/sendPhoto") || path.ends_with("/sendDocument") => {
+                let method = if path.ends_with("/sendPhoto") {
+                    "sendPhoto"
+                } else {
+                    "sendDocument"
+                };
+                media_sends_h.lock().unwrap().push((
+                    method.to_string(),
+                    String::from_utf8_lossy(&req.body).to_string(),
+                ));
+                MockResponse::json(
+                    200,
+                    json!({"ok": true, "result": {"message_id": 3}}).to_string(),
+                )
+            }
             _ => MockResponse::json(404, b"{}".to_vec()),
         })
         .await;
@@ -209,6 +281,10 @@ impl TelegramMock {
             server,
             queue,
             sends,
+            markups,
+            callback_answers,
+            edits,
+            media_sends,
             voice_sends,
         }
     }
@@ -228,6 +304,78 @@ impl TelegramMock {
 
     fn push_owner(&self, update_id: i64, text: &str) {
         self.push(update_id, 42, 77, text);
+    }
+
+    fn push_callback(&self, update_id: i64, data: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "callback_query": {
+                "id": format!("cbq-{update_id}"),
+                "from": {"id": 42},
+                "chat_instance": "-1",
+                "data": data,
+                "message": {
+                    "message_id": 500 + update_id,
+                    "from": {"id": 1},
+                    "chat": {"id": 77, "type": "private"},
+                    "date": 1,
+                    "text": "approval required"
+                }
+            }
+        }));
+    }
+
+    fn push_photo(&self, update_id: i64, caption: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "message": {
+                "message_id": update_id,
+                "from": {"id": 42},
+                "chat": {"id": 77, "type": "private"},
+                "date": 1,
+                "caption": caption,
+                "photo": [
+                    {"file_id": "photo-small", "file_unique_id": "p1", "width": 10, "height": 10, "file_size": 4},
+                    {"file_id": "photo-large", "file_unique_id": "p2", "width": 20, "height": 20, "file_size": 4}
+                ]
+            }
+        }));
+    }
+
+    fn push_document(&self, update_id: i64, file_name: &str, caption: &str) {
+        self.queue.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "message": {
+                "message_id": update_id,
+                "from": {"id": 42},
+                "chat": {"id": 77, "type": "private"},
+                "date": 1,
+                "caption": caption,
+                "document": {
+                    "file_id": "doc-file-1",
+                    "file_unique_id": "d1",
+                    "file_name": file_name,
+                    "mime_type": "text/plain",
+                    "file_size": 4
+                }
+            }
+        }));
+    }
+
+    fn markups(&self) -> Vec<(i64, String, Value)> {
+        self.markups.lock().unwrap().clone()
+    }
+
+    fn callback_answers(&self) -> Vec<Value> {
+        self.callback_answers.lock().unwrap().clone()
+    }
+
+    fn edits(&self) -> Vec<Value> {
+        self.edits.lock().unwrap().clone()
+    }
+
+    fn media_sends(&self) -> Vec<(String, String)> {
+        self.media_sends.lock().unwrap().clone()
     }
 
     fn push_voice(&self, update_id: i64) {
@@ -608,7 +756,7 @@ async fn daemon_commands_respond_status_new_resume_help() {
         &telegram,
         "/resume reply",
         Duration::from_secs(12),
-        |text| text.contains("resumed session: sess-command-1"),
+        |text| text.contains("session not found: sess-command-1"),
     )
     .await;
     let help = wait_for_send(&telegram, "/help reply", Duration::from_secs(12), |text| {
@@ -980,4 +1128,485 @@ async fn daemon_startup_auto_resumes_interrupted_and_paused_tasks() {
     .await;
 
     daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_inline_keyboard_approval_callback_executes_once() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let args =
+        json!({"path": "button-approved.txt", "content": "button approved body\n"}).to_string();
+    let (provider, _model_calls) = model_server(responses(vec![
+        sse_response(sse_tool_call("call_write_button", "write_file", &args)),
+        sse_response(sse_text("Button approval flow complete.")),
+    ]))
+    .await;
+    write_config(&fx, &telegram.server, &provider);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_owner(1000, "Please write button-approved.txt");
+
+    // Approval notice carries inline keyboard buttons and is delivered while
+    // the turn is still running (broker notifier, not the outbox actor).
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let (callback_data, prompt_text) = loop {
+        if let Some((_, text, markup)) = telegram.markups().into_iter().next() {
+            let buttons = markup["inline_keyboard"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let row = buttons
+                .first()
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(approve) = row
+                .iter()
+                .find(|b| b["text"].as_str() == Some("Approve"))
+                .and_then(|b| b["callback_data"].as_str())
+            {
+                break (approve.to_string(), text);
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for inline keyboard approval notice");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(prompt_text.contains("/approve "), "{prompt_text}");
+    assert!(!fx.workspace.join("button-approved.txt").exists());
+
+    telegram.push_callback(1001, &callback_data);
+    wait_until("button approval executed", Duration::from_secs(12), || {
+        fx.workspace.join("button-approved.txt").exists()
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(fx.workspace.join("button-approved.txt")).unwrap(),
+        "button approved body\n"
+    );
+    wait_for_send(
+        &telegram,
+        "button approval confirmation",
+        Duration::from_secs(12),
+        |text| text.contains("approved"),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while telegram.callback_answers().is_empty() {
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for callback acknowledgement");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let answers = telegram.callback_answers();
+    assert!(
+        answers.iter().any(|a| a["callback_query_id"] == "cbq-1001"),
+        "callback must be acknowledged: {answers:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while telegram.edits().is_empty() {
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for approval message edit");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        telegram
+            .edits()
+            .iter()
+            .any(|e| e["message_id"].as_i64() == Some(1501)),
+        "approval message must be edited: {:?}",
+        telegram.edits()
+    );
+
+    // Replaying the same button payload (new update id) fails closed: the
+    // callback is acknowledged with an alert and no second action executes.
+    telegram.push_callback(1002, &callback_data);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let answers = telegram.callback_answers();
+        if answers.len() >= 2 {
+            let replay = answers.last().unwrap();
+            let text = replay["text"].as_str().unwrap_or("");
+            assert!(
+                text.contains("failed") || text.contains("already"),
+                "unexpected replay ack: {replay}"
+            );
+            assert_eq!(replay["show_alert"], json!(true));
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for replay callback acknowledgement");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(fx.workspace.join("button-approved.txt")).unwrap(),
+        "button approved body\n"
+    );
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_photo_with_caption_reaches_vision_model() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bodies_h = bodies.clone();
+    let provider = TestServer::start(move |req| {
+        if req.method == "POST" && req.path.ends_with("/chat/completions") {
+            bodies_h
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&req.body).to_string());
+            MockResponse::text(200, "text/event-stream", sse_text("I see a test image"))
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    write_config_vision(&fx, &telegram.server, &provider, true);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_photo(1300, "what is in this picture?");
+
+    wait_for_send(&telegram, "vision reply", Duration::from_secs(12), |text| {
+        text.contains("I see a test image")
+    })
+    .await;
+    let bodies = bodies.lock().unwrap().clone();
+    assert!(!bodies.is_empty(), "model was not called");
+    let request: Value = serde_json::from_str(&bodies[0]).unwrap();
+    let messages = request["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    let content = last["content"].to_string();
+    assert!(
+        content.contains("image_url") && content.contains("data:image/jpeg;base64,"),
+        "vision content missing image part: {content}"
+    );
+    assert!(
+        content.contains("what is in this picture?"),
+        "caption missing from prompt: {content}"
+    );
+    // Attachment stored in the private content-addressed store.
+    let attachments = fs::read_dir(fx.data_dir.join("attachments")).unwrap();
+    assert!(
+        attachments.count() >= 2,
+        "attachment blob + metadata expected"
+    );
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_photo_for_non_vision_model_is_explicit_without_silent_loss() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let (provider, model_calls) = model_server(responses(vec![sse_response(sse_text(
+        "should not be called",
+    ))]))
+    .await;
+    write_config_vision(&fx, &telegram.server, &provider, false);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_photo(1310, "describe this please");
+
+    let reply = wait_for_send(
+        &telegram,
+        "unsupported vision notice",
+        Duration::from_secs(12),
+        |text| text.contains("does not support image input"),
+    )
+    .await;
+    assert!(reply.contains("stored as attachment"), "{reply}");
+    assert_eq!(model_calls.load(Ordering::SeqCst), 0);
+    let attachments = fs::read_dir(fx.data_dir.join("attachments")).unwrap();
+    assert!(attachments.count() >= 2, "image must still be stored");
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_document_is_saved_to_inbox_and_readable_by_tools() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let attachment_id = pico_tools::schema::sha256_hex(b"OggS");
+    let rel = format!("inbox/{}-notes.txt", &attachment_id[..16]);
+    let args = json!({"path": rel}).to_string();
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bodies_h = bodies.clone();
+    let provider = TestServer::start(move |req| {
+        if req.method == "POST" && req.path.ends_with("/chat/completions") {
+            bodies_h
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&req.body).to_string());
+            let call_number = bodies_h.lock().unwrap().len();
+            if call_number == 1 {
+                MockResponse::text(
+                    200,
+                    "text/event-stream",
+                    sse_tool_call("call_read_doc", "document_read", &args),
+                )
+            } else {
+                MockResponse::text(200, "text/event-stream", sse_text("Document read OK"))
+            }
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    write_config_vision(&fx, &telegram.server, &provider, false);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_document(1320, "notes.txt", "please read this");
+
+    wait_for_send(
+        &telegram,
+        "document turn reply",
+        Duration::from_secs(12),
+        |text| text.contains("Document read OK"),
+    )
+    .await;
+    let inbox_file = fx.workspace.join(&rel);
+    assert_eq!(fs::read(&inbox_file).unwrap(), b"OggS");
+    let first = bodies.lock().unwrap()[0].clone();
+    assert!(
+        first.contains(&format!("saved at {rel}")) && first.contains("please read this"),
+        "document prompt missing path/caption: {first}"
+    );
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_send_command_returns_confined_workspace_file_and_blocks_escape() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let (provider, model_calls) =
+        model_server(responses(vec![sse_response(sse_text("no model"))])).await;
+    write_config(&fx, &telegram.server, &provider);
+    write_file(&fx.workspace.join("out.txt"), "generated content\n");
+    write_file(&fx.workspace.join(".env"), "SECRET=1\n");
+    let outside = fx.workspace.parent().unwrap().join("outside.txt");
+    fs::write(&outside, b"outside secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, fx.workspace.join("link.txt")).unwrap();
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_owner(1400, "/send out.txt");
+    wait_for_send(
+        &telegram,
+        "send confirmation",
+        Duration::from_secs(12),
+        |text| text.contains("sent file out.txt"),
+    )
+    .await;
+    let sends = telegram.media_sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!(sends[0].0, "sendDocument");
+    assert!(
+        sends[0].1.contains("generated content"),
+        "multipart body missing file content"
+    );
+    assert!(sends[0].1.contains("out.txt"));
+
+    telegram.push_owner(1401, "/send ../outside.txt");
+    wait_for_send(
+        &telegram,
+        "traversal refusal",
+        Duration::from_secs(12),
+        |text| text.contains("send refused"),
+    )
+    .await;
+    telegram.push_owner(1402, "/send .env");
+    wait_for_send(
+        &telegram,
+        "secret path refusal",
+        Duration::from_secs(12),
+        |text| text.contains("secret path denied"),
+    )
+    .await;
+    telegram.push_owner(1403, "/send link.txt");
+    wait_for_send(
+        &telegram,
+        "symlink refusal",
+        Duration::from_secs(12),
+        |text| text.contains("symlink"),
+    )
+    .await;
+    assert_eq!(telegram.media_sends().len(), 1);
+    assert_eq!(model_calls.load(Ordering::SeqCst), 0);
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_voice_mode_persists_across_restart() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let (provider, _calls) =
+        model_server(responses(vec![sse_response(sse_text("no model"))])).await;
+    write_config(&fx, &telegram.server, &provider);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_owner(1500, "/voice on");
+    wait_for_send(
+        &telegram,
+        "voice set reply",
+        Duration::from_secs(12),
+        |text| text.contains("voice mode set to on"),
+    )
+    .await;
+    let prefs_path = fx.data_dir.join("telegram-voice-prefs.json");
+    let prefs = fs::read_to_string(&prefs_path).unwrap();
+    assert!(prefs.contains("\"on\""), "{prefs}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&prefs_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    daemon.shutdown().await;
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_owner(1501, "/voice");
+    let reply = wait_for_send(
+        &telegram,
+        "voice query after restart",
+        Duration::from_secs(12),
+        |text| text.contains("voice mode: on"),
+    )
+    .await;
+    assert!(reply.contains("voice mode: on"), "{reply}");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_voice_reply_tts_failure_falls_back_to_text() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let telegram = TelegramMock::start().await;
+    let provider = TestServer::start(|req| {
+        if req.method == "POST" && req.path.ends_with("/chat/completions") {
+            MockResponse::text(200, "text/event-stream", sse_text("Spoken reply"))
+        } else {
+            MockResponse::json(404, b"{}".to_vec())
+        }
+    })
+    .await;
+    let voice = voice_server(
+        MockResponse::json(200, r#"{"text":"say this"}"#.to_string()),
+        MockResponse::json(500, br#"{"error":"tts down"}"#.to_vec()),
+    )
+    .await;
+    write_voice_config(&fx, &telegram.server, &provider, &voice, true);
+
+    let daemon = Daemon::spawn(&fx.config);
+    telegram.push_voice(1600);
+
+    let reply = wait_for_send(
+        &telegram,
+        "text fallback after TTS failure",
+        Duration::from_secs(12),
+        |text| text.contains("Spoken reply"),
+    )
+    .await;
+    assert!(reply.contains("Spoken reply"));
+    assert!(telegram.voice_sends().is_empty());
+    assert!(!reply.contains("voice-secret-key"));
+
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn telegram_media_streaming_download_enforces_caps_and_refuses_redirects() {
+    let tmp = TempDir::new().unwrap();
+    let fx = fixture(tmp);
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", path) if path.ends_with("/small.bin") => {
+            MockResponse::text(200, "application/octet-stream", b"0123456789".to_vec())
+        }
+        ("GET", path) if path.ends_with("/redirect.bin") => MockResponse::json(302, b"{}".to_vec()),
+        ("GET", path) if path.ends_with("/large.bin") => {
+            MockResponse::text(200, "application/octet-stream", b"0123456789".to_vec())
+        }
+        _ => MockResponse::json(404, b"{}".to_vec()),
+    })
+    .await;
+    write_file(&fx.ca_file, server.pem());
+    write_file(&fx.key_file, "test-key\n");
+    write_file(&fx.token_file, "TEST-TOKEN\n");
+    let text = format!(
+        r#"schema_version = 1
+data_dir = "{}"
+workspace = "{}"
+
+[provider]
+kind = "openai-compatible"
+base_url = "https://api.example.invalid/v1"
+model = "test-model"
+key_file = "{}"
+
+[telegram]
+token_file = "{}"
+owner_id = 42
+chat_id = 77
+base_url = "{}"
+ca_file = "{}"
+"#,
+        fx.data_dir.display(),
+        fx.workspace.display(),
+        fx.key_file.display(),
+        fx.token_file.display(),
+        server.url(""),
+        fx.ca_file.display()
+    );
+    fs::write(&fx.config, text).unwrap();
+    let config = picochili::config::Config::load(&fx.config).unwrap();
+    let media = picochili::telegram_voice::TelegramMedia::from_config(&config).unwrap();
+    let dest = fx.data_dir.join("streamed.bin");
+    let written = media
+        .download_file_to("files/small.bin", 16, &dest)
+        .await
+        .unwrap();
+    assert_eq!(written, 10);
+    assert_eq!(fs::read(&dest).unwrap(), b"0123456789");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let redirect_dest = fx.data_dir.join("redirect.bin");
+    let err = media
+        .download_file_to("files/redirect.bin", 10, &redirect_dest)
+        .await
+        .unwrap_err();
+    assert!(err.contains("redirect"), "{err}");
+    assert!(!redirect_dest.exists());
+
+    let large_dest = fx.data_dir.join("large.bin");
+    let err = media
+        .download_file_to("files/large.bin", 4, &large_dest)
+        .await
+        .unwrap_err();
+    assert!(err.contains("cap") || err.contains("large"), "{err}");
+    assert!(!large_dest.exists(), "partial temp file must be cleaned");
+
+    let bad_dest = fx.data_dir.join("bad.bin");
+    assert!(media
+        .download_file_to("../escape", 10, &bad_dest)
+        .await
+        .is_err());
+    assert!(!bad_dest.exists());
 }
