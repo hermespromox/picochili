@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 — 2026-12-24
 
 - **Default tools enabled**: `[tools.terminal]` and `[tools.web]` are now
   enabled by default (`shell = true` for terminal; every terminal call still
