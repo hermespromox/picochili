@@ -62,7 +62,7 @@ impl HttpClient {
         let (mut tls, parsed) = self.connect(url).await?;
         let request = build_request(&self.limits, method, &parsed, headers, body.as_deref())?;
         self.write_request(&mut tls, &request).await?;
-        let mut reader = HttpReader::new(tls);
+        let mut reader = HttpReader::with_max_body(tls, self.limits.response_max);
         let head = self.read_head(&mut reader).await?;
         self.check_response_length(&head)?;
         let body = tokio::time::timeout(self.limits.stream_idle, reader.read_body(&head))
@@ -95,7 +95,7 @@ impl HttpClient {
         let (mut tls, parsed) = self.connect(url).await?;
         let request = build_request(&self.limits, method, &parsed, headers, body.as_deref())?;
         self.write_request(&mut tls, &request).await?;
-        let mut reader = HttpReader::new(tls);
+        let mut reader = HttpReader::with_max_body(tls, self.limits.response_max);
         let head = self.read_head(&mut reader).await?;
         self.check_response_length(&head)?;
         let status = head.status;

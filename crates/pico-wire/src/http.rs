@@ -141,14 +141,22 @@ impl From<std::io::Error> for HttpError {
 pub struct HttpReader<R> {
     inner: R,
     buf: Vec<u8>,
+    max_body: usize,
 }
 
 impl<R: AsyncRead + Unpin> HttpReader<R> {
     /// Wrap an async stream. The stream may also be a `&[u8]` in tests.
     pub fn new(inner: R) -> Self {
+        Self::with_max_body(inner, MAX_RESPONSE_BYTES)
+    }
+
+    /// Wrap an async stream with an explicit response-body cap (the buffered
+    /// client passes `HttpLimits::response_max`; the default stays 512 KiB).
+    pub fn with_max_body(inner: R, max_body: usize) -> Self {
         Self {
             inner,
             buf: Vec::with_capacity(READ_CHUNK),
+            max_body,
         }
     }
 
@@ -167,7 +175,11 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
                 }
                 let head_bytes = self.buf[..pos].to_vec();
                 self.buf.drain(..pos + 4);
-                return parse_head(&head_bytes);
+                let head = parse_head(&head_bytes)?;
+                if head.content_length().is_some_and(|len| len > self.max_body) {
+                    return Err(HttpError::ResponseTooLarge);
+                }
+                return Ok(head);
             }
             if self.buf.len() >= MAX_HEAD_BYTES {
                 return Err(HttpError::HeadTooLarge);
@@ -187,7 +199,7 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
         if head.chunked {
             self.read_chunked(&mut body).await?;
         } else if let Some(len) = head.content_length {
-            if len > MAX_RESPONSE_BYTES {
+            if len > self.max_body {
                 return Err(HttpError::ResponseTooLarge);
             }
             self.read_exact_append(len, &mut body).await?;
@@ -227,7 +239,7 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
 
     async fn read_exact_append(&mut self, len: usize, out: &mut Vec<u8>) -> Result<(), HttpError> {
         let start = out.len();
-        if len > MAX_RESPONSE_BYTES - start {
+        if len > self.max_body.saturating_sub(start) {
             return Err(HttpError::ResponseTooLarge);
         }
         while out.len() - start < len {
@@ -257,7 +269,7 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
         loop {
             if !self.buf.is_empty() {
                 let buf = std::mem::take(&mut self.buf);
-                if out.len() + buf.len() > MAX_RESPONSE_BYTES {
+                if out.len() + buf.len() > self.max_body {
                     return Err(HttpError::ResponseTooLarge);
                 }
                 out.extend_from_slice(&buf);
@@ -269,7 +281,7 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
             if n == 0 {
                 return Ok(());
             }
-            if out.len() + n > MAX_RESPONSE_BYTES {
+            if out.len() + n > self.max_body {
                 return Err(HttpError::ResponseTooLarge);
             }
             out.extend_from_slice(&tmp[..n]);
@@ -312,9 +324,7 @@ impl<R: AsyncRead + Unpin> HttpReader<R> {
                 .map_err(|_| HttpError::MalformedChunk("chunk size not UTF-8"))?;
             let size = u64::from_str_radix(size_str, 16)
                 .map_err(|_| HttpError::MalformedChunk("chunk size overflow"))?;
-            if size > MAX_RESPONSE_BYTES as u64
-                || out.len() as u64 + size > MAX_RESPONSE_BYTES as u64
-            {
+            if size > self.max_body as u64 || out.len() as u64 + size > self.max_body as u64 {
                 return Err(HttpError::ResponseTooLarge);
             }
             if size == 0 {
@@ -430,9 +440,6 @@ fn parse_head(bytes: &[u8]) -> Result<ResponseHead, HttpError> {
                     return Err(HttpError::ResponseTooLarge);
                 }
                 let parsed: usize = trimmed.parse().map_err(|_| HttpError::ResponseTooLarge)?;
-                if parsed > MAX_RESPONSE_BYTES {
-                    return Err(HttpError::ResponseTooLarge);
-                }
                 if let Some(prev) = content_lengths.first() {
                     if *prev != parsed {
                         return Err(HttpError::ConflictingFraming);
@@ -623,6 +630,37 @@ mod tests {
         })
         .unwrap();
         assert_eq!(head.content_length(), Some(MAX_RESPONSE_BYTES));
+    }
+
+    #[test]
+    fn configured_body_limit_allows_large_release_asset_head() {
+        // Updater transport uses a 16 MiB limit; the 512 KiB default stays strict.
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 7408064\r\n\r\n";
+        let head = futures_block_on(async {
+            let mut reader = HttpReader::with_max_body(&raw[..], 16 * 1024 * 1024);
+            reader.read_head().await
+        })
+        .unwrap();
+        assert_eq!(head.content_length(), Some(7_408_064));
+
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 7408064\r\n\r\n";
+        let err = futures_block_on(async {
+            let mut reader = HttpReader::with_max_body(&raw[..], 1024);
+            reader.read_head().await
+        })
+        .unwrap_err();
+        assert_eq!(err, HttpError::ResponseTooLarge);
+
+        // Chunked body reading honours the configured limit too (0xa > 8).
+        let raw =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n";
+        let err = futures_block_on(async {
+            let mut reader = HttpReader::with_max_body(&raw[..], 8);
+            let head = reader.read_head().await.unwrap();
+            reader.read_body(&head).await
+        })
+        .unwrap_err();
+        assert_eq!(err, HttpError::ResponseTooLarge);
     }
 
     #[test]

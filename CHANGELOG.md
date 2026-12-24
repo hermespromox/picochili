@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **fix(updater): large release assets (> 512 KiB) can be downloaded**: the
+  HTTP response reader hard-capped bodies and `Content-Length` at 512 KiB even
+  when the client configured a larger `HttpLimits::response_max`, so
+  `/update` / `update --apply` failed with `network payload too large: HTTP
+  response body exceeds 512 KiB` on the ~7 MiB asset. The reader now honours
+  the client's configured cap (default remains 512 KiB for normal requests;
+  the updater keeps its 16 MiB cap) and the head `Content-Length` check is
+  applied against that configured cap. Verified with a live `update --apply`
+  downloading the published x86-64 v0.3.5 asset (7,408,064 bytes, checksum OK,
+  health check OK).
+
 ## 0.3.5 — 2026-12-24
 
 - **Default tools enabled**: `[tools.terminal]` and `[tools.web]` are now
