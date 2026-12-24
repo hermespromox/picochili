@@ -341,13 +341,26 @@ fn health_check(target: &Path) -> Result<String, String> {
 }
 
 fn health_check_with_timeout(target: &Path, timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(target)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot execute new binary: {e}"))?;
+    // On Linux a freshly renamed binary can briefly report ETXTBSY if a
+    // concurrent writer/executor has not yet released the inode; retry a few
+    // times with a short backoff before failing (observed in CI).
+    let mut spawn_attempts = 0u32;
+    let mut child = loop {
+        match Command::new(target)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(error) if error.raw_os_error() == Some(26) && spawn_attempts < 25 => {
+                spawn_attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(format!("cannot execute new binary: {error}")),
+        }
+    };
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {

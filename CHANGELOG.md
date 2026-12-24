@@ -2,6 +2,11 @@
 
 ## 0.3.6 — 2026-12-24
 
+- **Updater health check robustness**: retries the staged binary `--version`
+  spawn for a short window on Linux `ETXTBSY` (fresh rename race seen in CI)
+  before rolling back, so a flaky exec no longer aborts an otherwise valid
+  update.
+
 - **fix(updater): large release assets (> 512 KiB) can be downloaded**: the
   HTTP response reader hard-capped bodies and `Content-Length` at 512 KiB even
   when the client configured a larger `HttpLimits::response_max`, so
