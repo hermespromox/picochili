@@ -551,11 +551,13 @@ fn render_config(answers: &Answers, output: &Path) -> String {
     out.push_str("storage_mib = 4\n");
     if answers.web_enabled {
         out.push_str("\n[tools.web]\nenabled = true\nsearch = \"none\"\n");
+    } else {
+        out.push_str("\n[tools.web]\nenabled = false\n");
     }
     if answers.terminal_enabled {
-        out.push_str(
-            "\n[tools.terminal]\nenabled = true\nallow_commands = [\"echo\", \"printf\"]\n",
-        );
+        out.push_str("\n[tools.terminal]\nenabled = true\nshell = true\n");
+    } else {
+        out.push_str("\n[tools.terminal]\nenabled = false\nshell = false\n");
     }
     if answers.ssh_enabled {
         out.push_str("\n[tools.ssh]\nenabled = true\n");

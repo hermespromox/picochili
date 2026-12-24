@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Default tools enabled**: `[tools.terminal]` and `[tools.web]` are now
+  enabled by default (`shell = true` for terminal; every terminal call still
+  requires owner approval, workspace-confined cwd, cleared env, timeout and
+  output cap; `web_fetch`/`web_search` keep the SSRF guard). Existing configs
+  keep explicit `enabled = false`. `picochili setup` writes explicit
+  `enabled = true/false` for both sections so setup answers are preserved.
+
 ## 0.3.4 — 2026-12-24
 
 - **`/update` now updates**: Telegram/generic channels and TUI `/update`

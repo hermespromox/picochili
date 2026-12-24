@@ -1550,7 +1550,7 @@ impl Default for SubagentConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebToolsConfig {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub search: WebSearchKind,
@@ -1573,7 +1573,7 @@ pub struct WebToolsConfig {
 impl Default for WebToolsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             search: WebSearchKind::None,
             searxng_url: None,
             brave_api_key_file: None,
@@ -1590,7 +1590,7 @@ impl Default for WebToolsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalToolsConfig {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub allow_commands: Vec<String>,
@@ -1604,19 +1604,19 @@ pub struct TerminalToolsConfig {
     /// redirection, expansion) instead of the argv allowlist. Still requires
     /// `enabled = true` and owner approval, workspace-confined cwd, cleared
     /// environment, timeout and bounded output.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub shell: bool,
 }
 
 impl Default for TerminalToolsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             allow_commands: Vec::new(),
             timeout_secs: default_terminal_timeout_secs(),
             max_output_bytes: default_terminal_max_output_bytes(),
             cwd_subdir: None,
-            shell: false,
+            shell: true,
         }
     }
 }
@@ -3623,9 +3623,9 @@ chat_id = 123456789
     }
 
     #[test]
-    fn tools_sections_default_disabled_with_stable_defaults() {
+    fn tools_sections_default_enabled_with_stable_defaults() {
         let config = Config::parse_str(VALID_EXAMPLE).unwrap();
-        assert!(!config.tools.web.enabled);
+        assert!(config.tools.web.enabled);
         assert_eq!(config.tools.web.search, WebSearchKind::None);
         assert_eq!(config.tools.web.search.as_str(), "none");
         assert!(config.tools.web.searxng_url.is_none());
@@ -3636,12 +3636,12 @@ chat_id = 123456789
         assert_eq!(config.tools.web.max_text_bytes, 16_384);
         assert!(!config.tools.web.allow_private);
 
-        assert!(!config.tools.terminal.enabled);
+        assert!(config.tools.terminal.enabled);
         assert!(config.tools.terminal.allow_commands.is_empty());
         assert_eq!(config.tools.terminal.timeout_secs, 30);
         assert_eq!(config.tools.terminal.max_output_bytes, 16_384);
         assert!(config.tools.terminal.cwd_subdir.is_none());
-        assert!(!config.tools.terminal.shell);
+        assert!(config.tools.terminal.shell);
 
         assert!(!config.tools.ssh.enabled);
         assert!(config.tools.ssh.known_hosts_file.is_none());

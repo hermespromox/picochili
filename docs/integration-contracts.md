@@ -567,9 +567,9 @@ impl pico_agent::ToolExecutor for WebTools { /* specs + execute */ }
 
 New `crates/pico-tools/src/terminal.rs` (exported `pub mod terminal;`), sync, no new deps:
 ```rust
-pub struct TerminalConfig { pub enabled: bool /*false*/, pub allow_commands: Vec<String> /*empty = deny all*/,
+pub struct TerminalConfig { pub enabled: bool /*true*/, pub allow_commands: Vec<String> /*empty = deny all*/,
     pub timeout_secs: u64 /*30*/, pub max_output_bytes: usize /*16384*/, pub cwd_subdir: Option<String>,
-    pub shell: bool /*false; opt-in `/bin/sh -c` mode, pipes/redirects allowed, allowlist not consulted*/ }
+    pub shell: bool /*true; `/bin/sh -c` mode, pipes/redirects allowed, allowlist not consulted*/ }
 pub struct TerminalTool { /* root: PathBuf, config */ }
 impl TerminalTool { pub fn new(workspace_root: PathBuf, config: TerminalConfig) -> Self; }
 impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ }
@@ -586,7 +586,7 @@ impl pico_agent::ToolExecutor for TerminalTool { /* spec "terminal", execute */ 
   wait on timeout (poll with short sleeps; capture in reader threads bounded to
   `max_output_bytes + 1` so a chatty child cannot exhaust memory; on timeout report
   `timed_out: true`).
-- Shell mode (`[tools.terminal] shell = true`, disabled by default): runs
+- Shell mode (`[tools.terminal] shell = true`, default; set `shell = false` for the allowlist): runs
   `/bin/sh -c <command>` (pipes, redirections, expansion, `&&`); `allow_commands`
   is not consulted but `enabled`, workspace-confined cwd, cleared env, timeout,
   bounded output and the owner-approval gate all still apply. Intended for
