@@ -81,7 +81,7 @@ picochili update --check --version v0.2.2        # explicit release tag
 |---|---|
 | Stripped **minimal** release (CI size gates), x86-64 | `<= 7 MiB` (7,340,032 bytes), measured actual bytes |
 | Stripped **minimal** release (CI size gates), ARMv7 | `<= 6 MiB` (6,291,456 bytes), measured actual bytes |
-| Default-profile release **asset** (what `install.sh`/updates download), x86-64 | `<= 8 MiB` (8,388,608 bytes), measured actual bytes (v0.3.4 asset: 7,412,160 bytes) |
+| Default-profile release **asset** (what `install.sh`/updates download), x86-64 | `<= 8 MiB` (8,388,608 bytes), measured actual bytes (v0.3.5 asset: 7,408,064 bytes) |
 | Default-profile release **asset**, ARMv7 | `<= 7 MiB` (7,340,032 bytes), measured actual bytes |
 | Other cross targets (aarch64, riscv64) | reported and checksummed; no fixed budget (documented exception) |
 | Minimal idle daemon RSS on the 64 MiB no-swap QEMU harness | median and peak `<= 6 MiB` across `>= 3` runs; each run must show `run_rc=0`, a live daemon RSS sample and a clean SIGTERM exit |
