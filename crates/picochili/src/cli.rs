@@ -2136,6 +2136,7 @@ search = "brave"
 brave_api_key_file = "/nonexistent/picochili/secrets/brave-api-key"
 [tools.terminal]
 enabled = true
+shell = false
 allow_commands = ["touch", "printf"]
 "#;
         let config = Config::parse_str(example).unwrap();
@@ -2160,13 +2161,16 @@ allow_commands = ["touch", "printf"]
         assert_eq!(value["tools"]["terminal"]["commands"], 2);
         assert!(!json_lines[0].contains("brave-api-key"));
 
-        // Default configuration reports both tool sections as disabled.
+        // Default configuration reports web/terminal enabled (shell mode) and ssh disabled.
         let base = example.split("[tools.web]").next().unwrap();
-        let disabled = Config::parse_str(base).unwrap();
-        let lines = doctor_report(&disabled, Path::new("/tmp/config.toml"), false);
+        let defaults = Config::parse_str(base).unwrap();
+        let lines = doctor_report(&defaults, Path::new("/tmp/config.toml"), false);
         let joined = lines.join("\n");
-        assert!(joined.contains("tools.web: disabled"), "{joined}");
-        assert!(joined.contains("tools.terminal: disabled"), "{joined}");
+        assert!(joined.contains("tools.web: enabled"), "{joined}");
+        assert!(
+            joined.contains("tools.terminal: enabled shell=true"),
+            "{joined}"
+        );
         assert!(joined.contains("tools.ssh: disabled"), "{joined}");
     }
 

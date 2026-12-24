@@ -1432,6 +1432,17 @@ storage_mib = 4
                 .collect()
         };
 
+        // Enabled by default since 0.3.5 (still owner-approval gated).
+        let enabled = tool_names(&config);
+        for expected in ["web_fetch", "web_search", "terminal"] {
+            assert!(
+                enabled.iter().any(|n| n == expected),
+                "missing default tool {expected} in {enabled:?}"
+            );
+        }
+
+        config.tools.web.enabled = false;
+        config.tools.terminal.enabled = false;
         let disabled = tool_names(&config);
         for absent in ["web_fetch", "web_search", "terminal"] {
             assert!(
@@ -1442,19 +1453,21 @@ storage_mib = 4
 
         config.tools.web.enabled = true;
         config.tools.terminal.enabled = true;
+        config.tools.terminal.shell = false;
         config.tools.terminal.allow_commands = vec!["touch".to_string()];
-        let enabled = tool_names(&config);
+        let reenabled = tool_names(&config);
         for expected in ["web_fetch", "web_search", "terminal"] {
             assert!(
-                enabled.iter().any(|n| n == expected),
-                "missing tool {expected} in {enabled:?}"
+                reenabled.iter().any(|n| n == expected),
+                "missing tool {expected} in {reenabled:?}"
             );
         }
 
         // Disabled tools still refuse execution if called directly.
-        let mut tools =
-            build_agent_tools(&summary_config(tmp.path(), 4096), &paths, WriteGate::Denied)
-                .unwrap();
+        let mut off = summary_config(tmp.path(), 4096);
+        off.tools.web.enabled = false;
+        off.tools.terminal.enabled = false;
+        let mut tools = build_agent_tools(&off, &paths, WriteGate::Denied).unwrap();
         let outcome = pico_agent::ToolExecutor::execute(
             &mut tools,
             "terminal",
