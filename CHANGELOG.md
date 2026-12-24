@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.4 — 2026-12-24
 
 - **`/update` now updates**: Telegram/generic channels and TUI `/update`
   apply the latest release when a newer one exists (same verified apply as
