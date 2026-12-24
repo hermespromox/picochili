@@ -583,44 +583,105 @@ pub fn check_summary_for_chat() -> String {
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
     match check_for_update(&HttpsTransport, &base, None, &current) {
         Ok(report) => format!(
-            "update check: {} ({}) — {}; run `picochili update --apply` on the host to upgrade explicitly",
+            "update check: {} ({}) — {}",
             report.asset,
             report.tag,
             if report.update_available {
-                "update available"
+                "update available; run `/update apply` (or `picochili update --apply` on the host)"
             } else {
-                "up-to-date"
+                "up-to-date, nothing to do"
             }
         ),
         Err(error) => format!("update check failed: {error} (system not modified)"),
     }
 }
 
-/// Chat `/update apply`: check first and only download/replace when a newer
-/// asset is published. Explicit owner action; still verifies checksum, keeps
-/// the previous binary and rolls back on health-check failure.
-pub fn apply_summary(transport: &dyn UpdateTransport, base: &str, target: &Path) -> String {
-    match check_for_update(transport, base, None, target) {
-        Ok(report) if !report.update_available => format!(
-            "update: {} ({}) — up-to-date, nothing changed",
-            report.asset, report.tag
-        ),
-        Ok(report) => match apply_update(transport, base, None, target) {
-            Ok(applied) => format!(
-                "updated: {} ({} -> {}, sha256 {})\nprevious binary preserved: {}\nrestart the daemon/service to hand off to the new binary",
-                applied.target.display(),
-                report.tag,
-                applied.health,
-                applied.sha256,
-                applied.previous.display()
-            ),
-            Err(error) => format!("update failed: {error}"),
-        },
-        Err(error) => format!("update check failed: {error} (system not modified)"),
+/// Set once a verified apply replaced the running binary in this process.
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Woken after a chat `/update` reply had time to leave the outbox; the daemon
+/// then shuts down cleanly and the CLI re-execs the new binary with the same
+/// PID/argv (like Hermes restarting its gateway on the updated code).
+pub static RESTART_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Whether the running daemon should re-exec the freshly installed binary.
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Schedule a graceful in-place restart shortly after the current reply is
+/// returned to the outbox. Safe to call only inside a Tokio runtime.
+pub fn schedule_restart_after_reply() {
+    RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        RESTART_NOTIFY.notify_waiters();
+    });
+}
+
+/// Re-exec the current binary with the original arguments/environment.
+/// On Unix this keeps the PID, cgroup and service unit, so the daemon comes
+/// back on the new code without systemd/launchd privileges. Never returns on
+/// success.
+pub fn exec_self() -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe().map_err(|error| format!("restart failed: {error}"))?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new(&exe).args(&args).exec();
+        Err(format!("restart failed: {error}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (exe, args);
+        Err("restart failed: in-place restart is only supported on Unix".to_string())
     }
 }
 
-/// Chat `/update apply` wrapper used by the daemon and TUI.
+/// Chat `/update apply`: check first and only download/replace when a newer
+/// asset is published. Explicit owner action; still verifies checksum, keeps
+/// the previous binary and rolls back on health-check failure.
+/// Returns the reply text and whether the binary on disk was replaced.
+pub fn apply_summary_with_status(
+    transport: &dyn UpdateTransport,
+    base: &str,
+    target: &Path,
+) -> (String, bool) {
+    match check_for_update(transport, base, None, target) {
+        Ok(report) if !report.update_available => (
+            format!(
+                "update: {} ({}) — up-to-date, nothing changed",
+                report.asset, report.tag
+            ),
+            false,
+        ),
+        Ok(report) => match apply_update(transport, base, None, target) {
+            Ok(applied) => (
+                format!(
+                    "updated: {} ({} -> {}, sha256 {})\nprevious binary preserved: {}",
+                    applied.target.display(),
+                    report.tag,
+                    applied.health,
+                    applied.sha256,
+                    applied.previous.display()
+                ),
+                true,
+            ),
+            Err(error) => (format!("update failed: {error}"), false),
+        },
+        Err(error) => (
+            format!("update check failed: {error} (system not modified)"),
+            false,
+        ),
+    }
+}
+
+pub fn apply_summary(transport: &dyn UpdateTransport, base: &str, target: &Path) -> String {
+    apply_summary_with_status(transport, base, target).0
+}
+
+/// Chat `/update` wrapper used by the TUI (does not restart the TUI).
 pub fn apply_summary_for_chat() -> String {
     let current = std::env::current_exe().ok();
     let Some(current) = current else {
@@ -630,7 +691,36 @@ pub fn apply_summary_for_chat() -> String {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-    apply_summary(&HttpsTransport, &base, &current)
+    let (text, updated) = apply_summary_with_status(&HttpsTransport, &base, &current);
+    if updated {
+        format!("{text}\nrestart the daemon/service to hand off to the new binary")
+    } else {
+        text
+    }
+}
+
+/// Daemon-facing wrapper: returns the reply and whether to self-restart.
+pub fn apply_summary_for_daemon() -> (String, bool) {
+    let current = std::env::current_exe().ok();
+    let Some(current) = current else {
+        return (
+            "update unavailable: cannot locate current executable".to_string(),
+            false,
+        );
+    };
+    let base = std::env::var(BASE_URL_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    let (text, updated) = apply_summary_with_status(&HttpsTransport, &base, &current);
+    if updated {
+        (
+            format!("{text}\nrestarting daemon on the new binary (same pid/args)…"),
+            true,
+        )
+    } else {
+        (text, false)
+    }
 }
 
 #[cfg(test)]
@@ -877,11 +967,16 @@ mod tests {
         assert!(!tmp.path().join("picochili.previous").exists());
 
         let (transport, _) = fake_for(&target, "echo picochili 0.9.10");
-        let applied = apply_summary(&transport, "https://example.invalid/releases", &target);
+        let (applied, updated) =
+            apply_summary_with_status(&transport, "https://example.invalid/releases", &target);
+        assert!(updated, "{applied}");
         assert!(applied.contains("updated:"), "{applied}");
         assert!(applied.contains("0.9.10"), "{applied}");
-        assert!(applied.contains("restart the daemon"), "{applied}");
         assert!(fs::read_to_string(&target).unwrap().contains("0.9.10"));
+        let (same, updated_again) =
+            apply_summary_with_status(&transport, "https://example.invalid/releases", &target);
+        assert!(!updated_again, "{same}");
+        assert!(same.contains("up-to-date"), "{same}");
     }
 
     #[cfg(unix)]

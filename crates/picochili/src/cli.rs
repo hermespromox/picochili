@@ -947,8 +947,14 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
             let path = crate::paths::resolve_config_path(config.as_deref());
             run_auto_migration(&path);
             let cfg = Config::load(&path).map_err(config_cli_error)?;
-            crate::daemon::run(cfg, &path)
-                .map_err(|error| CliError::new(error.exit, error.kind, error.message))
+            let lines = crate::daemon::run(cfg, &path)
+                .map_err(|error| CliError::new(error.exit, error.kind, error.message))?;
+            if crate::update::restart_requested() {
+                return crate::update::exec_self().map_err(|message| {
+                    CliError::new(ExitCode::StorageRecovery, "update", message)
+                });
+            }
+            Ok(lines)
         }
         Command::Status { config, json } => crate::status::status_lines(config.as_deref(), *json)
             .map_err(|error| match error {

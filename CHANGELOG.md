@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`/update` now updates**: Telegram/generic channels and TUI `/update`
+  apply the latest release when a newer one exists (same verified apply as
+  `/update apply`: checksum, `.previous` backup, atomic replace, health check,
+  rollback); already up-to-date replies `up-to-date, nothing to do`.
+  `/update check` remains read-only. After a successful chat apply, the
+  daemon cleanly shuts down and re-execs the freshly installed binary in place
+  (same PID and argv), so `/version` immediately reports the new release like
+  Hermes; CLI/TUI applies still require a manual restart.
+
 ## 0.3.3 — 2026-12-23
 
 - **Chat `/update apply`**: Telegram/generic channels and the TUI accept

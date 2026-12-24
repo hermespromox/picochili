@@ -55,7 +55,7 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "update",
-        "Check for an update, or apply it with `/update apply` (verified checksum, health check, rollback)",
+        "Update PicoChili if a newer release exists (`/update check` only checks; verified apply with rollback)",
     ),
     ("voice", "Voice replies: /voice on|off|auto"),
     ("send", "Send a workspace file: /send <path>"),

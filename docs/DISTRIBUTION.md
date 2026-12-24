@@ -64,10 +64,13 @@ picochili update --check --version v0.2.2        # explicit release tag
   `https://github.com/hermespromox/picochili/releases`
   (`PICOCHILI_UPDATE_BASE_URL` / `--base-url` override only with HTTPS).
 * **Chat `/update`** (Telegram and generic channels) and the TUI `/update`
-  command perform the read-only check by default; `/update apply` is an
-  explicit owner action that runs the same verified apply (checksum,
-  `<name>.previous` backup, atomic replace, `--version` health check, rollback
-  on failure). Restarting the service after an apply is a manual handoff.
+  command update to the latest release when one exists (verified apply:
+  checksum, `<name>.previous` backup, atomic replace, `--version` health check,
+  rollback on failure; nothing happens when already up-to-date). `/update check`
+  is the read-only variant. After a successful chat apply the daemon sends its
+  reply, shuts down cleanly and re-execs the new binary in place (same PID/argv,
+  no systemd/sudo required); CLI/TUI applies still need a manual service
+  restart.
 
 ## Reproducible memory/size regression gates
 

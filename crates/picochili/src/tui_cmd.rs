@@ -257,12 +257,12 @@ impl ChatBackend for TuiBackend {
             let _ = parts.next();
             let arg = parts.next().unwrap_or("");
             if parts.next().is_some() {
-                return Err("usage: /update [apply|--check]".to_string());
+                return Err("usage: /update [check|apply]".to_string());
             }
             return match arg.to_ascii_lowercase().as_str() {
-                "" | "--check" | "check" => Ok(crate::update::check_summary_for_chat()),
-                "apply" | "--apply" => Ok(crate::update::apply_summary_for_chat()),
-                _ => Err("usage: /update [apply|--check]".to_string()),
+                "--check" | "check" => Ok(crate::update::check_summary_for_chat()),
+                "" | "apply" | "--apply" => Ok(crate::update::apply_summary_for_chat()),
+                _ => Err("usage: /update [check|apply]".to_string()),
             };
         }
         let (approve, id) = parse_approval_command(command)?;
