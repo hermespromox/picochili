@@ -1159,16 +1159,28 @@ impl TelegramHandler for DaemonTelegramHandler {
                     ("tasks:command".to_string(), reply)
                 }
                 Command::Update { apply } => {
-                    let summary = if apply {
-                        crate::update::apply_summary_for_chat as fn() -> String
-                    } else {
-                        crate::update::check_summary_for_chat
-                    };
-                    let text = tokio::task::spawn_blocking(summary)
+                    let text = if apply {
+                        let (text, updated) = tokio::task::spawn_blocking(
+                            crate::update::apply_summary_for_daemon,
+                        )
                         .await
                         .unwrap_or_else(|error| {
-                            format!("update failed: {error} (system not modified)")
+                            (
+                                format!("update failed: {error} (system not modified)"),
+                                false,
+                            )
                         });
+                        if updated {
+                            crate::update::schedule_restart_after_reply();
+                        }
+                        text
+                    } else {
+                        tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                            .await
+                            .unwrap_or_else(|error| {
+                                format!("update check failed: {error} (system not modified)")
+                            })
+                    };
                     ("control:update".to_string(), text)
                 }
                 Command::ToolsList => ("control:tools".to_string(), broker.tools_report(None)),
@@ -2042,16 +2054,28 @@ impl ChatHandler for DaemonChatHandler {
                     }
                 }
                 Command::Update { apply } => {
-                    let summary = if apply {
-                        crate::update::apply_summary_for_chat as fn() -> String
-                    } else {
-                        crate::update::check_summary_for_chat
-                    };
-                    tokio::task::spawn_blocking(summary)
+                    if apply {
+                        let (text, updated) = tokio::task::spawn_blocking(
+                            crate::update::apply_summary_for_daemon,
+                        )
                         .await
                         .unwrap_or_else(|error| {
-                            format!("update failed: {error} (system not modified)")
-                        })
+                            (
+                                format!("update failed: {error} (system not modified)"),
+                                false,
+                            )
+                        });
+                        if updated {
+                            crate::update::schedule_restart_after_reply();
+                        }
+                        text
+                    } else {
+                        tokio::task::spawn_blocking(crate::update::check_summary_for_chat)
+                            .await
+                            .unwrap_or_else(|error| {
+                                format!("update check failed: {error} (system not modified)")
+                            })
+                    }
                 }
                 Command::ToolsList => broker.tools_report(None),
                 Command::ToolsShow { name } => broker.tools_report(Some(&name)),
@@ -3960,6 +3984,8 @@ fn build_telegram_bot(config: &Config) -> Result<Option<Bot>, DaemonError> {
 
 async fn wait_for_shutdown() {
     let ctrl_c = tokio::signal::ctrl_c();
+    let restart = crate::update::RESTART_NOTIFY.notified();
+    tokio::pin!(restart);
     #[cfg(unix)]
     {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -3967,16 +3993,23 @@ async fn wait_for_shutdown() {
                 tokio::select! {
                     _ = ctrl_c => {}
                     _ = term.recv() => {}
+                    _ = &mut restart => {}
                 }
             }
             Err(_) => {
-                let _ = ctrl_c.await;
+                tokio::select! {
+                    _ = ctrl_c => {}
+                    _ = &mut restart => {}
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = ctrl_c.await;
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = &mut restart => {}
+        }
     }
 }
 

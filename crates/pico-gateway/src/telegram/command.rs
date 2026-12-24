@@ -524,8 +524,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "update",
         aliases: &[],
-        usage: "[apply|check]",
-        help: "Check for an update, or apply it with `/update apply` (verified checksum, health check, rollback)",
+        usage: "[check|apply]",
+        help: "Update PicoChili if a newer release exists (`/update check` only checks; verified apply with rollback)",
         capability: CommandCapability::Core,
         handler: CommandHandler::Update,
     },
@@ -989,10 +989,8 @@ pub fn parse_command(text: &str) -> Option<Command> {
             let sub = parts.next().unwrap_or("").to_ascii_lowercase();
             let extra = parts.next();
             match (sub.as_str(), extra) {
-                ("", None) | ("check", None) | ("--check", None) => {
-                    Command::Update { apply: false }
-                }
-                ("apply", None) | ("--apply", None) => Command::Update { apply: true },
+                ("", None) | ("apply", None) | ("--apply", None) => Command::Update { apply: true },
+                ("check", None) | ("--check", None) => Command::Update { apply: false },
                 _ => Command::Unknown("update".to_string()),
             }
         }
@@ -1157,7 +1155,7 @@ mod tests {
     fn parse_update_check_and_apply() {
         assert_eq!(
             parse_command("/update"),
-            Some(Command::Update { apply: false })
+            Some(Command::Update { apply: true })
         );
         assert_eq!(
             parse_command("/update@mybot --check"),
