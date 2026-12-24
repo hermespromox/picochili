@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.6 — 2026-12-24
 
 - **fix(updater): large release assets (> 512 KiB) can be downloaded**: the
   HTTP response reader hard-capped bodies and `Content-Length` at 512 KiB even
