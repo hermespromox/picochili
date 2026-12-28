@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use pico_gateway::telegram::{parse_command, Command};
 use picochili::aidv_mode::{
-    apply_phase_model, get_mode, mode_reply, parse_model_spec, phase_model_label,
-    resolve_phase_model, set_mode, AidvMode, AidvPhase, FEATURE_MODE_REQUIRED, MODE_USAGE,
+    apply_phase_model, apply_phase_model_for, clear_phase_override, get_mode, get_phase_override,
+    mode_reply, parse_model_spec, phase_model_label, resolve_phase_model, resolve_phase_model_for,
+    set_mode, set_phase_override, AidvMode, AidvPhase, FEATURE_MODE_REQUIRED, MODE_USAGE,
 };
 use picochili::config::Config;
 
@@ -307,4 +308,252 @@ fn gateway_parses_mode_command_forms() {
             args: "aidv".to_string()
         })
     );
+}
+
+#[test]
+fn phase_override_is_isolated_by_conversation_and_phase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+
+    // Fichier absent → None.
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        None
+    );
+
+    // Deux chats du même triplet de base : valeurs distinctes.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openrouter/ask-1")
+        .unwrap();
+    set_phase_override(&data, "alice", "chat-2", "/repo/a", AidvPhase::Ask, "openai-compatible/ask-2")
+        .unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        Some("openrouter/ask-1".to_string())
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-2", "/repo/a", AidvPhase::Ask),
+        Some("openai-compatible/ask-2".to_string())
+    );
+
+    // Même chat, deux phases : valeurs distinctes, les autres phases restent vides.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do, "do-model").unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        Some("openrouter/ask-1".to_string())
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do),
+        Some("do-model".to_string())
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Itemize),
+        None
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Verify),
+        None
+    );
+
+    // Autre dépôt / autre owner : isolés aussi.
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/b", AidvPhase::Ask),
+        None
+    );
+    assert_eq!(
+        get_phase_override(&data, "bob", "chat-1", "/repo/a", AidvPhase::Ask),
+        None
+    );
+
+    // Phases : as_str/parse aller-retour.
+    for phase in AidvPhase::ALL {
+        assert_eq!(AidvPhase::parse(phase.as_str()), Some(phase));
+    }
+    assert_eq!(AidvPhase::parse("ASK"), Some(AidvPhase::Ask));
+    assert_eq!(AidvPhase::parse("nope"), None);
+}
+
+#[test]
+fn phase_override_persists_in_models_json_and_preserves_other_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openrouter/ask-1")
+        .unwrap();
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do, "do-model").unwrap();
+    set_phase_override(&data, "alice", "chat-2", "/repo/a", AidvPhase::Verify, "verify-model")
+        .unwrap();
+
+    // Relecture directe du fichier JSON sur disque.
+    let raw = std::fs::read_to_string(data.join("aidv").join("models.json")).unwrap();
+    let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
+    assert_eq!(map.len(), 3);
+    assert_eq!(map["alice|chat-1|/repo/a|ask"], "openrouter/ask-1");
+    assert_eq!(map["alice|chat-1|/repo/a|do"], "do-model");
+    assert_eq!(map["alice|chat-2|/repo/a|verify"], "verify-model");
+
+    // Écraser une clé ne touche pas les autres.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "other/ask-2").unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        Some("other/ask-2".to_string())
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do),
+        Some("do-model".to_string())
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-2", "/repo/a", AidvPhase::Verify),
+        Some("verify-model".to_string())
+    );
+
+    // Fichier corrompu → None (pas de panique).
+    std::fs::write(data.join("aidv").join("models.json"), b"{not json").unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        None
+    );
+}
+
+#[test]
+fn phase_override_rejects_invalid_spec_without_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let path = data.join("aidv").join("models.json");
+
+    // Rejet des specs vides ou mal formées sur un répertoire neuf : aucun fichier créé.
+    for bad in ["", "   ", "/model", "provider/"] {
+        assert!(
+            set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, bad).is_err(),
+            "spec `{bad}` doit être rejetée"
+        );
+    }
+    assert!(!path.exists());
+
+    // Rejet sur un fichier existant : la valeur précédente reste intacte.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openrouter/ask-1")
+        .unwrap();
+    assert!(
+        set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "").is_err()
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        Some("openrouter/ask-1".to_string())
+    );
+}
+
+#[test]
+fn phase_override_clear_removes_key_and_is_ok_when_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+
+    // Clé absente (fichier absent) → Ok.
+    clear_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask).unwrap();
+    assert!(!data.join("aidv").join("models.json").exists());
+
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openrouter/ask-1")
+        .unwrap();
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do, "do-model").unwrap();
+
+    // Clé absente (fichier présent) → Ok sans toucher aux autres.
+    clear_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Verify).unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do),
+        Some("do-model".to_string())
+    );
+
+    // Clear effectif → None, les autres clés restent.
+    clear_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask).unwrap();
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        None
+    );
+    assert_eq!(
+        get_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do),
+        Some("do-model".to_string())
+    );
+}
+
+#[test]
+fn resolve_phase_model_for_gives_priority_to_conversation_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let config = test_config(
+        "\n[aidv.models]\nask = \"openrouter/config-ask\"\nitemize = \"itemize-config\"\ndo = \"do-config\"\n",
+    );
+
+    // Override conversation présent : il gagne sur la config.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openai-compatible/conv-ask")
+        .unwrap();
+    assert_eq!(
+        resolve_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        Some((Some("openai-compatible".to_string()), "conv-ask".to_string()))
+    );
+    // Un autre chat n'a pas d'override → valeur config.
+    assert_eq!(
+        resolve_phase_model_for(&config, &data, "alice", "chat-2", "/repo/a", AidvPhase::Ask),
+        Some((Some("openrouter".to_string()), "config-ask".to_string()))
+    );
+
+    // Absence d'override sur une phase configurée → valeur config.
+    assert_eq!(
+        resolve_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Itemize),
+        Some((None, "itemize-config".to_string()))
+    );
+
+    // Ni l'un ni l'autre → None (cas d'une phase sans config et sans override).
+    assert_eq!(
+        resolve_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Verify),
+        None
+    );
+
+    // Config sans [aidv.models] et sans override → None.
+    let base = test_config("");
+    assert_eq!(
+        resolve_phase_model_for(&base, &data, "alice", "chat-1", "/repo/a", AidvPhase::Do),
+        None
+    );
+}
+
+#[test]
+fn apply_phase_model_for_uses_conversation_override_when_present() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let config = test_config(
+        "\n[aidv.models]\nask = \"openai-compatible/config-ask\"\ndo = \"openai-compatible/config-do\"\n",
+    );
+
+    // Sans override conversation : comportement identique à apply_phase_model.
+    assert_eq!(
+        apply_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Ask),
+        apply_phase_model(&config, AidvPhase::Ask)
+    );
+    assert_eq!(
+        apply_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Do)
+            .provider
+            .model,
+        "config-do"
+    );
+
+    // Override conversation avec provider correspondant → modèle conversation.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Ask, "openai-compatible/conv-ask")
+        .unwrap();
+    let ask = apply_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Ask);
+    assert_eq!(ask.provider.model, "conv-ask");
+    assert_eq!(ask.provider.kind, "openai-compatible");
+    assert_eq!(ask.provider.base_url, config.provider.base_url);
+
+    // Override sans provider → seul le modèle change.
+    set_phase_override(&data, "alice", "chat-1", "/repo/a", AidvPhase::Do, "conv-do-only").unwrap();
+    let do_phase = apply_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Do);
+    assert_eq!(do_phase.provider.model, "conv-do-only");
+    assert_eq!(do_phase.provider.kind, "openai-compatible");
+
+    // Un autre chat reste sur la config.
+    let other = apply_phase_model_for(&config, &data, "alice", "chat-2", "/repo/a", AidvPhase::Ask);
+    assert_eq!(other.provider.model, "config-ask");
+
+    // Phase sans override ni config → config inchangée.
+    let verify =
+        apply_phase_model_for(&config, &data, "alice", "chat-1", "/repo/a", AidvPhase::Verify);
+    assert_eq!(verify, config);
 }
