@@ -48,6 +48,7 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "aidv",
         "AIDV missions (lecture seule): /aidv list|show|tickets|verify",
     ),
+    ("feature", "ouvrir une mission AIDV en phase Ask"),
     (
         "memory",
         "Owner memory: /memory show|search|add|edit|forget|pending|confirm|reject",
