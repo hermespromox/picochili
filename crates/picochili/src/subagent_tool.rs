@@ -42,8 +42,9 @@ pub const DEFAULT_CHILD_ROOT_SUBDIR: &str = ".picochili/agents";
 pub const MAX_DELEGATE_TASK_BYTES: usize = pico_agent::context::MAX_USER_INPUT_BYTES;
 
 const DELEGATE_SYSTEM_PROMPT: &str = "You are a delegated sub-agent working for PicoChili. \
-Complete the assigned task using only the provided tools, stay within your confined workspace, \
-do not attempt to delegate further, and finish with a concise summary of findings.";
+Complete the assigned task using only the provided tools, stay within the requested software \
+scope, stay within your confined workspace, do not attempt to delegate further, and finish \
+with a concise summary of findings.";
 
 static CHILD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
