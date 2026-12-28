@@ -14,9 +14,9 @@ use crate::cli::AidvCommand;
 /// inconnue.
 pub const AIDV_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA | answer <mission> <question_id> <réponse> | go <mission>";
 
-/// Usage des sous-commandes d'écriture du flux AIDV (`answer`, `go`).
-pub const AIDV_FLOW_USAGE: &str =
-    "usage: /aidv answer <mission> <question_id> <réponse> | /aidv go <mission> [demande]";
+/// Usage des sous-commandes d'écriture du flux AIDV (`answer`, `go`, `draft`,
+/// `confirm`, `reject`, `run`) et des commandes de lecture.
+pub const AIDV_FLOW_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA | report ID | answer <mission> <question_id> <réponse> | go <mission> [demande] | draft <mission> [demande] | confirm <mission> [demande] | reject <mission> [raison] | run <mission>";
 
 /// Action d'écriture du flux AIDV reconnue derrière `/aidv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +32,26 @@ pub enum AidvFlowAction {
         mission_id: String,
         request: String,
     },
-    /// Sous-commande `answer`/`go` mal formée.
+    /// Rédige un brouillon (contrat ou plan) hors journal.
+    Draft {
+        mission_id: String,
+        request: String,
+    },
+    /// Confirme le brouillon courant et écrit la gate correspondante.
+    Confirm {
+        mission_id: String,
+        request: String,
+    },
+    /// Rejette le brouillon courant avec une raison éventuelle.
+    Reject {
+        mission_id: String,
+        reason: String,
+    },
+    /// Exécute les tickets en phase Do (Do parallèle).
+    Run {
+        mission_id: String,
+    },
+    /// Sous-commande du flux mal formée.
     Invalid,
 }
 
@@ -48,11 +67,11 @@ fn take_word(text: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Analyse les arguments de `/aidv` pour les sous-commandes d'écriture.
+/// Analyse les arguments de `/aidv` pour les sous-commandes du flux.
 ///
-/// Retourne `None` si le premier mot n'est ni `answer` ni `go` (la commande
-/// reste alors traitée en lecture seule par [`aidv_text_command`]). Un
-/// `answer`/`go` mal formé retourne `Some(AidvFlowAction::Invalid)`.
+/// Retourne `None` si le premier mot n'est pas une commande du flux (la
+/// commande reste alors traitée en lecture seule par [`aidv_text_command`]).
+/// Une commande du flux mal formée retourne `Some(AidvFlowAction::Invalid)`.
 pub fn parse_aidv_flow(args: &str) -> Option<AidvFlowAction> {
     let (action, rest) = take_word(args)?;
     match action.to_ascii_lowercase().as_str() {
@@ -87,6 +106,51 @@ pub fn parse_aidv_flow(args: &str) -> Option<AidvFlowAction> {
                 })
             }
         }
+        "draft" => {
+            let Some((mission_id, request)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            if mission_id.is_empty() {
+                Some(AidvFlowAction::Invalid)
+            } else {
+                Some(AidvFlowAction::Draft {
+                    mission_id: mission_id.to_string(),
+                    request: request.trim().to_string(),
+                })
+            }
+        }
+        "confirm" => {
+            let Some((mission_id, request)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            if mission_id.is_empty() {
+                Some(AidvFlowAction::Invalid)
+            } else {
+                Some(AidvFlowAction::Confirm {
+                    mission_id: mission_id.to_string(),
+                    request: request.trim().to_string(),
+                })
+            }
+        }
+        "reject" => {
+            let Some((mission_id, reason)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            if mission_id.is_empty() {
+                Some(AidvFlowAction::Invalid)
+            } else {
+                Some(AidvFlowAction::Reject {
+                    mission_id: mission_id.to_string(),
+                    reason: reason.trim().to_string(),
+                })
+            }
+        }
+        "run" => match take_word(rest) {
+            Some((mission_id, "")) if !mission_id.is_empty() => Some(AidvFlowAction::Run {
+                mission_id: mission_id.to_string(),
+            }),
+            _ => Some(AidvFlowAction::Invalid),
+        },
         _ => None,
     }
 }
@@ -212,5 +276,64 @@ mod tests {
                 request: "demande complète".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn parse_aidv_flow_recognizes_gate_and_run_forms() {
+        assert_eq!(parse_aidv_flow("draft"), Some(AidvFlowAction::Invalid));
+        assert_eq!(parse_aidv_flow("confirm"), Some(AidvFlowAction::Invalid));
+        assert_eq!(parse_aidv_flow("reject"), Some(AidvFlowAction::Invalid));
+        assert_eq!(parse_aidv_flow("run"), Some(AidvFlowAction::Invalid));
+        assert_eq!(parse_aidv_flow("run M1 extra"), Some(AidvFlowAction::Invalid));
+
+        assert_eq!(
+            parse_aidv_flow("draft M1"),
+            Some(AidvFlowAction::Draft {
+                mission_id: "M1".to_string(),
+                request: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("draft M1 avec contexte"),
+            Some(AidvFlowAction::Draft {
+                mission_id: "M1".to_string(),
+                request: "avec contexte".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("confirm M1"),
+            Some(AidvFlowAction::Confirm {
+                mission_id: "M1".to_string(),
+                request: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("confirm M1 plus de détails"),
+            Some(AidvFlowAction::Confirm {
+                mission_id: "M1".to_string(),
+                request: "plus de détails".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("reject M1"),
+            Some(AidvFlowAction::Reject {
+                mission_id: "M1".to_string(),
+                reason: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("reject M1 objectif trop vague"),
+            Some(AidvFlowAction::Reject {
+                mission_id: "M1".to_string(),
+                reason: "objectif trop vague".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("run M1"),
+            Some(AidvFlowAction::Run {
+                mission_id: "M1".to_string(),
+            })
+        );
+        assert_eq!(parse_aidv_flow("report M1"), None);
     }
 }

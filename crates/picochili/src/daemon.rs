@@ -604,6 +604,22 @@ fn aidv_repo_label(repo_root: &Path) -> String {
         .to_string()
 }
 
+/// Racine des worktrees AIDV : `config.aidv.worktree_root` s'il est renseigné
+/// (relatif → résolu sous `data_dir`), sinon `<data_dir>/aidv/worktrees`.
+fn aidv_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
+    match config.aidv.worktree_root.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let path = PathBuf::from(raw.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                data_dir.join(path)
+            }
+        }
+        _ => data_dir.join("aidv").join("worktrees"),
+    }
+}
+
 /// Exécute `/feature <demande>` hors du runtime async (le runner modèle est
 /// synchrone) et renvoie le texte destiné au canal.
 async fn aidv_feature_reply(
@@ -665,6 +681,93 @@ async fn aidv_go_reply(
         let service = crate::aidv_flow::build_service(&store_dir, &repo_root, &worktree_root)?;
         let model = crate::aidv_flow::TurnRunnerModel::new(runner);
         crate::aidv_flow::itemize_start(&service, &model, &mission_id, &request)
+    })
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(message)) => format!("erreur AIDV: {message}"),
+        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+    }
+}
+
+/// Exécute `/aidv draft <mission> [demande]` : rédige un brouillon hors journal.
+async fn aidv_draft_reply(
+    data_dir: PathBuf,
+    repo_root: PathBuf,
+    worktree_root: PathBuf,
+    runner: Arc<dyn ReadOnlyTurnRunner>,
+    mission_id: String,
+    request: String,
+) -> String {
+    match tokio::task::spawn_blocking(move || {
+        let store_dir = data_dir.join("aidv");
+        let service = crate::aidv_flow::build_service(&store_dir, &repo_root, &worktree_root)?;
+        let model = crate::aidv_flow::TurnRunnerModel::new(runner);
+        crate::aidv_flow::draft_start(&service, &store_dir, &model, &mission_id, &request)
+    })
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(message)) => format!("erreur AIDV: {message}"),
+        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+    }
+}
+
+/// Exécute `/aidv confirm <mission> [demande]` : enregistre le brouillon.
+async fn aidv_confirm_reply(
+    data_dir: PathBuf,
+    repo_root: PathBuf,
+    worktree_root: PathBuf,
+    runner: Arc<dyn ReadOnlyTurnRunner>,
+    mission_id: String,
+    request: String,
+) -> String {
+    match tokio::task::spawn_blocking(move || {
+        let store_dir = data_dir.join("aidv");
+        let service = crate::aidv_flow::build_service(&store_dir, &repo_root, &worktree_root)?;
+        let model = crate::aidv_flow::TurnRunnerModel::new(runner);
+        crate::aidv_flow::confirm_start(&service, &store_dir, &model, &mission_id, &request)
+    })
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(message)) => format!("erreur AIDV: {message}"),
+        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+    }
+}
+
+/// Exécute `/aidv reject <mission> [raison]` : supprime le brouillon.
+async fn aidv_reject_reply(data_dir: PathBuf, mission_id: String, reason: String) -> String {
+    match tokio::task::spawn_blocking(move || {
+        let store_dir = data_dir.join("aidv");
+        crate::aidv_flow::reject_start(&store_dir, &mission_id, &reason)
+    })
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(message)) => format!("erreur AIDV: {message}"),
+        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+    }
+}
+
+/// Exécute `/aidv run <mission>` : Do parallèle par vagues avec `LlmCoder`.
+async fn aidv_run_reply(
+    data_dir: PathBuf,
+    repo_root: PathBuf,
+    worktree_root: PathBuf,
+    runner: Arc<dyn ReadOnlyTurnRunner>,
+    mission_id: String,
+) -> String {
+    match tokio::task::spawn_blocking(move || {
+        let store_dir = data_dir.join("aidv");
+        let service = crate::aidv_flow::build_service(&store_dir, &repo_root, &worktree_root)?;
+        let model = crate::aidv_flow::TurnRunnerModel::new(runner);
+        crate::aidv_flow::run_start(
+            &service,
+            &model,
+            &mission_id,
+            crate::aidv_flow::AIDV_MAX_ATTEMPTS,
+        )
     })
     .await
     {
@@ -902,7 +1005,25 @@ impl TelegramHandler for DaemonTelegramHandler {
                     120,
                 ))
             });
+        let aidv_gate_config =
+            crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Itemize);
+        let aidv_gate_runner: Arc<dyn ReadOnlyTurnRunner> =
+            self.btw_runner.clone().unwrap_or_else(|| {
+                Arc::new(DaemonTurnRunner::new(
+                    &aidv_gate_config,
+                    &self.paths,
+                    "aidv",
+                    300,
+                ))
+            });
+        let aidv_do_config =
+            crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Do);
+        let aidv_do_runner: Arc<dyn ReadOnlyTurnRunner> =
+            self.btw_runner.clone().unwrap_or_else(|| {
+                Arc::new(DaemonTurnRunner::new(&aidv_do_config, &self.paths, "aidv", 300))
+            });
         let aidv_repo = aidv_repo_root(&self.config);
+        let aidv_worktrees = aidv_worktree_root(&self.config, &data_dir);
         // Identifiant de conversation pour la clé de mode `owner|chat|repo`.
         let chat_key = chat_id.to_string();
         let cron_config = self.config.clone();
@@ -1296,6 +1417,50 @@ impl TelegramHandler for DaemonTelegramHandler {
                                 aidv_itemize_runner.clone(),
                                 mission_id,
                                 request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Draft {
+                            mission_id,
+                            request,
+                        }) => {
+                            aidv_draft_reply(
+                                data_dir.clone(),
+                                aidv_repo.clone(),
+                                aidv_worktrees.clone(),
+                                aidv_gate_runner.clone(),
+                                mission_id,
+                                request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Confirm {
+                            mission_id,
+                            request,
+                        }) => {
+                            aidv_confirm_reply(
+                                data_dir.clone(),
+                                aidv_repo.clone(),
+                                aidv_worktrees.clone(),
+                                aidv_gate_runner.clone(),
+                                mission_id,
+                                request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Reject {
+                            mission_id,
+                            reason,
+                        }) => {
+                            aidv_reject_reply(data_dir.clone(), mission_id, reason).await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Run { mission_id }) => {
+                            aidv_run_reply(
+                                data_dir.clone(),
+                                aidv_repo.clone(),
+                                aidv_worktrees.clone(),
+                                aidv_do_runner.clone(),
+                                mission_id,
                             )
                             .await
                         }
@@ -2278,6 +2443,68 @@ impl ChatHandler for DaemonChatHandler {
                                 runner,
                                 mission_id,
                                 request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Draft {
+                            mission_id,
+                            request,
+                        }) => {
+                            let phase_config = crate::aidv_mode::apply_phase_model(
+                                &config,
+                                crate::aidv_mode::AidvPhase::Itemize,
+                            );
+                            let runner: Arc<dyn ReadOnlyTurnRunner> =
+                                Arc::new(DaemonTurnRunner::new(&phase_config, &paths, "aidv", 300));
+                            aidv_draft_reply(
+                                config.data_dir.clone(),
+                                aidv_repo_root(&config),
+                                aidv_worktree_root(&config, &config.data_dir),
+                                runner,
+                                mission_id,
+                                request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Confirm {
+                            mission_id,
+                            request,
+                        }) => {
+                            let phase_config = crate::aidv_mode::apply_phase_model(
+                                &config,
+                                crate::aidv_mode::AidvPhase::Itemize,
+                            );
+                            let runner: Arc<dyn ReadOnlyTurnRunner> =
+                                Arc::new(DaemonTurnRunner::new(&phase_config, &paths, "aidv", 300));
+                            aidv_confirm_reply(
+                                config.data_dir.clone(),
+                                aidv_repo_root(&config),
+                                aidv_worktree_root(&config, &config.data_dir),
+                                runner,
+                                mission_id,
+                                request,
+                            )
+                            .await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Reject {
+                            mission_id,
+                            reason,
+                        }) => {
+                            aidv_reject_reply(config.data_dir.clone(), mission_id, reason).await
+                        }
+                        Some(crate::aidv_telegram::AidvFlowAction::Run { mission_id }) => {
+                            let phase_config = crate::aidv_mode::apply_phase_model(
+                                &config,
+                                crate::aidv_mode::AidvPhase::Do,
+                            );
+                            let runner: Arc<dyn ReadOnlyTurnRunner> =
+                                Arc::new(DaemonTurnRunner::new(&phase_config, &paths, "aidv", 300));
+                            aidv_run_reply(
+                                config.data_dir.clone(),
+                                aidv_repo_root(&config),
+                                aidv_worktree_root(&config, &config.data_dir),
+                                runner,
+                                mission_id,
                             )
                             .await
                         }
