@@ -187,6 +187,14 @@ pub enum Command {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
+    /// Read-only inspection of AIDV missions (`aidv list|show|tickets|verify`).
+    Aidv {
+        /// Root directory of the mission store (default: `<data_dir>/aidv`).
+        #[arg(long, global = true)]
+        store: Option<PathBuf>,
+        #[command(subcommand)]
+        command: AidvCommand,
+    },
     /// Safe opt-in upgrade check/apply/rollback (never automatic).
     Update {
         /// Check published checksum against the installed binary (no writes).
@@ -386,6 +394,31 @@ pub enum WorkflowCommand {
     },
     Remove {
         id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AidvCommand {
+    /// List missions present in the journal.
+    List,
+    /// Show a mission's state, phase, contract revision and counts.
+    Show {
+        /// Mission identifier.
+        mission_id: String,
+    },
+    /// Show a mission's tickets: state, dependencies, criteria, attempt.
+    Tickets {
+        /// Mission identifier.
+        mission_id: String,
+    },
+    /// Replay evidence for a candidate SHA and print the decision (read-only).
+    ///
+    /// Exit code 0 when the decision is `Verified`, non-zero (3) otherwise.
+    Verify {
+        /// Mission identifier.
+        mission_id: String,
+        /// Candidate commit SHA to verify.
+        sha: String,
     },
 }
 
@@ -1426,6 +1459,28 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 WorkflowCommand::Remove { id } => crate::workflow_cli::remove(&paths, id),
             };
             result.map_err(workflow_cli_error)
+        }
+        Command::Aidv { store, command } => {
+            let outcome = crate::aidv_cli::execute_aidv(command, store.as_deref());
+            if outcome.exit_code == ExitCode::Ok.as_i32() {
+                Ok(outcome.stdout.lines().map(str::to_string).collect())
+            } else {
+                let (exit, kind, message) = match outcome.exit_code {
+                    code if code == ExitCode::UsageConfig.as_i32() => {
+                        (ExitCode::UsageConfig, "usage", outcome.stderr)
+                    }
+                    code if code == ExitCode::Policy.as_i32() => {
+                        let message = if outcome.stderr.is_empty() {
+                            "vérification non concluante; aucun état modifié".to_string()
+                        } else {
+                            outcome.stderr
+                        };
+                        (ExitCode::Policy, "aidv", message)
+                    }
+                    _ => (ExitCode::StorageRecovery, "storage", outcome.stderr),
+                };
+                Err(CliError::new(exit, kind, message).with_stdout(outcome.stdout))
+            }
         }
         Command::Update {
             check,
