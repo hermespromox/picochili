@@ -1,5 +1,5 @@
 //! Tests de parsing clap et tests fonctionnels de la CLI `picochili aidv`
-//! (lecture seule : list / show / tickets / verify).
+//! (lecture seule : list / show / tickets / verify / report).
 
 use std::path::{Path, PathBuf};
 
@@ -190,6 +190,34 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
         other => panic!("commande inattendue: {other:?}"),
     }
 
+    // report M17 → mission_id M17, sha absent par défaut.
+    let cli = Cli::try_parse_from(["picochili", "aidv", "report", "M17"]).expect("report M17");
+    match cli.command {
+        Command::Aidv {
+            store,
+            command: AidvCommand::Report { mission_id, sha },
+        } => {
+            assert!(store.is_none());
+            assert_eq!(mission_id, "M17");
+            assert_eq!(sha, None);
+        }
+        other => panic!("commande inattendue: {other:?}"),
+    }
+
+    // report M17 --sha abc → sha optionnel fixé.
+    let cli = Cli::try_parse_from(["picochili", "aidv", "report", "M17", "--sha", "abc"])
+        .expect("report M17 --sha abc");
+    match cli.command {
+        Command::Aidv {
+            command: AidvCommand::Report { mission_id, sha },
+            ..
+        } => {
+            assert_eq!(mission_id, "M17");
+            assert_eq!(sha.as_deref(), Some("abc"));
+        }
+        other => panic!("commande inattendue: {other:?}"),
+    }
+
     assert!(Cli::try_parse_from(["picochili", "aidv", "inconnue"]).is_err());
     assert!(Cli::try_parse_from(["picochili", "aidv", "verify", "M1"]).is_err());
 }
@@ -361,6 +389,118 @@ fn verify_is_read_only_and_leaves_journal_unchanged() {
         .replay(MISSION_ID)
         .unwrap();
     assert_eq!(record.state, MissionState::Verified);
+}
+
+#[test]
+fn report_displays_mission_state_tickets_decision_and_delivery() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_fixture_store(tmp.path());
+
+    let outcome = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: MISSION_ID.to_string(),
+            sha: None,
+        },
+        Some(tmp.path()),
+    );
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
+    let stdout = &outcome.stdout;
+    assert!(stdout.contains("Mission: M1"), "{stdout}");
+    assert!(stdout.contains("État: Verified"), "{stdout}");
+    assert!(stdout.contains("Tickets (1):"), "{stdout}");
+    assert!(stdout.contains("T1"), "{stdout}");
+    assert!(stdout.contains("AC-01"), "{stdout}");
+    assert!(stdout.contains("Critères couverts: AC-01"), "{stdout}");
+    assert!(stdout.contains("Décision: Verified"), "{stdout}");
+    assert!(stdout.contains("Livraison: LocalBranchVerified"), "{stdout}");
+    assert!(stdout.contains("Preuves: 1"), "{stdout}");
+    assert!(stdout.contains("SHA candidat: abc123"), "{stdout}");
+}
+
+#[test]
+fn report_with_sha_override_evaluates_that_candidate_with_code_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_fixture_store(tmp.path());
+
+    let outcome = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: MISSION_ID.to_string(),
+            sha: Some("othersha".to_string()),
+        },
+        Some(tmp.path()),
+    );
+    // Le rapport est toujours une lecture réussie : code 0.
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
+    assert!(outcome.stdout.contains("SHA candidat: othersha"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("Décision: Blocked"), "{}", outcome.stdout);
+    assert!(
+        !outcome.stdout.contains("Décision: Verified"),
+        "{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn report_is_read_only_and_leaves_journal_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_fixture_store(tmp.path());
+    let journal = tmp
+        .path()
+        .join("missions")
+        .join(format!("{MISSION_ID}.jsonl"));
+    let before = std::fs::read(&journal).expect("journal présent");
+
+    let outcome = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: MISSION_ID.to_string(),
+            sha: None,
+        },
+        Some(tmp.path()),
+    );
+    assert_eq!(outcome.exit_code, 0);
+
+    let after = std::fs::read(&journal).expect("journal toujours présent");
+    assert_eq!(before, after, "report ne doit pas écrire le journal");
+}
+
+#[test]
+fn report_missing_mission_returns_storage_error_code_six() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_fixture_store(tmp.path());
+
+    let outcome = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: "NOPE".to_string(),
+            sha: None,
+        },
+        Some(tmp.path()),
+    );
+    assert_eq!(outcome.exit_code, 6, "stderr: {}", outcome.stderr);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(
+        outcome.stderr.contains("NOPE") && outcome.stderr.contains("introuvable"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn report_invalid_mission_id_returns_usage_code_two() {
+    let tmp = tempfile::tempdir().unwrap();
+    build_fixture_store(tmp.path());
+
+    let outcome = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: "../evasion".to_string(),
+            sha: None,
+        },
+        Some(tmp.path()),
+    );
+    assert_eq!(outcome.exit_code, 2, "stderr: {}", outcome.stderr);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(outcome.stderr.contains("invalide"), "{}", outcome.stderr);
 }
 
 #[test]

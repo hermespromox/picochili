@@ -291,4 +291,31 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         "sortie verify: {}",
         verify_ko.stdout
     );
+
+    // report E2E-1 → code 0, rapport texte non vide sur la mission vérifiée.
+    let report = execute_aidv(
+        &AidvCommand::Report {
+            mission_id: MISSION_ID.to_string(),
+            sha: None,
+        },
+        Some(store_dir),
+    );
+    assert_eq!(report.exit_code, 0, "report: {}", report.stderr);
+    assert!(report.stderr.is_empty(), "{}", report.stderr);
+    assert!(!report.stdout.trim().is_empty(), "rapport vide");
+    assert!(
+        report.stdout.contains(MISSION_ID),
+        "sortie report: {}",
+        report.stdout
+    );
+    assert!(
+        report.stdout.contains(TICKET_ID),
+        "sortie report: {}",
+        report.stdout
+    );
+    assert!(
+        report.stdout.contains("Décision: Verified"),
+        "sortie report: {}",
+        report.stdout
+    );
 }

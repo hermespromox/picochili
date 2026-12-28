@@ -1,4 +1,5 @@
-//! Consultation en lecture seule des missions AIDV (`picochili aidv ...`).
+//! Consultation en lecture seule des missions AIDV (`picochili aidv ...`)
+//! : `list`, `show`, `tickets`, `verify` et `report`.
 //!
 //! Ce module lit le journal des missions (`pico-store::missions`) et rejoue
 //! les preuves avec le moteur `pico-aidv` (`evaluate_mission` + `decide`).
@@ -69,6 +70,7 @@ pub fn execute_aidv(command: &AidvCommand, store_dir: Option<&Path>) -> AidvOutc
         AidvCommand::Show { mission_id } => show(dir, mission_id),
         AidvCommand::Tickets { mission_id } => tickets(dir, mission_id),
         AidvCommand::Verify { mission_id, sha } => verify(dir, mission_id, sha),
+        AidvCommand::Report { mission_id, sha } => report(dir, mission_id, sha.as_deref()),
     }
 }
 
@@ -231,6 +233,17 @@ fn format_ticket(ticket: &Ticket) -> String {
         "ticket: {}\n  état: {:?}\n  dépendances: {}\n  critères: {}\n  tentative: {}",
         ticket.id, ticket.state, depends_on, criteria, ticket.attempt
     )
+}
+
+/// Rapport texte déterministe d'une mission (lecture seule) : construit par
+/// `pico_aidv_run::report::build_report` puis rendu par `render_text`.
+fn report(store_dir: &Path, mission_id: &str, sha: Option<&str>) -> AidvOutcome {
+    let record = match load_mission(store_dir, mission_id) {
+        Ok(record) => record,
+        Err(outcome) => return outcome,
+    };
+    let mission_report = pico_aidv_run::report::build_report(&record, sha);
+    ok_outcome(pico_aidv_run::report::render_text(&mission_report))
 }
 
 fn verify(store_dir: &Path, mission_id: &str, sha: &str) -> AidvOutcome {
