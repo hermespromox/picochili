@@ -6,11 +6,14 @@
 //! (fail-safe : aucune mission AIDV n'est ouverte par accident).
 //!
 //! Les modèles par phase viennent de `[aidv.models]` (`ask`, `itemize`, `do`,
-//! `verify`) au format `provider/model` (ou simple `model`). Une phase sans
-//! override utilise le modèle par défaut de `[provider]`.
+//! `verify`) au format `provider/model` (ou simple `model`), éventuellement
+//! surchargés par conversation dans `<data_dir>/aidv/models.json` (clé
+//! `owner|chat|repo|phase`). La surcharge par conversation est prioritaire sur
+//! la config ; une phase sans override utilise le modèle par défaut de
+//! `[provider]`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{normalize_provider_kind, Config};
 use crate::session_controls::{apply_model_override, valid_model_id, ModelOverride};
@@ -69,6 +72,18 @@ impl AidvPhase {
             Self::Verify => "verify",
         }
     }
+
+    /// Analyse une phase (`ask` / `itemize` / `do` / `verify`, insensible à la
+    /// casse). Retourne `None` pour toute autre valeur.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "itemize" => Some(Self::Itemize),
+            "do" => Some(Self::Do),
+            "verify" => Some(Self::Verify),
+            _ => None,
+        }
+    }
 }
 
 /// Message renvoyé quand `/feature` est tenté hors mode AIDV.
@@ -117,7 +132,12 @@ pub fn set_mode(
 ) -> Result<(), String> {
     let mut map = read_mode_map(data_dir);
     map.insert(mode_key(owner, chat, repo), mode.as_str().to_string());
-    let path = mode_path(data_dir);
+    write_json_map(&mode_path(data_dir), &map)
+}
+
+/// Écrit atomiquement une table JSON (clé → valeur) dans `path`, en créant
+/// les répertoires parents manquants.
+fn write_json_map(path: &Path, map: &ModeMap) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -126,14 +146,92 @@ pub fn set_mode(
             )
         })?;
     }
-    let bytes = serde_json::to_vec_pretty(&map)
-        .map_err(|error| format!("encodage de mode.json impossible: {error}"))?;
-    pico_store::fsutil::atomic_write(&path, &bytes).map_err(|error| {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("fichier");
+    let bytes = serde_json::to_vec_pretty(map)
+        .map_err(|error| format!("encodage de {name} impossible: {error}"))?;
+    pico_store::fsutil::atomic_write(path, &bytes).map_err(|error| {
         format!(
             "écriture atomique de {} impossible: {error}",
             path.display()
         )
     })
+}
+
+fn models_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("aidv").join("models.json")
+}
+
+fn models_key(owner: &str, chat: &str, repo: &str, phase: AidvPhase) -> String {
+    format!("{owner}|{chat}|{repo}|{}", phase.as_str())
+}
+
+/// Lit la table des surcharges de modèle par conversation.
+/// Fichier absent, illisible ou JSON invalide → table vide.
+fn read_models_map(data_dir: &Path) -> ModeMap {
+    match std::fs::read_to_string(models_path(data_dir)) {
+        Ok(text) => serde_json::from_str::<ModeMap>(&text).unwrap_or_default(),
+        Err(_) => ModeMap::new(),
+    }
+}
+
+/// Surcharge de modèle persistée pour `(owner, chat, repo, phase)`.
+/// Fichier absent, corrompu ou valeur inexploitable → `None`.
+pub fn get_phase_override(
+    data_dir: &Path,
+    owner: &str,
+    chat: &str,
+    repo: &str,
+    phase: AidvPhase,
+) -> Option<String> {
+    let map = read_models_map(data_dir);
+    let raw = map.get(&models_key(owner, chat, repo, phase))?;
+    parse_model_spec(raw)?;
+    Some(raw.clone())
+}
+
+/// Enregistre la surcharge de modèle de `phase` pour la conversation
+/// `(owner, chat, repo)`. La spec doit être valide ([`parse_model_spec`]) :
+/// sinon `Err` est retourné sans rien écrire. Écriture atomique, les autres
+/// clés de `models.json` sont préservées.
+pub fn set_phase_override(
+    data_dir: &Path,
+    owner: &str,
+    chat: &str,
+    repo: &str,
+    phase: AidvPhase,
+    spec: &str,
+) -> Result<(), String> {
+    if parse_model_spec(spec).is_none() {
+        return Err(format!("spécification de modèle invalide: `{spec}`"));
+    }
+    let mut map = read_models_map(data_dir);
+    map.insert(
+        models_key(owner, chat, repo, phase),
+        spec.trim().to_string(),
+    );
+    write_json_map(&models_path(data_dir), &map)
+}
+
+/// Supprime la surcharge de modèle de `phase` pour la conversation
+/// `(owner, chat, repo)`. Clé absente → `Ok(())` (aucune écriture).
+pub fn clear_phase_override(
+    data_dir: &Path,
+    owner: &str,
+    chat: &str,
+    repo: &str,
+    phase: AidvPhase,
+) -> Result<(), String> {
+    let mut map = read_models_map(data_dir);
+    if map
+        .remove(&models_key(owner, chat, repo, phase))
+        .is_none()
+    {
+        return Ok(());
+    }
+    write_json_map(&models_path(data_dir), &map)
 }
 
 /// Analyse une spécification de modèle `provider/model`.
@@ -246,14 +344,61 @@ fn apply_phase_override(config: &Config, provider: Option<&str>, model: &str) ->
     None
 }
 
+/// Résout l'override effectif de `phase` pour une conversation : la surcharge
+/// persistée dans `models.json` est prioritaire sur `[aidv.models]` ; sans
+/// surcharge (ou surcharge inexploitable), retombe sur
+/// [`resolve_phase_model`].
+pub fn resolve_phase_model_for(
+    config: &Config,
+    data_dir: &Path,
+    owner: &str,
+    chat: &str,
+    repo: &str,
+    phase: AidvPhase,
+) -> Option<(Option<String>, String)> {
+    if let Some(parsed) =
+        get_phase_override(data_dir, owner, chat, repo, phase).and_then(|raw| parse_model_spec(&raw))
+    {
+        return Some(parsed);
+    }
+    resolve_phase_model(config, phase)
+}
+
+/// Applique une résolution `(provider, model)` déjà calculée sur une copie de
+/// `config` (config inchangée si `None` ou override inexploitable).
+fn apply_resolved_phase_model(
+    config: &Config,
+    resolved: Option<(Option<String>, String)>,
+) -> Config {
+    let Some((provider, model)) = resolved else {
+        return config.clone();
+    };
+    apply_phase_override(config, provider.as_deref(), &model).unwrap_or_else(|| config.clone())
+}
+
 /// Clone `config` en appliquant l'override de modèle de `phase` s'il existe.
 /// Sans override (ou override inexploitable), la config est retournée telle
 /// quelle (clone inchangé).
 pub fn apply_phase_model(config: &Config, phase: AidvPhase) -> Config {
-    let Some((provider, model)) = resolve_phase_model(config, phase) else {
-        return config.clone();
-    };
-    apply_phase_override(config, provider.as_deref(), &model).unwrap_or_else(|| config.clone())
+    apply_resolved_phase_model(config, resolve_phase_model(config, phase))
+}
+
+/// Clone `config` en appliquant l'override de modèle résolu **par
+/// conversation** pour `phase` : surcharge `models.json` d'abord, sinon
+/// `[aidv.models]`, sinon config inchangée (mêmes limites que
+/// [`apply_phase_model`]).
+pub fn apply_phase_model_for(
+    config: &Config,
+    data_dir: &Path,
+    owner: &str,
+    chat: &str,
+    repo: &str,
+    phase: AidvPhase,
+) -> Config {
+    apply_resolved_phase_model(
+        config,
+        resolve_phase_model_for(config, data_dir, owner, chat, repo, phase),
+    )
 }
 
 /// Libellé lisible de la résolution effective d'une phase : override ou
