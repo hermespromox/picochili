@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod report;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -660,5 +662,17 @@ impl MissionService {
         )?;
 
         Ok((evaluation, next_step))
+    }
+
+    /// Construit le rapport d'une mission (lecture seule) via
+    /// `report::build_report`. `candidate_sha` None → SHA par défaut du
+    /// rapport (dernière preuve / record).
+    pub fn report(
+        &self,
+        mission_id: &str,
+        candidate_sha: Option<&str>,
+    ) -> Result<report::MissionReport, ServiceError> {
+        let record = self.load(mission_id)?;
+        Ok(report::build_report(&record, candidate_sha))
     }
 }
