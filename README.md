@@ -128,6 +128,7 @@ RSS in the 95 MiB reference VM.
 - Wiring contracts: [`docs/integration-contracts.md`](docs/integration-contracts.md)
 - Upstream pins / compat: [`docs/pinned-references.md`](docs/pinned-references.md), [`docs/compatibility-matrix.md`](docs/compatibility-matrix.md)
 - Status & measured numbers: [`docs/STATUS.md`](docs/STATUS.md), [`docs/reports/memory-baseline.md`](docs/reports/memory-baseline.md), [`docs/reports/low-memory-vm-live.md`](docs/reports/low-memory-vm-live.md)
+- AIDV software-development pivot: [RFC](docs/picochili-aidv-v1.md), [implementation status (waves 1–3)](docs/aidv-status.md)
 - Profiles, safe upgrades and regression gates: [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md)
 
 ## What works
@@ -189,6 +190,7 @@ picochili import-hermes --from DIR [--apply | --rollback]
 picochili import-openclaw --from DIR [--apply | --rollback] [--force]
 picochili probe --host ALIAS --once [--json]
 picochili update --check [--version TAG] | update --apply | update --rollback
+picochili aidv list|show <id>|tickets <id>|verify <id> <sha> [--store DIR]   # read-only mission inspection
 ```
 
 Exit codes: 0 success, 2 usage/configuration, 3 policy denial, 4 upstream unavailable,
