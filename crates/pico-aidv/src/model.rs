@@ -129,6 +129,20 @@ pub struct Evidence {
     pub timestamp: String,
 }
 
+/// Question posée par l'agent pendant la phase Ask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskQuestion {
+    pub id: String,
+    pub text: String,
+}
+
+/// Réponse de l'utilisateur à une question Ask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAnswer {
+    pub question_id: String,
+    pub answer: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
     User(String),
@@ -149,6 +163,14 @@ pub enum EventKind {
     },
     MissionTransitioned {
         to: MissionState,
+    },
+    /// Question posée par l'agent pendant la phase Ask.
+    AskQuestionAsked {
+        question: AskQuestion,
+    },
+    /// Réponse de l'utilisateur à une question Ask.
+    AskAnswerRecorded {
+        answer: AskAnswer,
     },
     ContractRecorded {
         contract: Contract,
@@ -194,6 +216,10 @@ pub struct MissionRecord {
     pub contract: Option<Contract>,
     pub tickets: Vec<Ticket>,
     pub evidences: Vec<Evidence>,
+    /// Questions posées pendant la phase Ask, dans l'ordre du journal.
+    pub questions: Vec<AskQuestion>,
+    /// Réponses de l'utilisateur aux questions Ask, dans l'ordre du journal.
+    pub answers: Vec<AskAnswer>,
     /// operation_id déjà appliqués (déduplication idempotente).
     pub applied_ops: Vec<String>,
     /// Dernier `sequence` appliqué.

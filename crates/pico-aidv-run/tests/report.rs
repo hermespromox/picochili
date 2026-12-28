@@ -176,6 +176,8 @@ fn record_without_contract() -> MissionRecord {
         contract: None,
         tickets: vec![ticket("T01", TicketState::Ready, 1, &[], &["AC-01"])],
         evidences: vec![],
+        questions: vec![],
+        answers: vec![],
         applied_ops: vec![],
         last_sequence: 6,
     }
@@ -194,6 +196,8 @@ fn record_with_evidences(candidate_sha: Option<&str>, evidences: Vec<Evidence>) 
         contract: Some(contract_standard()),
         tickets: vec![ticket("T01", TicketState::Ready, 1, &[], &["AC-01", "AC-02"])],
         evidences,
+        questions: vec![],
+        answers: vec![],
         applied_ops: vec![],
         last_sequence: 10,
     }

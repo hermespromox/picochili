@@ -13,7 +13,7 @@
 //!   produire des `MissionRecord` strictement égaux.
 
 use crate::contract::ContractError;
-use crate::model::{Event, EventKind, MissionRecord, MissionState};
+use crate::model::{Event, EventKind, MissionPhase, MissionRecord, MissionState};
 use crate::state::{check_mission_transition, check_ticket_transition, TransitionError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,20 @@ pub enum ReplayError {
     /// Événement hors séquence attendue par le protocole (ex. MissionCreated
     /// autre qu'en position 1, ou laisse le journal sans mission).
     Protocol(String),
+    /// Question ou réponse Ask enregistrée hors de la phase Ask.
+    AskOutsidePhase { phase: String },
+    /// Identifiant de question Ask vide.
+    EmptyQuestionId,
+    /// Texte de question Ask vide (après suppression des espaces).
+    EmptyQuestionText(String),
+    /// Deux questions Ask partagent le même identifiant.
+    DuplicateQuestionId(String),
+    /// Réponse à une question Ask inconnue.
+    UnknownQuestion(String),
+    /// Deuxième réponse à une question Ask déjà répondue.
+    DuplicateAnswer(String),
+    /// Réponse Ask vide (après suppression des espaces).
+    EmptyAnswer(String),
 }
 
 impl std::fmt::Display for ReplayError {
@@ -158,6 +172,8 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
         contract: None,
         tickets: Vec::new(),
         evidences: Vec::new(),
+        questions: Vec::new(),
+        answers: Vec::new(),
         applied_ops: Vec::new(),
         last_sequence: 0,
     };
@@ -193,6 +209,40 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                 check_mission_transition(&rec.state, to)
                     .map_err(ReplayError::IllegalTransition)?;
                 rec.state = to.clone();
+            }
+            EventKind::AskQuestionAsked { question } => {
+                if rec.state.phase() != MissionPhase::Ask {
+                    return Err(ReplayError::AskOutsidePhase {
+                        phase: format!("{:?}", rec.state.phase()),
+                    });
+                }
+                if question.id.trim().is_empty() {
+                    return Err(ReplayError::EmptyQuestionId);
+                }
+                if rec.questions.iter().any(|q| q.id == question.id) {
+                    return Err(ReplayError::DuplicateQuestionId(question.id.clone()));
+                }
+                if question.text.trim().is_empty() {
+                    return Err(ReplayError::EmptyQuestionText(question.id.clone()));
+                }
+                rec.questions.push(question.clone());
+            }
+            EventKind::AskAnswerRecorded { answer } => {
+                if rec.state.phase() != MissionPhase::Ask {
+                    return Err(ReplayError::AskOutsidePhase {
+                        phase: format!("{:?}", rec.state.phase()),
+                    });
+                }
+                if !rec.questions.iter().any(|q| q.id == answer.question_id) {
+                    return Err(ReplayError::UnknownQuestion(answer.question_id.clone()));
+                }
+                if rec.answers.iter().any(|a| a.question_id == answer.question_id) {
+                    return Err(ReplayError::DuplicateAnswer(answer.question_id.clone()));
+                }
+                if answer.answer.trim().is_empty() {
+                    return Err(ReplayError::EmptyAnswer(answer.question_id.clone()));
+                }
+                rec.answers.push(answer.clone());
             }
             EventKind::ContractRecorded { contract } => {
                 if contract.mission_id != rec.id {
