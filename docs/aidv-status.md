@@ -21,7 +21,10 @@ en cas d'écart, la RFC est la cible et ce document l'état constaté dans le co
 | 2 | `crates/pico-store` · `missions.rs` | Journal JSONL persistant par mission (`<root>/missions/<id>.jsonl`), append + `sync_all`, reprise torn-tail, réparation | 23 (`tests/missions.rs`) |
 | 2 | `crates/pico-tools` · `git_ops.rs` | Opérations git d'écriture typées (argv direct, sans shell, timeout, sortie bornée) : branche, commit, worktree, diff | 17 (`tests/git_ops.rs`) |
 | 2 | `crates/pico-tools` · `sandbox.rs` | Exécuteur isolé `bwrap` fail-closed + sonde (`probe_sandbox`) | 12 (`tests/sandbox.rs`) |
-| 3 | `crates/pico-aidv-run` | Façade `MissionService` : `start_mission`, `run_ticket`, `verify_mission` (+ `report` branché sur un stub) | 10 (`tests/service.rs`) |
+| 3 | `crates/pico-aidv-run` | Façade `MissionService` : `start_mission`, `run_ticket`, `verify_mission` | 10 (`tests/service.rs`) |
+| 4 | `crates/pico-aidv-run` · `report.rs` | Rapport `MissionReport`, `render_text`, `MissionService::report` | 7 (`tests/report.rs`) |
+| 4 | `crates/pico-aidv-run` · `examples/aidv_demo.rs` | Démo exécutable de bout en bout (dépôt git + sandbox + preuves + décision) | `cargo run -p pico-aidv-run --example aidv_demo` (exit 0) |
+| 4 | `crates/picochili` · `tests/aidv_e2e.rs` | E2E : mission créée par `MissionService` puis lue par la CLI sur le même store | 1 (`tests/aidv_e2e.rs`) |
 | 3 | `crates/picochili` · `aidv_cli.rs` | CLI en lecture seule `picochili aidv list\|show\|tickets\|verify [--store DIR]` | 11 (`tests/aidv_cli.rs`) |
 
 Les compteurs ci-dessus sont les fonctions `#[test]` présentes dans la branche.
@@ -93,10 +96,12 @@ Orchestration déterministe (aucun modèle, aucun réseau) :
   `ReturnToDo` → `Do`, `Blocked` → `Blocked` en phase Verify.
   `ReturnToItemize` et `ReturnToAsk` ne sont pas pris en charge par la façade
   et remontent une erreur de protocole.
-- `report` — branché sur `report.rs`, qui est un **stub en cours** :
-  `MissionReport`, `TicketSummary` et `DeliveryState` sont définis mais
-  `build_report` et `render_text` sont des `todo!()`. Ne pas l'utiliser en
-  l'état.
+- `report` — `MissionService::report(mission_id, candidate_sha)` construit un
+  `MissionReport` (lecture seule) : état, phase, révision de contrat, résumé
+  des tickets, `evaluation`/`decision` si contrat et SHA présents (SHA par
+  défaut : `record.candidate_sha` puis dernière preuve), `delivery`
+  (`LocalBranchVerified` si `Verified`, sinon `None`). `render_text` produit
+  un rendu texte déterministe.
 
 ### 1.5 CLI `picochili aidv`
 
@@ -167,23 +172,19 @@ mission demandée.
   (journal), aucune publication distante, aucun lien `external_ref` exploité.
 - **Pas de canal Telegram/Hermes** : seules la librairie et la CLI de lecture
   existent ; aucun adaptateur de conversation n'utilise AIDV.
-- **Rapport non terminé** : `pico-aidv-run::report` est un stub `todo!()` ;
-  pas encore de rendu texte ni de distinction de livraison exploitable.
 - **Pas de benchmarks ni de mesure de coût**.
 - **Reprise** : journal torn-tail et idempotence sont traités ; la
   réconciliation des actions externes (GitHub, processus) n'a pas d'objet
   puisque aucune action externe n'est émise. Pas de verrou inter-processus
   (un seul écrivain supposé).
-- **Recette RFC §7** : les scénarios du moteur et de la façade sont couverts
-  par les tests unitaires/intégration (y compris échec de vérification et
-  isolation indisponible), mais aucun parcours réel de bout en bout
-  (vrai dépôt + modèle + question utilisateur) n'est exécuté.
+- **Recette RFC §7** : les scénarios du moteur, de la façade, de la CLI et
+  un parcours outillé réel (vrai dépôt git + sandbox + preuves + décision,
+  voir `tests/aidv_e2e.rs` et l'exemple `aidv_demo`) sont couverts ; un
+  parcours complet avec modèle et question utilisateur reste à faire.
 
-## 4. Prochaines étapes (vague 4 et au-delà)
+## 4. Prochaines étapes (vague 5)
 
-- **Vague 4 (branches en cours)** : `aidv-report` (rapport `render_text` et
-  `MissionService::report`), `aidv-demo` (démonstration), `aidv-clie2e`
-  (scénarios CLI), finalisation de cette documentation.
+- Vague 4 livrée : rapport (`report.rs`), démo exécutable, e2e CLI+service, cette documentation.
 - Ensuite, selon la RFC §6 : branchement Ask/contrat sur un modèle, sous-agents
   Planner/Coder/Verifier via `pico-agent`, publication GitHub Issues avec
   réconciliation, budgets et PR optionnelle, canal Telegram/Hermes, benchmarks
@@ -198,6 +199,8 @@ cargo test -p pico-tools --test git_ops
 cargo test -p pico-tools --test sandbox
 cargo test -p pico-store --test missions
 cargo test -p picochili --test aidv_cli
+cargo test -p picochili --test aidv_e2e
+cargo run -p pico-aidv-run --example aidv_demo   # démo bout en bout, exit 0 si Verified
 ```
 
 Référence : RFC [`docs/picochili-aidv-v1.md`](picochili-aidv-v1.md).
