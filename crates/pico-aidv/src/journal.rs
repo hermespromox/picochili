@@ -13,8 +13,8 @@
 //!   produire des `MissionRecord` strictement égaux.
 
 use crate::contract::ContractError;
-use crate::model::{Event, MissionRecord};
-use crate::state::TransitionError;
+use crate::model::{Event, EventKind, MissionRecord, MissionState};
+use crate::state::{check_mission_transition, check_ticket_transition, TransitionError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
@@ -61,18 +61,231 @@ pub enum AppendOutcome {
 }
 
 /// Prochain numéro de séquence pour un journal (1 si vide).
-pub fn next_sequence(_events: &[Event]) -> u64 {
-    todo!("implémenter par le sous-agent journal")
+pub fn next_sequence(events: &[Event]) -> u64 {
+    match events.last() {
+        Some(dernier) => dernier.sequence + 1,
+        None => 1,
+    }
 }
 
 /// Ajoute un événement au journal après validation de la séquence et
 /// déduplication par `operation_id`. Ne modifie pas `events` en cas d'erreur
 /// ou de `DuplicateIgnored`.
-pub fn append_event(_events: &mut Vec<Event>, _event: Event) -> Result<AppendOutcome, AppendError> {
-    todo!("implémenter par le sous-agent journal")
+pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutcome, AppendError> {
+    // Cohérence de mission avec le premier événement du journal.
+    if let Some(premier) = events.first() {
+        if event.mission_id != premier.mission_id {
+            return Err(AppendError::MissionMismatch {
+                expected: premier.mission_id.clone(),
+                found: event.mission_id.clone(),
+            });
+        }
+    }
+
+    // La séquence doit être exactement la suivante.
+    let attendue = next_sequence(events);
+    if event.sequence != attendue {
+        return Err(AppendError::SequenceOutOfOrder {
+            expected: attendue,
+            found: event.sequence,
+        });
+    }
+
+    // Idempotence : un operation_id déjà présent dans le journal ne produit
+    // aucun nouvel événement.
+    if let Some(op) = event.operation_id.as_deref() {
+        if events
+            .iter()
+            .any(|e| e.operation_id.as_deref() == Some(op))
+        {
+            return Ok(AppendOutcome::DuplicateIgnored);
+        }
+    }
+
+    events.push(event);
+    Ok(AppendOutcome::Appended)
 }
 
 /// Reconstruit l'état d'une mission à partir du journal.
-pub fn replay(_events: &[Event]) -> Result<MissionRecord, ReplayError> {
-    todo!("implémenter par le sous-agent journal")
+///
+/// Validation locale du contrat : `contract.rs` n'est pas appelé ici (la
+/// validation complète vit dans le module `contract`), seul le rattachement
+/// à la mission et la progression stricte des révisions sont contrôlés.
+pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
+    let premier = events.first().ok_or(ReplayError::EmptyJournal)?;
+    let mission_id = premier.mission_id.clone();
+
+    // Homogénéité de mission et séquences contiguës 1..n.
+    for (index, event) in events.iter().enumerate() {
+        if event.mission_id != mission_id {
+            return Err(ReplayError::MissionMismatch {
+                expected: mission_id.clone(),
+                found: event.mission_id.clone(),
+            });
+        }
+        let attendue = index as u64 + 1;
+        if event.sequence != attendue {
+            return Err(ReplayError::SequenceOutOfOrder {
+                expected: attendue,
+                found: event.sequence,
+            });
+        }
+    }
+
+    // L'événement 1 doit être la création de la mission.
+    let (repo, owner, mode, base_sha) = match &premier.kind {
+        EventKind::MissionCreated {
+            repo,
+            owner,
+            mode,
+            base_sha,
+        } => (repo.clone(), owner.clone(), *mode, base_sha.clone()),
+        _ => {
+            return Err(ReplayError::Protocol(
+                "le premier événement doit être MissionCreated".into(),
+            ));
+        }
+    };
+
+    let mut rec = MissionRecord {
+        id: mission_id,
+        repo,
+        owner,
+        mode,
+        state: MissionState::Ask,
+        base_sha,
+        candidate_sha: None,
+        contract: None,
+        tickets: Vec::new(),
+        evidences: Vec::new(),
+        applied_ops: Vec::new(),
+        last_sequence: 0,
+    };
+
+    if let Some(op) = &premier.operation_id {
+        rec.applied_ops.push(op.clone());
+    }
+
+    for event in events.iter().skip(1) {
+        // MissionCreated n'est légal qu'en position 1.
+        if matches!(event.kind, EventKind::MissionCreated { .. }) {
+            return Err(ReplayError::Protocol(
+                "MissionCreated ne peut apparaître qu'en position 1".into(),
+            ));
+        }
+
+        // Idempotence : tout événement dont l'operation_id a déjà été appliqué
+        // est ignoré (sa séquence reste consommée dans le journal).
+        if let Some(op) = event.operation_id.as_deref() {
+            if rec.applied_ops.iter().any(|o| o == op) {
+                continue;
+            }
+        }
+
+        match &event.kind {
+            EventKind::MissionCreated { .. } => {
+                // Déjà rejeté ci-dessus ; conservé pour l'exhaustivité du match.
+                return Err(ReplayError::Protocol(
+                    "MissionCreated ne peut apparaître qu'en position 1".into(),
+                ));
+            }
+            EventKind::MissionTransitioned { to } => {
+                check_mission_transition(&rec.state, to)
+                    .map_err(ReplayError::IllegalTransition)?;
+                rec.state = to.clone();
+            }
+            EventKind::ContractRecorded { contract } => {
+                if contract.mission_id != rec.id {
+                    return Err(ReplayError::ContractMissionMismatch {
+                        expected: rec.id.clone(),
+                        found: contract.mission_id.clone(),
+                    });
+                }
+                let attendue = rec
+                    .contract
+                    .as_ref()
+                    .map(|c| c.revision + 1)
+                    .unwrap_or(1);
+                if contract.revision != attendue {
+                    return Err(ReplayError::ContractRevisionOutOfOrder {
+                        expected: attendue,
+                        found: contract.revision,
+                    });
+                }
+                rec.contract = Some(contract.clone());
+            }
+            EventKind::TicketUpserted { ticket } => {
+                if ticket.mission_id != rec.id {
+                    return Err(ReplayError::TicketMissionMismatch {
+                        expected: rec.id.clone(),
+                        found: ticket.mission_id.clone(),
+                    });
+                }
+                match rec.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                    Some(existant) => {
+                        // Même état : simple remplacement des métadonnées.
+                        // État différent : la transition doit être légale.
+                        if existant.state != ticket.state {
+                            check_ticket_transition(&existant.state, &ticket.state)
+                                .map_err(ReplayError::IllegalTransition)?;
+                        }
+                        *existant = ticket.clone();
+                    }
+                    None => {
+                        // Nouveau ticket : son état initial est accepté tel quel.
+                        rec.tickets.push(ticket.clone());
+                    }
+                }
+            }
+            EventKind::EvidenceRecorded { evidence } => {
+                if evidence.mission_id != rec.id {
+                    return Err(ReplayError::MissionMismatch {
+                        expected: rec.id.clone(),
+                        found: evidence.mission_id.clone(),
+                    });
+                }
+                let expected = match rec.contract.as_ref() {
+                    Some(contract) => contract.revision,
+                    None => {
+                        return Err(ReplayError::Protocol(
+                            "preuve enregistrée sans contrat préalable".into(),
+                        ));
+                    }
+                };
+                if evidence.contract_revision != expected {
+                    return Err(ReplayError::StaleEvidence {
+                        revision: evidence.contract_revision,
+                        expected,
+                    });
+                }
+                if let Some(ticket_id) = &evidence.ticket_id {
+                    if !rec.tickets.iter().any(|t| &t.id == ticket_id) {
+                        return Err(ReplayError::UnknownTicketForEvidence(
+                            ticket_id.clone(),
+                        ));
+                    }
+                }
+                rec.evidences.push(evidence.clone());
+            }
+            EventKind::ExternalEffectIntended { .. }
+            | EventKind::ExternalEffectConfirmed { .. }
+            | EventKind::ExternalEffectFailed { .. } => {
+                // Effet externe : aucun champ du record à modifier ici ; seul
+                // l'operation_id est mémorisé ci-dessous.
+            }
+        }
+
+        // Mémorise l'opération appliquée pour l'idempotence du rejeu.
+        if let Some(op) = &event.operation_id {
+            if !rec.applied_ops.contains(op) {
+                rec.applied_ops.push(op.clone());
+            }
+        }
+    }
+
+    rec.applied_ops.sort();
+    rec.applied_ops.dedup();
+    rec.last_sequence = events.last().map(|e| e.sequence).unwrap_or(0);
+    Ok(rec)
 }
+
