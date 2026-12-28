@@ -35,6 +35,11 @@ en cas d'écart, la RFC est la cible et ce document l'état constaté dans le co
 | 6 | `crates/pico-aidv-run` · `advisor.rs` + `examples/aidv_auto_demo.rs` | Avis de vérification LLM (prompt + parse, consultatif) + démo exécutable du pipeline auto complet sans réseau (exit 0, Verified) | 10 + exécution |
 | 6 | `crates/picochili` · `aidv_flow.rs`, `aidv_mode.rs`, daemon + gateway `/feature`, `/mode` | Mode AIDV persistant par `(owner, chat, repo)` (`mode.json`), config `[aidv]`/`[aidv.models]` (ask/itemize/do/verify), Telegram `/mode [aidv|code]`, `/feature <demande>`, `/aidv answer|go|draft|confirm|reject|run` (brouillons hors journal, gates, `LlmCoder` + Do parallèle) | 401 (picochili) + 169 (gateway) |
 | 6 | PC-A01 points 1 & 4 | Prompts recadrés développement logiciel ; preset `standard` n'expose plus `document_read` (Workstation seulement) | inclus picochili |
+| 7 | `crates/picochili` · `aidv_chat.rs` | Conversation AIDV **naturelle** : texte libre, questions posées une par une, intentions (oui → confirm / autre → révision), `require_gates`, avis Verify consultatif, pointeur `current.json` par conversation | 8 (`tests/aidv_chat.rs`) |
+| 7 | `crates/picochili` · `aidv_mode.rs` | Surcharges de modèle par phase **par conversation** (`models.json`, clé `owner|chat|repo|phase`) + précédence override → config → défaut | +6 (`tests/aidv_mode.rs`) |
+| 7 | `crates/picochili` · `aidv_phase_model.rs` + `daemon.rs` + `aidv_telegram.rs` | `/aidv` (bascule AIDV ON), `/aidv off`, `/aidv model [phase spec|reset]` ; interception de `on_text` en mode AIDV → `handle_text` avec un runner par phase | 3 (`tests/aidv_wire.rs`) + tests handlers |
+| 7 | `crates/picochili` · `aidv_chat_cli.rs` + `cli.rs` | `picochili aidv chat <texte>` (conversation naturelle hors Telegram, même store/pointeur) | 5 (`tests/aidv_chat_cli.rs`) |
+| 7 | `docs/aidv-mode-design.md` | Design mis à jour : `/AIDV` + conversation naturelle + surcharges modèles | — |
 | 4 | `crates/picochili` · `tests/aidv_e2e.rs` | E2E : mission créée par `MissionService` puis lue par la CLI sur le même store | 1 (`tests/aidv_e2e.rs`) |
 | 3 | `crates/picochili` · `aidv_cli.rs` | CLI en lecture seule `picochili aidv list\|show\|tickets\|verify [--store DIR]` | 11 (`tests/aidv_cli.rs`) |
 
@@ -206,20 +211,20 @@ mission demandée.
   voir `tests/aidv_e2e.rs` et l'exemple `aidv_demo`) sont couverts ; un
   parcours complet avec modèle et question utilisateur reste à faire.
 
-## 4. Prochaines étapes (vague 7)
+## 4. Prochaines étapes (vague 8)
 
-- Vague 6 livrée : mode AIDV (`docs/aidv-mode-design.md`) — intelligence autonome
-  branchée : `/mode aidv` → `/feature <demande>` (Ask par le modèle) →
-  `/aidv answer` → `/aidv draft` → `/aidv confirm` (gate Ask→Itemize →
-  brouillon de plan → gate Itemize→Do) → `/aidv run` (LlmCoder sur le modèle
-  de phase `do` + Do parallèle par vagues) → `Verified` + rapport.
-- Reste à faire : câbler l'avis LLM de vérification (`advisor.rs`) sur une
-  commande (`/aidv verify` multi-modèle + arbitre), gate Do→Verify explicite
-  (aujourd'hui `verify` est enchaîné à la fin de `auto_run_tickets_parallel`),
-  équivalent CLI du flux (`picochili aidv feature/answer/confirm/run`),
-  Do par outil/agent à part entière (le `LlmCoder` protocole-fichiers est un v1),
-  publication GitHub Issues avec réconciliation, budgets et PR optionnelle,
-  benchmarks et mesure des faux succès, PC-A01 points 2/5 (features Cargo, CLI/Telegram non-dev).
+- Vague 7 livrée : `/aidv` bascule directe + **conversation naturelle** (le
+  parcours Telegram est désormais `/aidv` → message libre → questions une par
+  une → contrat → « oui » → plan → « oui » → exécution parallèle → avis Verify
+  → rapport), surcharges de modèle par phase par conversation, `picochili
+  aidv chat <texte>` en CLI.
+- Reste à faire : **test grandeur nature avec un vrai LLM sur un dépôt GitHub**
+  (aucun appel modèle réel tant que le daemon configuré ne l'a pas fait),
+  arbitre multi-LLM (plusieurs avis), gate Do→Verify explicite,
+  publication GitHub Issues avec réconciliation, budgets de tokens et PR
+  optionnelle, benchmarks et mesure des faux succès, PC-A01 points 2/5
+  (features Cargo, CLI/Telegram non-dev), Do par agent à outils complet
+  (le `LlmCoder` protocole-fichiers est un v1).
 
 ## 5. Commandes de vérification
 
@@ -233,6 +238,9 @@ cargo test -p picochili --test aidv_cli
 cargo test -p picochili --test aidv_e2e
 cargo test -p picochili --test aidv_telegram
 cargo test -p pico-gateway
+cargo test -p picochili --test aidv_chat
+cargo test -p picochili --test aidv_wire
+cargo test -p picochili --test aidv_chat_cli
 cargo run -p pico-aidv-run --example aidv_demo        # démo manuelle (MissionService + run_ticket)
 cargo run -p pico-aidv-run --example aidv_auto_demo   # démo auto complète (auto_* + LlmCoder + Do parallèle), exit 0 si Verified
 ```
