@@ -140,7 +140,8 @@ fn check_obligatoire_notrun_bloque_jamais_verified() {
     ];
     let eval = evaluate_mission(&c, &evs, SHA_COURANT);
     assert_eq!(eval.not_run_checks, vec!["lint"]);
-    assert_eq!(eval.missing_checks, vec!["lint"]);
+    // "lint" a une preuve (NotRun) : il n'est plus "missing", il est "not_run".
+    assert!(eval.missing_checks.is_empty());
     assert_eq!(eval.criteria_covered, vec!["AC-01", "AC-02", "AC-03"]);
     let step = decide(&eval);
     match step {
@@ -296,7 +297,8 @@ fn listes_triees_et_sans_doublons() {
     assert_eq!(eval.criteria_covered, vec!["AC-01", "AC-03"]);
     assert_eq!(eval.criteria_uncovered, vec!["AC-02"]);
     assert_eq!(eval.failed_checks, vec!["lint"]);
-    assert_eq!(eval.missing_checks, vec!["lint"]);
+    // "lint" (Failed) et "fmt" (NotRun) ont des preuves : missing = vide.
+    assert!(eval.missing_checks.is_empty());
     assert_eq!(eval.not_run_checks, vec!["fmt"]);
     for v in [
         &eval.criteria_covered,
@@ -456,5 +458,25 @@ fn decide_ne_renvoie_jamais_return_to_itemize_ni_return_to_ask() {
         if let NextStep::Blocked { reason } | NextStep::ReturnToDo { reason } = &step {
             assert!(!reason.is_empty(), "raison vide pour {step:?}");
         }
+    }
+}
+
+#[test]
+fn check_failed_sans_passed_renvoie_en_do_pas_en_blocage() {
+    // Régression de sémantique : un check obligatoire dont la SEULE preuve
+    // courante est Failed ne doit pas être classé "missing" (sinon decide
+    // retournerait Blocked au lieu de ReturnToDo, contraire à "Échec de
+    // code → renvoyer en Do").
+    let c = contrat();
+    let evs = vec![
+        passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02", "AC-03"]),
+        echec("e2", SHA_COURANT, "lint", &["AC-03"]),
+    ];
+    let eval = evaluate_mission(&c, &evs, SHA_COURANT);
+    assert_eq!(eval.failed_checks, vec!["lint"]);
+    assert!(eval.missing_checks.is_empty());
+    match decide(&eval) {
+        NextStep::ReturnToDo { reason } => assert!(reason.contains("lint")),
+        autre => panic!("attendu ReturnToDo, obtenu {autre:?}"),
     }
 }

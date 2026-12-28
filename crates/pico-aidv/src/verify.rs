@@ -105,7 +105,9 @@ pub struct Evaluation {
     pub criteria_uncovered: Vec<CriteriaId>,
     /// check_id ayant au moins une preuve Failed courante.
     pub failed_checks: Vec<String>,
-    /// required_checks du contrat n'ayant aucune preuve Passed courante.
+    /// required_checks du contrat n'ayant AUCUNE preuve courante (ni Passed,
+    /// ni Failed, ni NotRun). Un check Failed n'est donc PAS missing : il
+    /// renvoie en Do (échec de code), pas en Blocage.
     pub missing_checks: Vec<String>,
     /// check_id ayant une preuve NotRun courante (contrôle indisponible).
     pub not_run_checks: Vec<String>,
@@ -136,11 +138,13 @@ pub fn evaluate_mission(
     let mut failed_checks: BTreeSet<String> = BTreeSet::new();
     let mut not_run_checks: BTreeSet<String> = BTreeSet::new();
     let mut passed_checks: BTreeSet<String> = BTreeSet::new();
+    let mut seen_checks: BTreeSet<String> = BTreeSet::new();
 
     for ev in evidences {
         if !evidence_is_current(ev, contract, current_sha) {
             continue;
         }
+        seen_checks.insert(ev.check_id.clone());
         match &ev.result {
             CheckResult::Passed => {
                 passed_checks.insert(ev.check_id.clone());
@@ -170,10 +174,11 @@ pub fn evaluate_mission(
 
     let mut missing_checks: BTreeSet<String> = BTreeSet::new();
     for rc in &contract.required_checks {
-        if !passed_checks.contains(&rc.id) {
+        if !seen_checks.contains(&rc.id) {
             missing_checks.insert(rc.id.clone());
         }
     }
+    let _ = passed_checks;
 
     Evaluation {
         candidate_sha: current_sha.to_string(),
