@@ -1404,6 +1404,7 @@ dependencies = [
  "pico-aidv",
  "pico-store",
  "pico-tools",
+ "serde_json",
  "tempfile",
 ]
 
