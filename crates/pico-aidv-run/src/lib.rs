@@ -16,6 +16,7 @@ pub mod auto;
 pub mod coder;
 pub mod draft;
 pub mod llmcoder;
+pub mod parallel;
 pub mod report;
 
 use std::collections::BTreeSet;
