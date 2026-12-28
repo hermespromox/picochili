@@ -1398,6 +1398,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-aidv-run"
+version = "0.3.6"
+dependencies = [
+ "pico-aidv",
+ "pico-store",
+ "pico-tools",
+ "tempfile",
+]
+
+[[package]]
 name = "pico-core"
 version = "0.3.6"
 dependencies = [
