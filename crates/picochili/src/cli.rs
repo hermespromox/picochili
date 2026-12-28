@@ -187,7 +187,8 @@ pub enum Command {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
-    /// Read-only inspection of AIDV missions (`aidv list|show|tickets|verify|report`).
+    /// AIDV: inspecter les missions (`aidv list|show|tickets|verify|report`)
+    /// ou converser (`aidv chat <texte>`).
     Aidv {
         /// Root directory of the mission store (default: `<data_dir>/aidv`).
         #[arg(long, global = true)]
@@ -427,6 +428,18 @@ pub enum AidvCommand {
         /// Optional candidate commit SHA to evaluate in the report.
         #[arg(long)]
         sha: Option<String>,
+    },
+    /// Conversation AIDV naturelle : un tour (message texte libre) qui fait
+    /// avancer la mission courante — poser/répondre aux questions, confirmer
+    /// ou réviser un brouillon, puis lancer l'exécution selon la phase.
+    ///
+    /// Commande explicite : le mode AIDV de la conversation (Telegram) n'est
+    /// pas requis ; la configuration courante est résolue comme pour les
+    /// autres commandes (store `<data_dir>/aidv`, dépôt `workspace`).
+    Chat {
+        /// Message texte libre (les arguments sont joints par une espace).
+        #[arg(value_name = "TEXTE", num_args = 1.., required = true)]
+        text: Vec<String>,
     },
 }
 
