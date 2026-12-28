@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod advisor;
 pub mod ask_flow;
 pub mod auto;
 pub mod coder;

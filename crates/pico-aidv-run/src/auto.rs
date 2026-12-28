@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Complétion texte unique (prompt → réponse texte du modèle).
-pub trait ModelClient {
+pub trait ModelClient: Send + Sync {
     fn complete(&self, prompt: &str) -> Result<String, String>;
 }
 
