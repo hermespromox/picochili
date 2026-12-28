@@ -9,6 +9,7 @@ pub mod adapters;
 pub mod agent_profiles;
 pub mod agent_runs;
 pub mod agent_tools;
+pub mod aidv_chat;
 pub mod aidv_cli;
 pub mod aidv_flow;
 pub mod aidv_mode;
