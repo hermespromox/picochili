@@ -6,7 +6,7 @@
 //!
 //! Backend v1 : bubblewrap (`bwrap`). La sonde et l'exécution partagent le
 //! même chemin : mêmes briques `--ro-bind / /`, `--bind workdir workdir`,
-//! `--unshare-net`, `--clearenv`, `--die-with-parent`.
+//! `--unshare-net`, `--unshare-pid`, `--clearenv`, `--die-with-parent`.
 
 use std::env;
 use std::ffi::OsString;
