@@ -155,6 +155,10 @@ pub enum Command {
     Aidv {
         args: String,
     },
+    /// `/feature <demande>` — ouvre une mission AIDV en phase Ask.
+    Feature {
+        request: String,
+    },
     Memory {
         args: String,
     },
@@ -367,6 +371,7 @@ pub enum CommandHandler {
     Cron,
     Tasks,
     Aidv,
+    Feature,
     Memory,
     Skills,
     Tools,
@@ -509,6 +514,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "AIDV missions (lecture seule): /aidv list|show|tickets|verify",
         capability: CommandCapability::Core,
         handler: CommandHandler::Aidv,
+    },
+    CommandSpec {
+        name: "feature",
+        aliases: &[],
+        usage: "<demande>",
+        help: "ouvrir une mission AIDV en phase Ask",
+        capability: CommandCapability::Core,
+        handler: CommandHandler::Feature,
     },
     CommandSpec {
         name: "memory",
@@ -993,6 +1006,9 @@ pub fn parse_command(text: &str) -> Option<Command> {
         CommandHandler::Aidv => Command::Aidv {
             args: rest.to_string(),
         },
+        CommandHandler::Feature => Command::Feature {
+            request: rest.to_string(),
+        },
         CommandHandler::Memory => Command::Memory {
             args: rest.to_string(),
         },
@@ -1313,7 +1329,7 @@ mod tests {
         for required in [
             "status", "new", "reset", "resume", "cancel", "agents", "help", "start", "version",
             "model", "think", "usage", "queue", "steer", "sessions", "rename", "retry", "undo",
-            "aidv",
+            "aidv", "feature",
         ] {
             assert!(names.contains_key(required), "menu missing /{required}");
         }
@@ -1539,6 +1555,43 @@ mod tests {
         // Une entrée de topic d'aide expose l'aide courte de /aidv.
         let topic = help_text(&CommandFeatures::default(), Some("aidv"));
         assert!(topic.contains("/aidv list|show ID|tickets ID|verify ID SHA"), "{topic}");
+    }
+
+    #[test]
+    fn parses_feature_command_with_trimmed_request_and_empty_request() {
+        assert_eq!(
+            parse_command("/feature"),
+            Some(Command::Feature {
+                request: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("/feature   "),
+            Some(Command::Feature {
+                request: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("  /feature   ajouter un export CSV  "),
+            Some(Command::Feature {
+                request: "ajouter un export CSV".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/feature@mybot ajouter des filtres\nmulti-lignes"),
+            Some(Command::Feature {
+                request: "ajouter des filtres\nmulti-lignes".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/featurex ajouter"),
+            Some(Command::Unknown("featurex".to_string()))
+        );
+        let topic = help_text(&CommandFeatures::default(), Some("feature"));
+        assert!(
+            topic.contains("/feature <demande> — ouvrir une mission AIDV en phase Ask"),
+            "{topic}"
+        );
     }
 
     #[test]

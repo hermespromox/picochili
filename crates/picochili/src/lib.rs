@@ -10,6 +10,7 @@ pub mod agent_profiles;
 pub mod agent_runs;
 pub mod agent_tools;
 pub mod aidv_cli;
+pub mod aidv_flow;
 pub mod aidv_telegram;
 pub mod approvals;
 pub mod attachments_cli;

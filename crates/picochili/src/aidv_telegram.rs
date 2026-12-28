@@ -12,7 +12,84 @@ use crate::cli::AidvCommand;
 
 /// Aide courte renvoyée quand la sous-commande est absente, mal formée ou
 /// inconnue.
-pub const AIDV_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA";
+pub const AIDV_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA | answer <mission> <question_id> <réponse> | go <mission>";
+
+/// Usage des sous-commandes d'écriture du flux AIDV (`answer`, `go`).
+pub const AIDV_FLOW_USAGE: &str =
+    "usage: /aidv answer <mission> <question_id> <réponse> | /aidv go <mission> [demande]";
+
+/// Action d'écriture du flux AIDV reconnue derrière `/aidv`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AidvFlowAction {
+    /// Enregistre la réponse libre à une question Ask.
+    Answer {
+        mission_id: String,
+        question_id: String,
+        answer: String,
+    },
+    /// Itemize la mission (contrat + tickets) puis passe en phase Do.
+    Go {
+        mission_id: String,
+        request: String,
+    },
+    /// Sous-commande `answer`/`go` mal formée.
+    Invalid,
+}
+
+/// Extrait un premier mot et le reste trimé (gère les espaces multiples).
+fn take_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    match text.find(char::is_whitespace) {
+        Some(index) => Some((&text[..index], text[index..].trim_start())),
+        None => Some((text, "")),
+    }
+}
+
+/// Analyse les arguments de `/aidv` pour les sous-commandes d'écriture.
+///
+/// Retourne `None` si le premier mot n'est ni `answer` ni `go` (la commande
+/// reste alors traitée en lecture seule par [`aidv_text_command`]). Un
+/// `answer`/`go` mal formé retourne `Some(AidvFlowAction::Invalid)`.
+pub fn parse_aidv_flow(args: &str) -> Option<AidvFlowAction> {
+    let (action, rest) = take_word(args)?;
+    match action.to_ascii_lowercase().as_str() {
+        "answer" => {
+            let Some((mission_id, rest)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            let Some((question_id, answer)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            let answer = answer.trim();
+            if mission_id.is_empty() || question_id.is_empty() || answer.is_empty() {
+                Some(AidvFlowAction::Invalid)
+            } else {
+                Some(AidvFlowAction::Answer {
+                    mission_id: mission_id.to_string(),
+                    question_id: question_id.to_string(),
+                    answer: answer.to_string(),
+                })
+            }
+        }
+        "go" => {
+            let Some((mission_id, request)) = take_word(rest) else {
+                return Some(AidvFlowAction::Invalid);
+            };
+            if mission_id.is_empty() {
+                Some(AidvFlowAction::Invalid)
+            } else {
+                Some(AidvFlowAction::Go {
+                    mission_id: mission_id.to_string(),
+                    request: request.trim().to_string(),
+                })
+            }
+        }
+        _ => None,
+    }
+}
 
 /// Exécute `/aidv <args>` en lecture seule sur le store `store_dir` et renvoie
 /// le texte destiné au canal Telegram.
@@ -92,5 +169,48 @@ mod tests {
             }
             other => panic!("verify inattendu: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_aidv_flow_recognizes_answer_and_go_forms() {
+        assert_eq!(parse_aidv_flow(""), None);
+        assert_eq!(parse_aidv_flow("list"), None);
+        assert_eq!(parse_aidv_flow("show M1"), None);
+        assert_eq!(parse_aidv_flow("answer"), Some(AidvFlowAction::Invalid));
+        assert_eq!(
+            parse_aidv_flow("answer M1 Q1"),
+            Some(AidvFlowAction::Invalid)
+        );
+        assert_eq!(parse_aidv_flow("go"), Some(AidvFlowAction::Invalid));
+        assert_eq!(
+            parse_aidv_flow("answer M1 Q1 format CSV ; UTF-8"),
+            Some(AidvFlowAction::Answer {
+                mission_id: "M1".to_string(),
+                question_id: "Q1".to_string(),
+                answer: "format CSV ; UTF-8".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("  answer   M1   Q2   réponse sur plusieurs mots  "),
+            Some(AidvFlowAction::Answer {
+                mission_id: "M1".to_string(),
+                question_id: "Q2".to_string(),
+                answer: "réponse sur plusieurs mots".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("go M1"),
+            Some(AidvFlowAction::Go {
+                mission_id: "M1".to_string(),
+                request: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_aidv_flow("go M1 demande complète"),
+            Some(AidvFlowAction::Go {
+                mission_id: "M1".to_string(),
+                request: "demande complète".to_string(),
+            })
+        );
     }
 }
