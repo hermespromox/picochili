@@ -1508,6 +1508,7 @@ dependencies = [
  "clap",
  "pico-agent",
  "pico-aidv",
+ "pico-aidv-run",
  "pico-core",
  "pico-ext",
  "pico-gateway",
