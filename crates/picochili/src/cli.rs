@@ -187,7 +187,7 @@ pub enum Command {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
-    /// Read-only inspection of AIDV missions (`aidv list|show|tickets|verify`).
+    /// Read-only inspection of AIDV missions (`aidv list|show|tickets|verify|report`).
     Aidv {
         /// Root directory of the mission store (default: `<data_dir>/aidv`).
         #[arg(long, global = true)]
@@ -419,6 +419,14 @@ pub enum AidvCommand {
         mission_id: String,
         /// Candidate commit SHA to verify.
         sha: String,
+    },
+    /// Print the deterministic text report of a mission (read-only).
+    Report {
+        /// Mission identifier.
+        mission_id: String,
+        /// Optional candidate commit SHA to evaluate in the report.
+        #[arg(long)]
+        sha: Option<String>,
     },
 }
 
