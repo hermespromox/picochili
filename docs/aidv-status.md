@@ -1,0 +1,203 @@
+# PicoChili · État d'implémentation AIDV (vagues 1–3)
+
+**Mise à jour : 28 décembre 2026 — branche `aidv-v1` (workspace 0.3.6).**
+
+Ce document décrit ce qui est réellement implémenté et testé du pivot AIDV
+(**Ask → Itemize → Do → Verify**) défini par la RFC
+[`docs/picochili-aidv-v1.md`](picochili-aidv-v1.md). Il ne remplace pas la RFC :
+en cas d'écart, la RFC est la cible et ce document l'état constaté dans le code.
+
+> **Statut global** — Les vagues 1 à 3 sont livrées : moteur pur, persistance,
+> git/worktrees, sandbox, façade d'orchestration et CLI de consultation. La
+> vague 4 (rapport, démo, documentation, scénarios CLI) est en cours sur des
+> branches séparées. Aucun flux interactif Ask, aucun sous-agent Coder/Verifier
+> et aucun canal (Telegram/Hermes) ne sont branchés à ce jour.
+
+## 1. Ce qui est livré
+
+| Vague | Crate / module | Contenu | Tests |
+|---|---|---|---|
+| 1 | `crates/pico-aidv` | Moteur déterministe : `model.rs`, `state.rs` (transitions mission/ticket), `contract.rs`, `graph.rs`, `verify.rs`, `journal.rs` | 88 (`tests/contract.rs` 16, `tests/graph.rs` 21, `tests/journal.rs` 25, `tests/verify.rs` 15, `tests/e2e_mission.rs` 2, 9 unitaires dans `src/state.rs`) |
+| 2 | `crates/pico-store` · `missions.rs` | Journal JSONL persistant par mission (`<root>/missions/<id>.jsonl`), append + `sync_all`, reprise torn-tail, réparation | 23 (`tests/missions.rs`) |
+| 2 | `crates/pico-tools` · `git_ops.rs` | Opérations git d'écriture typées (argv direct, sans shell, timeout, sortie bornée) : branche, commit, worktree, diff | 17 (`tests/git_ops.rs`) |
+| 2 | `crates/pico-tools` · `sandbox.rs` | Exécuteur isolé `bwrap` fail-closed + sonde (`probe_sandbox`) | 12 (`tests/sandbox.rs`) |
+| 3 | `crates/pico-aidv-run` | Façade `MissionService` : `start_mission`, `run_ticket`, `verify_mission` (+ `report` branché sur un stub) | 10 (`tests/service.rs`) |
+| 3 | `crates/picochili` · `aidv_cli.rs` | CLI en lecture seule `picochili aidv list\|show\|tickets\|verify [--store DIR]` | 11 (`tests/aidv_cli.rs`) |
+
+Les compteurs ci-dessus sont les fonctions `#[test]` présentes dans la branche.
+Les suites existantes de `pico-tools`, `pico-store` et `picochili` ne sont pas
+modifiées dans leur comportement par ces ajouts.
+
+### 1.1 Moteur `pico-aidv`
+
+Crate pure : aucun réseau, aucune horloge, aucun modèle. Invariants testés :
+
+- `contract.rs` — contrat versionné (objectif, décisions, hypothèses, exclusions,
+  critères `AC-xx`, contrôles obligatoires) et validation ; `new_contract`.
+- `state.rs` — transitions légales mission (`Ask → Itemize → Do → Verify →
+  Verified`, plus `Paused`/`Blocked`/`Cancelled` conservant la phase) et ticket
+  (`Planned → Open → Ready → Running → Checking → Accepted`/`Ready`,
+  `Blocked`) ; les transitions illégales et les sorties d'état terminal sont
+  rejetées.
+- `graph.rs` — `validate_graph`, `topological_order`, `ready_tickets` :
+  cycles, dépendances inconnues et critères non couverts refusés.
+- `verify.rs` — validation d'une preuve contre le contrat et le SHA courant
+  (révision et SHA périmés, critère ou contrôle inconnu), `evaluate_mission`,
+  et décision déterministe `decide` → `NextStep` (`Verified`, `ReturnToDo`,
+  `ReturnToItemize`, `ReturnToAsk`, `Blocked`).
+- `journal.rs` — journal en mémoire : append idempotent (`Appended` /
+  `DuplicateIgnored`), séquence monotone, `replay` déterministe. Le journal est
+  la source de vérité ; rejouer le même journal produit le même état.
+
+### 1.2 Persistance `pico-store::missions`
+
+`MissionStore` : un fichier JSONL par mission, identifiants validés
+`[A-Za-z0-9_-]{1,64}` (pas de traversée de chemin), un seul écrivain par
+mission (pas de verrou en v1). Un torn tail final (ligne sans `\n` ou JSON
+tronqué) est ignoré au chargement et tronqué sur disque par `repair` ; toute
+ligne complète invalide est une corruption ; un journal vide n'est pas
+rejouable (`StoreError::Corruption`). `replay` délègue la validation d'ordre et
+l'idempotence au moteur `pico-aidv::journal`.
+
+### 1.3 Git et sandbox `pico-tools`
+
+- `git_ops.rs` — `GitWorkspace`, `GitWriteConfig`, `GitOpError`. Argv direct vers
+  `git`, environnement vidé, timeout dur, sortie bornée ; aucune opération
+  destructive (`reset --hard`, `clean -fd`, force-push) exposée. Opérations :
+  `is_repo`, `head_sha`, `current_branch`, `is_clean`, `create_branch`,
+  `commit_all`, `add_worktree`, `remove_worktree`, `diff_stat` et validation des
+  noms de branche (`validate_branch_name`).
+- `sandbox.rs` — `probe_sandbox` et `run_isolated` via bubblewrap : chemin racine
+  en lecture seule, worktree en lecture-écriture, `--unshare-net`,
+  `--unshare-pid`, `--clearenv`, `--die-with-parent`, timeout et sortie bornée.
+  **Fail-closed** : si la sonde échoue, `SandboxError::Unavailable` est retourné
+  et aucune commande n'est exécutée.
+
+### 1.4 Façade `pico-aidv-run::MissionService`
+
+Orchestration déterministe (aucun modèle, aucun réseau) :
+
+- `start_mission` — valide le contrat (révision 1) et tous les tickets
+  (`Planned`), valide le graphe complet **avant toute écriture**, exige un
+  journal vierge, puis journalise `MissionCreated` → `Itemize` →
+  `ContractRecorded` → `TicketUpserted` (chaque ticket) → `Do`.
+- `run_ticket` — exige la phase `Do` et un ticket `Planned`/`Open`/`Ready`
+  (promu par `Planned → Open → Ready`), crée le worktree depuis `base` via
+  `git_ops`, journalise `Running` avec le SHA candidat, puis exécute chaque
+  `CheckRun` sous `run_isolated` et journalise une `Evidence` par contrôle
+  (`Passed`, `Failed`, ou `NotRun` + ticket `Blocked` si l'isolation est
+  indisponible, sans exécuter la suite). Transition finale : `Checking` →
+  `Accepted` si tous les contrôles passent, sinon `Ready`.
+- `verify_mission` — passe `Do → Verify` si besoin, évalue les preuves contre
+  `candidate_sha`, applique `decide` et transitionne : `Verified` → `Verified`,
+  `ReturnToDo` → `Do`, `Blocked` → `Blocked` en phase Verify.
+  `ReturnToItemize` et `ReturnToAsk` ne sont pas pris en charge par la façade
+  et remontent une erreur de protocole.
+- `report` — branché sur `report.rs`, qui est un **stub en cours** :
+  `MissionReport`, `TicketSummary` et `DeliveryState` sont définis mais
+  `build_report` et `render_text` sont des `todo!()`. Ne pas l'utiliser en
+  l'état.
+
+### 1.5 CLI `picochili aidv`
+
+Commandes **strictement en lecture seule** (aucune n'écrit dans le journal ni
+n'applique de transition ; `verify` constate une décision, il ne l'applique
+pas). Store par défaut : `<data_dir>/aidv` ; `--store DIR` est une option
+globale du sous-commande `aidv`.
+
+```sh
+picochili aidv list --store /path/to/aidv
+picochili aidv show M17 --store /path/to/aidv
+picochili aidv tickets M17 --store /path/to/aidv
+picochili aidv verify M17 <candidate-sha> --store /path/to/aidv
+```
+
+Codes de sortie (`crates/picochili/src/aidv_cli.rs`) :
+
+| Code | Signification |
+|---|---|
+| `0` | succès ; pour `verify`, décision `Verified` |
+| `2` | usage : identifiant de mission invalide |
+| `3` | (`Policy`) pour `verify` : décision différente de `Verified`, ou mission sans contrat |
+| `6` | (`StorageRecovery`) store/journal illisible ou mission introuvable |
+
+Le store n'est jamais créé par ces commandes ; un store absent donne
+« aucune mission » pour `list` et « mission introuvable » (code 6) pour une
+mission demandée.
+
+## 2. Architecture (dataflow)
+
+```
+            MissionService (pico-aidv-run)
+              │  start_mission / run_ticket / verify_mission
+              ▼
+   ┌─────────────────────┐        git_ops (pico-tools)
+   │   MissionStore      │◄──── worktree par ticket (branche depuis base)
+   │ pico-store::missions│        │
+   └─────────┬───────────┘        ▼
+             │ JSONL append + sync_all    sandbox (bwrap, fail-closed)
+             │                           │  execute CheckRun (argv, env)
+             ▼                           ▼
+   missions/<id>.jsonl ── replay ─► MissionRecord (pico-aidv::journal/model)
+                                      │  Evidence → evaluate_mission
+                                      ▼
+                                 decide → NextStep → transitions
+```
+
+- **Écriture** : la façade est le seul écrivain ; chaque intention et chaque
+  résultat sont journalisés (`Event` append-only, séquence strictement
+  croissante, doublons ignorés).
+- **Relecture** : `MissionRecord` est toujours reconstruit par `replay` du
+  journal ; le CLI et le moteur partagent cette relecture.
+- **Exécution** : un worktree git par ticket ; les contrôles sont exécutés par
+  `sandbox::run_isolated` (bubblewrap), preuve liée à
+  `(révision contrat, SHA candidat, check)` ; toute modification du candidat
+  invalide les preuves finales.
+
+## 3. Limites connues / non livré
+
+- **Pas de flux Ask interactif** : `start_mission` enregistre un contrat déjà
+  rédigé et passe directement à `Itemize`/`Do` ; la phase `Ask` n'est ni
+  pilotée par un modèle ni alimentée par des réponses utilisateur.
+- **Pas de sous-agents Coder/Verifier** branchés : `run_ticket` exécute des
+  `CheckRun` fournis par l'appelant dans un worktree déjà créé, il n'écrit pas
+  de code et ne délègue pas à un modèle. `verify_mission` applique la table de
+  décision sur des preuves existantes, sans vérificateur LLM distinct.
+- **Pas de budgets, de PR ni de GitHub Issues** : tickets locaux uniquement
+  (journal), aucune publication distante, aucun lien `external_ref` exploité.
+- **Pas de canal Telegram/Hermes** : seules la librairie et la CLI de lecture
+  existent ; aucun adaptateur de conversation n'utilise AIDV.
+- **Rapport non terminé** : `pico-aidv-run::report` est un stub `todo!()` ;
+  pas encore de rendu texte ni de distinction de livraison exploitable.
+- **Pas de benchmarks ni de mesure de coût**.
+- **Reprise** : journal torn-tail et idempotence sont traités ; la
+  réconciliation des actions externes (GitHub, processus) n'a pas d'objet
+  puisque aucune action externe n'est émise. Pas de verrou inter-processus
+  (un seul écrivain supposé).
+- **Recette RFC §7** : les scénarios du moteur et de la façade sont couverts
+  par les tests unitaires/intégration (y compris échec de vérification et
+  isolation indisponible), mais aucun parcours réel de bout en bout
+  (vrai dépôt + modèle + question utilisateur) n'est exécuté.
+
+## 4. Prochaines étapes (vague 4 et au-delà)
+
+- **Vague 4 (branches en cours)** : `aidv-report` (rapport `render_text` et
+  `MissionService::report`), `aidv-demo` (démonstration), `aidv-clie2e`
+  (scénarios CLI), finalisation de cette documentation.
+- Ensuite, selon la RFC §6 : branchement Ask/contrat sur un modèle, sous-agents
+  Planner/Coder/Verifier via `pico-agent`, publication GitHub Issues avec
+  réconciliation, budgets et PR optionnelle, canal Telegram/Hermes, benchmarks
+  et mesure des faux succès.
+
+## 5. Commandes de vérification
+
+```sh
+cargo test -p pico-aidv          # moteur pur
+cargo test -p pico-aidv-run      # façade (nécessite git et bwrap pour les tests d'exécution)
+cargo test -p pico-tools --test git_ops
+cargo test -p pico-tools --test sandbox
+cargo test -p pico-store --test missions
+cargo test -p picochili --test aidv_cli
+```
+
+Référence : RFC [`docs/picochili-aidv-v1.md`](picochili-aidv-v1.md).

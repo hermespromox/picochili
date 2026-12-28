@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **AIDV pivot (waves 1–3)**: deterministic AIDV engine (`pico-aidv`:
+  contract, graph, mission/ticket state machine, evidence verification,
+  journal replay), persistent JSONL mission store (`pico-store::missions`,
+  torn-tail recovery), typed git operations with worktrees and fail-closed
+  `bwrap` isolated check runner (`pico-tools::git_ops`, `sandbox`),
+  orchestration facade `MissionService` (`pico-aidv-run`) and read-only
+  `picochili aidv list|show|tickets|verify [--store DIR]` CLI. Still pending:
+  interactive Ask flow, Coder/Verifier sub-agents, budgets, GitHub Issues/PRs,
+  Telegram/Hermes channel, benchmarks; `report.rs` is a stub.
+  See [`docs/aidv-status.md`](docs/aidv-status.md) and
+  [`docs/picochili-aidv-v1.md`](docs/picochili-aidv-v1.md).
+
 ## 0.3.6 — 2026-12-24
 
 - **Updater health check robustness**: retries the staged binary `--version`
