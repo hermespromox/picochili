@@ -159,6 +159,10 @@ pub enum Command {
     Feature {
         request: String,
     },
+    /// `/mode [aidv|code]` — afficher ou changer le mode AIDV.
+    Mode {
+        args: String,
+    },
     Memory {
         args: String,
     },
@@ -372,6 +376,7 @@ pub enum CommandHandler {
     Tasks,
     Aidv,
     Feature,
+    Mode,
     Memory,
     Skills,
     Tools,
@@ -522,6 +527,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "ouvrir une mission AIDV en phase Ask",
         capability: CommandCapability::Core,
         handler: CommandHandler::Feature,
+    },
+    CommandSpec {
+        name: "mode",
+        aliases: &[],
+        usage: "[aidv|code]",
+        help: "afficher ou changer le mode AIDV",
+        capability: CommandCapability::Core,
+        handler: CommandHandler::Mode,
     },
     CommandSpec {
         name: "memory",
@@ -1008,6 +1021,9 @@ pub fn parse_command(text: &str) -> Option<Command> {
         },
         CommandHandler::Feature => Command::Feature {
             request: rest.to_string(),
+        },
+        CommandHandler::Mode => Command::Mode {
+            args: rest.trim().to_string(),
         },
         CommandHandler::Memory => Command::Memory {
             args: rest.to_string(),
@@ -1590,6 +1606,49 @@ mod tests {
         let topic = help_text(&CommandFeatures::default(), Some("feature"));
         assert!(
             topic.contains("/feature <demande> — ouvrir une mission AIDV en phase Ask"),
+            "{topic}"
+        );
+    }
+
+    #[test]
+    fn parses_mode_command_with_trimmed_args() {
+        assert_eq!(
+            parse_command("/mode"),
+            Some(Command::Mode {
+                args: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("/mode   "),
+            Some(Command::Mode {
+                args: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("/mode aidv"),
+            Some(Command::Mode {
+                args: "aidv".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("  /mode   code  "),
+            Some(Command::Mode {
+                args: "code".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/mode@mybot aidv"),
+            Some(Command::Mode {
+                args: "aidv".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/modex aidv"),
+            Some(Command::Unknown("modex".to_string()))
+        );
+        let topic = help_text(&CommandFeatures::default(), Some("mode"));
+        assert!(
+            topic.contains("/mode [aidv|code] — afficher ou changer le mode AIDV"),
             "{topic}"
         );
     }

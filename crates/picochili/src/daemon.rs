@@ -885,10 +885,26 @@ impl TelegramHandler for DaemonTelegramHandler {
             self.btw_runner.clone().unwrap_or_else(|| {
                 Arc::new(DaemonTurnRunner::new(&self.config, &self.paths, "btw", 30))
             });
-        let aidv_runner: Arc<dyn ReadOnlyTurnRunner> = self.btw_runner.clone().unwrap_or_else(|| {
-            Arc::new(DaemonTurnRunner::new(&self.config, &self.paths, "aidv", 120))
-        });
+        let aidv_ask_config =
+            crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Ask);
+        let aidv_itemize_config =
+            crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Itemize);
+        let aidv_ask_runner: Arc<dyn ReadOnlyTurnRunner> =
+            self.btw_runner.clone().unwrap_or_else(|| {
+                Arc::new(DaemonTurnRunner::new(&aidv_ask_config, &self.paths, "aidv", 120))
+            });
+        let aidv_itemize_runner: Arc<dyn ReadOnlyTurnRunner> =
+            self.btw_runner.clone().unwrap_or_else(|| {
+                Arc::new(DaemonTurnRunner::new(
+                    &aidv_itemize_config,
+                    &self.paths,
+                    "aidv",
+                    120,
+                ))
+            });
         let aidv_repo = aidv_repo_root(&self.config);
+        // Identifiant de conversation pour la clé de mode `owner|chat|repo`.
+        let chat_key = chat_id.to_string();
         let cron_config = self.config.clone();
         let cron_paths = self.paths.clone();
         let cron_turn_tx = self.turn_tx.clone();
@@ -1277,7 +1293,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                             aidv_go_reply(
                                 data_dir.clone(),
                                 aidv_repo.clone(),
-                                aidv_runner.clone(),
+                                aidv_itemize_runner.clone(),
                                 mission_id,
                                 request,
                             )
@@ -1290,6 +1306,18 @@ impl TelegramHandler for DaemonTelegramHandler {
                     };
                     ("aidv:command".to_string(), reply)
                 }
+                Command::Mode { args } => {
+                    let repo_key = aidv_repo.to_string_lossy().to_string();
+                    let reply = crate::aidv_mode::mode_reply(
+                        &config,
+                        &data_dir,
+                        &owner,
+                        &chat_key,
+                        &repo_key,
+                        &args,
+                    );
+                    ("control:mode".to_string(), reply)
+                }
                 Command::Feature { request } => {
                     let request = request.trim().to_string();
                     if request.is_empty() {
@@ -1298,15 +1326,25 @@ impl TelegramHandler for DaemonTelegramHandler {
                             "usage: /feature <demande>".to_string(),
                         )
                     } else {
-                        let reply = aidv_feature_reply(
-                            data_dir.clone(),
-                            aidv_repo.clone(),
-                            owner.clone(),
-                            aidv_runner.clone(),
-                            request,
-                        )
-                        .await;
-                        ("aidv:feature".to_string(), reply)
+                        let repo_key = aidv_repo.to_string_lossy().to_string();
+                        if crate::aidv_mode::get_mode(&data_dir, &owner, &chat_key, &repo_key)
+                            != crate::aidv_mode::AidvMode::Aidv
+                        {
+                            (
+                                "aidv:feature".to_string(),
+                                crate::aidv_mode::FEATURE_MODE_REQUIRED.to_string(),
+                            )
+                        } else {
+                            let reply = aidv_feature_reply(
+                                data_dir.clone(),
+                                aidv_repo.clone(),
+                                owner.clone(),
+                                aidv_ask_runner.clone(),
+                                request,
+                            )
+                            .await;
+                            ("aidv:feature".to_string(), reply)
+                        }
                     }
                 }
                 Command::Update { apply } => {
@@ -2125,6 +2163,9 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
+        // Pour les canaux génériques, l'identifiant de conversation est la
+        // session courante (initialisée au nom du canal, changée par /new).
+        let chat_key = current.clone();
         let agents = self.agents.clone();
         let owner = self.owner.clone();
         let cron_config = self.config.clone();
@@ -2225,8 +2266,12 @@ impl ChatHandler for DaemonChatHandler {
                             mission_id,
                             request,
                         }) => {
+                            let phase_config = crate::aidv_mode::apply_phase_model(
+                                &config,
+                                crate::aidv_mode::AidvPhase::Itemize,
+                            );
                             let runner: Arc<dyn ReadOnlyTurnRunner> =
-                                Arc::new(DaemonTurnRunner::new(&config, &paths, "aidv", 120));
+                                Arc::new(DaemonTurnRunner::new(&phase_config, &paths, "aidv", 120));
                             aidv_go_reply(
                                 config.data_dir.clone(),
                                 aidv_repo_root(&config),
@@ -2242,21 +2287,50 @@ impl ChatHandler for DaemonChatHandler {
                         None => crate::aidv_telegram::aidv_text_command(&args, &store_dir),
                     }
                 }
+                Command::Mode { args } => {
+                    let repo_root = aidv_repo_root(&config);
+                    let repo_key = repo_root.to_string_lossy().to_string();
+                    crate::aidv_mode::mode_reply(
+                        &config,
+                        &config.data_dir,
+                        &owner,
+                        &chat_key,
+                        &repo_key,
+                        &args,
+                    )
+                }
                 Command::Feature { request } => {
                     let request = request.trim().to_string();
                     if request.is_empty() {
                         "usage: /feature <demande>".to_string()
                     } else {
-                        let runner: Arc<dyn ReadOnlyTurnRunner> =
-                            Arc::new(DaemonTurnRunner::new(&config, &paths, "aidv", 120));
-                        aidv_feature_reply(
-                            config.data_dir.clone(),
-                            aidv_repo_root(&config),
-                            owner.clone(),
-                            runner,
-                            request,
-                        )
-                        .await
+                        let repo_root = aidv_repo_root(&config);
+                        let repo_key = repo_root.to_string_lossy().to_string();
+                        if crate::aidv_mode::get_mode(
+                            &config.data_dir,
+                            &owner,
+                            &chat_key,
+                            &repo_key,
+                        ) != crate::aidv_mode::AidvMode::Aidv
+                        {
+                            crate::aidv_mode::FEATURE_MODE_REQUIRED.to_string()
+                        } else {
+                            let phase_config = crate::aidv_mode::apply_phase_model(
+                                &config,
+                                crate::aidv_mode::AidvPhase::Ask,
+                            );
+                            let runner: Arc<dyn ReadOnlyTurnRunner> = Arc::new(
+                                DaemonTurnRunner::new(&phase_config, &paths, "aidv", 120),
+                            );
+                            aidv_feature_reply(
+                                config.data_dir.clone(),
+                                repo_root,
+                                owner.clone(),
+                                runner,
+                                request,
+                            )
+                            .await
+                        }
                     }
                 }
                 Command::Update { apply } => {
@@ -6315,6 +6389,181 @@ successes_to_close = 4
             notices: Vec::new(),
         };
         assert_eq!(telegram_reply_text(Ok(report)), "final answer");
+    }
+
+    #[tokio::test]
+    async fn telegram_mode_command_and_feature_guard_use_persisted_mode() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<OutboxCommand>(8);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let mut handler = DaemonTelegramHandler {
+            turn_tx,
+            outbox_tx,
+            chat_id: config.telegram.chat_id,
+            session: Arc::new(Mutex::new("session-a".to_string())),
+            active_cancel: Arc::new(Mutex::new(None)),
+            status,
+            broker: Arc::new(ApprovalBroker::new(&config, &paths)),
+            voice: config.voice.clone(),
+            voice_replies: false,
+            clarifications: Arc::new(ClarificationBroker::new()),
+            voice_prefs: Arc::new(Mutex::new(VoicePrefs::open(
+                paths.data_dir.join("telegram-voice-prefs.json"),
+            ))),
+            progress_settings: Arc::new(Mutex::new(ProgressSettings::default())),
+            config: config.clone(),
+            controls,
+            queue: Arc::new(Mutex::new(PromptQueue::new(4))),
+            queue_notify: Arc::new(tokio::sync::Notify::new()),
+            active_steer: Arc::new(Mutex::new(None)),
+            paths: paths.clone(),
+            agents: None,
+            owner: config.telegram.owner_id.to_string(),
+            background_tx: mpsc::channel::<String>(1).0,
+            background_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+            goal_tx: mpsc::channel::<String>(1).0,
+            btw_runner: None,
+        };
+        let reply = |rx: &mut mpsc::Receiver<OutboxCommand>| match rx.try_recv().unwrap() {
+            OutboxCommand::Enqueue { text, .. } => text,
+        };
+
+        handler
+            .on_command(Command::Mode {
+                args: String::new(),
+            })
+            .await
+            .unwrap();
+        let shown = reply(&mut outbox_rx);
+        assert!(shown.contains("mode: code"), "{shown}");
+        assert!(shown.contains("require_gates: true"), "{shown}");
+        assert!(shown.contains("modèle ask: défaut"), "{shown}");
+
+        // /feature hors mode AIDV → garde, aucune mission créée.
+        handler
+            .on_command(Command::Feature {
+                request: "ajouter un export CSV".to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            reply(&mut outbox_rx),
+            crate::aidv_mode::FEATURE_MODE_REQUIRED
+        );
+        assert!(!paths.data_dir.join("aidv").join("missions").exists());
+
+        handler
+            .on_command(Command::Mode {
+                args: "aidv".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("mode AIDV activé"));
+        let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
+        assert_eq!(
+            crate::aidv_mode::get_mode(
+                &paths.data_dir,
+                &config.telegram.owner_id.to_string(),
+                &config.telegram.chat_id.to_string(),
+                &repo_key,
+            ),
+            crate::aidv_mode::AidvMode::Aidv
+        );
+        handler
+            .on_command(Command::Mode {
+                args: String::new(),
+            })
+            .await
+            .unwrap();
+        assert!(reply(&mut outbox_rx).contains("mode: aidv"));
+    }
+
+    #[tokio::test]
+    async fn chat_handler_mode_command_and_feature_guard_use_session_as_chat() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(tmp.path());
+        let paths = RuntimePaths::from_config(&config);
+        let controls = Arc::new(Mutex::new(SessionControls::open(
+            paths.data_dir.join("session-controls.json"),
+        )));
+        let (turn_tx, _turn_rx) = mpsc::channel::<TurnRequest>(1);
+        let status = Arc::new(Mutex::new(StatusSnapshot::new(
+            &config,
+            Path::new("/tmp/config.toml"),
+        )));
+        let broker = Arc::new(ApprovalBroker::new(&config, &paths));
+        let active_cancel = Arc::new(Mutex::new(None::<CancelToken>));
+        let agents = Arc::new(crate::agent_runs::AgentRunManager::open(&config, &paths).unwrap());
+        let mut handler = make_chat_handler(
+            "slack",
+            &config,
+            &paths,
+            &turn_tx,
+            &active_cancel,
+            &status,
+            &broker,
+            &agents,
+            &config.telegram.owner_id.to_string(),
+            &controls,
+        );
+
+        // Garde hors mode AIDV.
+        let reply = handler
+            .on_command(Command::Feature {
+                request: "ajouter un export CSV".to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            reply.as_deref(),
+            Some(crate::aidv_mode::FEATURE_MODE_REQUIRED)
+        );
+        assert!(!paths.data_dir.join("aidv").join("missions").exists());
+
+        // /mode aidv active pour (owner, session courante, dépôt).
+        let activated = handler
+            .on_command(Command::Mode {
+                args: "aidv".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            activated
+                .as_deref()
+                .is_some_and(|text| text.contains("mode AIDV activé")),
+            "{activated:?}"
+        );
+        let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
+        assert_eq!(
+            crate::aidv_mode::get_mode(
+                &paths.data_dir,
+                &config.telegram.owner_id.to_string(),
+                "slack",
+                &repo_key,
+            ),
+            crate::aidv_mode::AidvMode::Aidv
+        );
+        let shown = handler
+            .on_command(Command::Mode {
+                args: String::new(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            shown
+                .as_deref()
+                .is_some_and(|text| text.contains("mode: aidv")),
+            "{shown:?}"
+        );
     }
 }
 
