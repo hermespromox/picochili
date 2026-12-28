@@ -151,6 +151,10 @@ pub enum Command {
     Tasks {
         args: String,
     },
+    /// `/aidv list | show ID | tickets ID | verify ID SHA` (raw text, lecture seule).
+    Aidv {
+        args: String,
+    },
     Memory {
         args: String,
     },
@@ -362,6 +366,7 @@ pub enum CommandHandler {
     Goal,
     Cron,
     Tasks,
+    Aidv,
     Memory,
     Skills,
     Tools,
@@ -496,6 +501,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: "Workflow board: /tasks [board] [page]",
         capability: CommandCapability::Core,
         handler: CommandHandler::Tasks,
+    },
+    CommandSpec {
+        name: "aidv",
+        aliases: &[],
+        usage: "list|show ID|tickets ID|verify ID SHA",
+        help: "AIDV missions (lecture seule): /aidv list|show|tickets|verify",
+        capability: CommandCapability::Core,
+        handler: CommandHandler::Aidv,
     },
     CommandSpec {
         name: "memory",
@@ -977,6 +990,9 @@ pub fn parse_command(text: &str) -> Option<Command> {
         CommandHandler::Tasks => Command::Tasks {
             args: rest.to_string(),
         },
+        CommandHandler::Aidv => Command::Aidv {
+            args: rest.to_string(),
+        },
         CommandHandler::Memory => Command::Memory {
             args: rest.to_string(),
         },
@@ -1297,6 +1313,7 @@ mod tests {
         for required in [
             "status", "new", "reset", "resume", "cancel", "agents", "help", "start", "version",
             "model", "think", "usage", "queue", "steer", "sessions", "rename", "retry", "undo",
+            "aidv",
         ] {
             assert!(names.contains_key(required), "menu missing /{required}");
         }
@@ -1317,6 +1334,7 @@ mod tests {
         let help = help_text(&features, None);
         assert!(help.contains(LEGACY_HELP_PREFIX));
         assert!(help.contains("/start") && help.contains("/version"));
+        assert!(help.contains("/aidv"), "{}", help);
         let topic = help_text(&features, Some("resume"));
         assert!(topic.contains("/resume [id]"));
         assert!(help_text(&features, Some("nope")).contains("unknown help topic"));
@@ -1475,6 +1493,52 @@ mod tests {
             parse_command("/tools bogus"),
             Some(Command::Unknown("tools".to_string()))
         );
+    }
+
+    #[test]
+    fn parses_aidv_command_and_rejects_unknown_commands() {
+        assert_eq!(
+            parse_command("/aidv"),
+            Some(Command::Aidv {
+                args: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("/aidv list"),
+            Some(Command::Aidv {
+                args: "list".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/aidv@mybot show M17"),
+            Some(Command::Aidv {
+                args: "show M17".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("/aidv verify M17 abc123"),
+            Some(Command::Aidv {
+                args: "verify M17 abc123".to_string()
+            })
+        );
+        assert_eq!(
+            parse_command("  /aidv   tickets M1  "),
+            Some(Command::Aidv {
+                args: "tickets M1".to_string()
+            })
+        );
+        // Une commande inconnue ne doit jamais devenir une commande aidv.
+        assert_eq!(
+            parse_command("/aidvx list"),
+            Some(Command::Unknown("aidvx".to_string()))
+        );
+        assert_eq!(
+            parse_command("/nope list"),
+            Some(Command::Unknown("nope".to_string()))
+        );
+        // Une entrée de topic d'aide expose l'aide courte de /aidv.
+        let topic = help_text(&CommandFeatures::default(), Some("aidv"));
+        assert!(topic.contains("/aidv list|show ID|tickets ID|verify ID SHA"), "{topic}");
     }
 
     #[test]

@@ -1158,6 +1158,11 @@ impl TelegramHandler for DaemonTelegramHandler {
                         };
                     ("tasks:command".to_string(), reply)
                 }
+                Command::Aidv { args } => {
+                    let store_dir = data_dir.join("aidv");
+                    let reply = crate::aidv_telegram::aidv_text_command(&args, &store_dir);
+                    ("aidv:command".to_string(), reply)
+                }
                 Command::Update { apply } => {
                     let text = if apply {
                         let (text, updated) = tokio::task::spawn_blocking(
@@ -2052,6 +2057,10 @@ impl ChatHandler for DaemonChatHandler {
                         Ok(lines) => lines.join("\n"),
                         Err(message) => message,
                     }
+                }
+                Command::Aidv { args } => {
+                    let store_dir = config.data_dir.join("aidv");
+                    crate::aidv_telegram::aidv_text_command(&args, &store_dir)
                 }
                 Command::Update { apply } => {
                     if apply {

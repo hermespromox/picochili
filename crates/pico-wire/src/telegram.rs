@@ -45,6 +45,10 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
     ),
     ("tasks", "Workflow board: /tasks [board] [page]"),
     (
+        "aidv",
+        "AIDV missions (lecture seule): /aidv list|show|tickets|verify",
+    ),
+    (
         "memory",
         "Owner memory: /memory show|search|add|edit|forget|pending|confirm|reject",
     ),
