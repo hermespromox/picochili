@@ -1,18 +1,22 @@
-//! Consultation en lecture seule des missions AIDV (`picochili aidv ...`)
-//! : `list`, `show`, `tickets`, `verify` et `report`.
+//! Consultation des missions AIDV (`picochili aidv ...`) : `list`, `show`,
+//! `tickets`, `verify` et `report` (lecture seule), plus `chat` (un tour de
+//! conversation AIDV naturelle via `aidv_chat_cli::run_aidv_chat`).
 //!
 //! Ce module lit le journal des missions (`pico-store::missions`) et rejoue
 //! les preuves avec le moteur `pico-aidv` (`evaluate_mission` + `decide`).
-//! Aucune commande n'écrit dans le journal et aucune ne déclenche de
-//! transition d'état : `verify` constate une décision, il ne l'applique pas.
+//! Aucune commande de consultation n'écrit dans le journal et aucune ne
+//! déclenche de transition d'état : `verify` constate une décision, il ne
+//! l'applique pas. Seul `chat` fait avancer la mission courante (questions,
+//! brouillons, exécution) en résolvant la configuration courante.
 //!
 //! Codes de sortie :
 //! - `0` succès (et décision `Verified` pour `verify`) ;
-//! - `2` usage (identifiant de mission invalide) ;
+//! - `2` usage (identifiant de mission invalide, message vide, config
+//!   illisible) ;
 //! - `3` (`ExitCode::Policy`) décision de vérification différente de
 //!   `Verified`, ou vérification impossible faute de contrat ;
-//! - `6` (`ExitCode::StorageRecovery`) store/journal illisible ou mission
-//!   introuvable.
+//! - `6` (`ExitCode::StorageRecovery`) store/journal illisible, mission
+//!   introuvable ou échec de la conversation `chat`.
 //!
 //! `run_aidv_command` retourne directement le code `i32`, ce qui permet aux
 //! tests de l'appeler sans passer par le binaire.
@@ -71,6 +75,36 @@ pub fn execute_aidv(command: &AidvCommand, store_dir: Option<&Path>) -> AidvOutc
         AidvCommand::Tickets { mission_id } => tickets(dir, mission_id),
         AidvCommand::Verify { mission_id, sha } => verify(dir, mission_id, sha),
         AidvCommand::Report { mission_id, sha } => report(dir, mission_id, sha.as_deref()),
+        AidvCommand::Chat { text } => execute_aidv_chat(&text.join(" ")),
+    }
+}
+
+/// Un tour de conversation AIDV naturelle (`picochili aidv chat <texte>`) :
+/// résout la configuration et les chemins courants (comme les autres
+/// commandes CLI : `resolve_config_path`, `Config::load`,
+/// `RuntimePaths::from_config`), puis délègue à
+/// `aidv_chat_cli::run_aidv_chat`.
+///
+/// Le message vide ou une config illisible renvoient le code usage `2` ; un
+/// échec de conversation (modèle, dépôt, store) le code storage `6`.
+pub fn execute_aidv_chat(text: &str) -> AidvOutcome {
+    let text = text.trim();
+    if text.is_empty() {
+        return failure(
+            ExitCode::UsageConfig,
+            "aidv: message vide (usage: picochili aidv chat <texte>)",
+        );
+    }
+    let config_path = crate::paths::resolve_config_path(None);
+    let config = match crate::config::Config::load(&config_path) {
+        Ok(config) => config,
+        Err(error) => return failure(ExitCode::UsageConfig, format!("aidv: {error}")),
+    };
+    let paths = crate::paths::RuntimePaths::from_config(&config);
+    let data_dir = config.data_dir.clone();
+    match crate::aidv_chat_cli::run_aidv_chat(&config, &paths, &data_dir, text) {
+        Ok(reply) => ok_outcome(reply),
+        Err(message) => failure(ExitCode::StorageRecovery, format!("aidv: {message}")),
     }
 }
 
