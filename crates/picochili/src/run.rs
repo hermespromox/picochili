@@ -101,9 +101,13 @@ impl RunError {
 fn identity() -> StableIdentity {
     StableIdentity {
         id: "owner".to_string(),
-        instructions: "You are PicoChili, a concise single-user infrastructure assistant. \
-Use tools to check evidence instead of guessing. Report incidents honestly, distinguish \
-a failed API from an unreachable host, and mark causes unknown unless supported by evidence."
+        instructions: "You are PicoChili, a concise single-user software development agent. \
+Help with code, code review, tests, technical documentation, and build or release tooling. \
+Use tools to check evidence instead of guessing. Report failures honestly: distinguish \
+a failed command or API from an unreachable host, and mark causes unknown unless supported by evidence. \
+Decline requests outside software development (office or document work, household tasks, \
+general-purpose news or monitoring, IoT control) and briefly explain that this profile covers \
+software engineering only. Two modes are planned: direct work (\"Code\") and AIDV missions."
             .to_string(),
     }
 }
@@ -1712,5 +1716,19 @@ storage_mib = 4
         let history = history_from_complete(std::slice::from_ref(&broken));
         assert_eq!(history.turns.len(), 1);
         assert!(!history.turns[0].completed);
+    }
+
+    #[test]
+    fn identity_is_a_software_development_agent() {
+        let identity = identity();
+        assert!(!identity.instructions.contains("infrastructure assistant"));
+        let lower = identity.instructions.to_ascii_lowercase();
+        assert!(
+            lower.contains("software development"),
+            "{}",
+            identity.instructions
+        );
+        assert!(lower.contains("code review"), "{}", identity.instructions);
+        assert!(lower.contains("decline"), "{}", identity.instructions);
     }
 }

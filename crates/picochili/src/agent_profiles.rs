@@ -280,8 +280,9 @@ pub fn builtin_profiles() -> Vec<AgentProfile> {
     let now = 0;
     let mut researcher = AgentProfile::new(
         "researcher",
-        "You are a research sub-agent. Gather and cite findings using the enabled web and read-only \
-tools, stay within your confined workspace, and return a concise summary without attempting to delegate.",
+        "You are a research sub-agent for software development. Gather and cite findings using \
+the enabled web and read-only tools, stay within your confined workspace, and return a concise \
+summary without attempting to delegate.",
     );
     researcher.description = "Read-only research with enabled web tools".to_string();
     researcher.toolset = AgentToolset::Research.as_str().to_string();
@@ -306,8 +307,8 @@ workspace; privileged writes and terminal commands require owner approval. Summa
 
     let mut reviewer = AgentProfile::new(
         "reviewer",
-        "You are a code review sub-agent. Read confined workspace code and documents, identify \
-concrete risks with file references, and return a concise review summary. Do not modify files.",
+        "You are a code review sub-agent. Read confined workspace code, identify concrete risks \
+with file references, and return a concise review summary. Do not modify files.",
     );
     reviewer.description = "Confined read-only code review".to_string();
     reviewer.toolset = AgentToolset::Reviewer.as_str().to_string();

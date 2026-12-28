@@ -34,7 +34,9 @@ use serde_json::json;
 
 use crate::approvals::{GatedSsh, GatedTerminal, GatedWorkspace, WriteGate};
 use crate::browser_tool::BrowserTools;
-use crate::config::{Config, SshToolsConfig, TerminalToolsConfig, WebSearchKind};
+use crate::config::{
+    Config, ProfilePreset, SshToolsConfig, TerminalToolsConfig, WebSearchKind,
+};
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;
@@ -1068,8 +1070,17 @@ fn build_agent_tools_inner(
             tools.ensure_disabled(name, "tools.browser.enabled = false");
         }
     }
-    if !config.tools.documents.enabled {
-        tools.ensure_disabled("document_read", "tools.documents.enabled = false");
+    // PC-A01 : le preset `standard` (et `minimal`) n'expose pas les outils
+    // généralistes ; `workstation` reste le seul preset autorisant document_read.
+    let documents_allowed =
+        config.tools.documents.enabled && config.profile.preset == ProfilePreset::Workstation;
+    if !documents_allowed {
+        let reason = if config.profile.preset != ProfilePreset::Workstation {
+            "document_read requires profile.preset = \"workstation\""
+        } else {
+            "tools.documents.enabled = false"
+        };
+        tools.ensure_disabled("document_read", reason);
     }
     if !config.tools.orchestra.enabled {
         tools.ensure_disabled("delegate_agents", "tools.orchestra.enabled = false");
@@ -1167,7 +1178,7 @@ fn build_agent_tools_inner(
         tools.browser = Some(BrowserTools::new(config.tools.browser.clone()));
     }
 
-    if config.tools.documents.enabled {
+    if documents_allowed {
         tools.documents = Some(DocumentTool::new(
             config.workspace.clone(),
             DocumentConfig {
@@ -1431,6 +1442,8 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
             ToolOutcome::Denied(_)
         ));
 
+        // PC-A01 : document_read n'est exposé qu'avec le preset `workstation`.
+        config.profile.preset = ProfilePreset::Workstation;
         config.tools.documents.enabled = true;
         config.tools.documents.max_bytes = 4;
         config.tools.orchestra.enabled = true;
@@ -1462,6 +1475,41 @@ hooks = [{ name = "modifier", command = ["/bin/echo", '{"action":"modify","argum
             enabled.execute("delegate_agents", r#"{"agents":[]}"#),
             ToolOutcome::Err(_)
         ));
+    }
+
+    #[test]
+    fn standard_and_minimal_presets_hide_document_read_even_when_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(tmp.path().join("work").join("doc.txt"), "hello doc").unwrap();
+        for preset in [ProfilePreset::Standard, ProfilePreset::Minimal] {
+            let mut config = config_with_hooks(tmp.path(), "");
+            config.profile.preset = preset;
+            config.tools.documents.enabled = true;
+            let paths = RuntimePaths::from_config(&config);
+            let mut tools = build_agent_tools(&config, &paths, WriteGate::Denied).unwrap();
+            let names: Vec<String> = pico_agent::ToolExecutor::specs(&tools)
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect();
+            assert!(
+                !names.iter().any(|n| n == "document_read"),
+                "{preset:?}: {names:?}"
+            );
+            let outcome = tools.execute("document_read", r#"{"path":"doc.txt"}"#);
+            assert!(matches!(outcome, ToolOutcome::Denied(_)), "{outcome:?}");
+        }
+
+        let mut workstation = config_with_hooks(tmp.path(), "");
+        workstation.profile.preset = ProfilePreset::Workstation;
+        workstation.tools.documents.enabled = true;
+        let paths = RuntimePaths::from_config(&workstation);
+        let tools = build_agent_tools(&workstation, &paths, WriteGate::Denied).unwrap();
+        let names: Vec<String> = pico_agent::ToolExecutor::specs(&tools)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "document_read"), "{names:?}");
     }
 
     #[test]
