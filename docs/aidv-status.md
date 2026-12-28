@@ -24,6 +24,10 @@ en cas d'écart, la RFC est la cible et ce document l'état constaté dans le co
 | 3 | `crates/pico-aidv-run` | Façade `MissionService` : `start_mission`, `run_ticket`, `verify_mission` | 10 (`tests/service.rs`) |
 | 4 | `crates/pico-aidv-run` · `report.rs` | Rapport `MissionReport`, `render_text`, `MissionService::report` | 7 (`tests/report.rs`) |
 | 4 | `crates/pico-aidv-run` · `examples/aidv_demo.rs` | Démo exécutable de bout en bout (dépôt git + sandbox + preuves + décision) | `cargo run -p pico-aidv-run --example aidv_demo` (exit 0) |
+| 5 | `crates/pico-aidv` · Ask | Événements `AskQuestionAsked` / `AskAnswerRecorded` : replay validé (id unique, réponse liée, une seule réponse, phase Ask uniquement) ; `MissionRecord.questions` / `.answers` | 11 (`tests/ask.rs`) |
+| 5 | `crates/pico-gateway` + `crates/picochili` | Commande Telegram `/aidv list|show ID|tickets ID|verify ID SHA` (lecture seule) : parsing gateway + dispatch dans les deux `on_command` + `BOT_COMMANDS` | 8 (`tests/aidv_telegram.rs`) + tests parsing gateway (167 au total) |
+| 5 | `crates/picochili` · CLI | `picochili aidv report ID [--sha SHA]` (rapport texte via `pico_aidv_run::report`) | 5 ajoutés dans `tests/aidv_cli.rs` (16 au total) |
+| 5 | `docs/aidv-a01-tool-inventory.md` | Inventaire factuel outils/prompts/commandes + plan PC-A01 (doc) | — |
 | 4 | `crates/picochili` · `tests/aidv_e2e.rs` | E2E : mission créée par `MissionService` puis lue par la CLI sur le même store | 1 (`tests/aidv_e2e.rs`) |
 | 3 | `crates/picochili` · `aidv_cli.rs` | CLI en lecture seule `picochili aidv list\|show\|tickets\|verify [--store DIR]` | 11 (`tests/aidv_cli.rs`) |
 
@@ -91,6 +95,11 @@ Orchestration déterministe (aucun modèle, aucun réseau) :
   (`Passed`, `Failed`, ou `NotRun` + ticket `Blocked` si l'isolation est
   indisponible, sans exécuter la suite). Transition finale : `Checking` →
   `Accepted` si tous les contrôles passent, sinon `Ready`.
+- Journal Ask (vague 5) : `EventKind::AskQuestionAsked { question }` et
+  `EventKind::AskAnswerRecorded { answer }`, acceptés uniquement en phase
+  `Ask` (id de question unique, réponse à une question existante, une seule
+  réponse par question, textes non vides). Rejoués dans
+  `MissionRecord.questions` / `.answers`.
 - `verify_mission` — passe `Do → Verify` si besoin, évalue les preuves contre
   `candidate_sha`, applique `decide` et transitionne : `Verified` → `Verified`,
   `ReturnToDo` → `Do`, `Blocked` → `Blocked` en phase Verify.
@@ -115,7 +124,13 @@ picochili aidv list --store /path/to/aidv
 picochili aidv show M17 --store /path/to/aidv
 picochili aidv tickets M17 --store /path/to/aidv
 picochili aidv verify M17 <candidate-sha> --store /path/to/aidv
+picochili aidv report M17 [--sha <candidate-sha>] --store /path/to/aidv
 ```
+
+Le même sous-ensemble est disponible sur Telegram : `/aidv list | show ID |
+tickets ID | verify ID SHA` (lecture seule, même store `data_dir/aidv`).
+`report` affiche `pico_aidv_run::report::render_text` (état, tickets,
+évaluation/décision, livraison).
 
 Codes de sortie (`crates/picochili/src/aidv_cli.rs`) :
 
@@ -161,9 +176,11 @@ mission demandée.
 
 ## 3. Limites connues / non livré
 
-- **Pas de flux Ask interactif** : `start_mission` enregistre un contrat déjà
-  rédigé et passe directement à `Itemize`/`Do` ; la phase `Ask` n'est ni
-  pilotée par un modèle ni alimentée par des réponses utilisateur.
+- **Pas de flux Ask interactif** : le journal sait désormais enregistrer
+  questions et réponses (`AskQuestionAsked` / `AskAnswerRecorded`), mais rien
+  ne les émet encore (pas de contrat rédigé par un modèle, pas de saisie
+  utilisateur interactive) ; `start_mission` enregistre un contrat déjà rédigé
+  et passe directement à `Itemize`/`Do`.
 - **Pas de sous-agents Coder/Verifier** branchés : `run_ticket` exécute des
   `CheckRun` fournis par l'appelant dans un worktree déjà créé, il n'écrit pas
   de code et ne délègue pas à un modèle. `verify_mission` applique la table de
@@ -182,13 +199,16 @@ mission demandée.
   voir `tests/aidv_e2e.rs` et l'exemple `aidv_demo`) sont couverts ; un
   parcours complet avec modèle et question utilisateur reste à faire.
 
-## 4. Prochaines étapes (vague 5)
+## 4. Prochaines étapes (vague 6)
 
-- Vague 4 livrée : rapport (`report.rs`), démo exécutable, e2e CLI+service, cette documentation.
-- Ensuite, selon la RFC §6 : branchement Ask/contrat sur un modèle, sous-agents
-  Planner/Coder/Verifier via `pico-agent`, publication GitHub Issues avec
-  réconciliation, budgets et PR optionnelle, canal Telegram/Hermes, benchmarks
-  et mesure des faux succès.
+- Vague 5 livrée : événements Ask dans le cœur, commande Telegram `/aidv`,
+  CLI `aidv report`, inventaire `docs/aidv-a01-tool-inventory.md`.
+- Ensuite, selon la RFC §6 : branchement Ask/contrat sur un modèle (émission
+  des événements Ask), sous-agents Planner/Coder/Verifier via `pico-agent`
+  (écriture de code dans le worktree du ticket), application de PC-A01
+  (retrait des outils généralistes du profil standard, cf. inventaire),
+  publication GitHub Issues avec réconciliation, budgets et PR optionnelle,
+  benchmarks et mesure des faux succès.
 
 ## 5. Commandes de vérification
 
@@ -200,6 +220,8 @@ cargo test -p pico-tools --test sandbox
 cargo test -p pico-store --test missions
 cargo test -p picochili --test aidv_cli
 cargo test -p picochili --test aidv_e2e
+cargo test -p picochili --test aidv_telegram
+cargo test -p pico-gateway
 cargo run -p pico-aidv-run --example aidv_demo   # démo bout en bout, exit 0 si Verified
 ```
 
