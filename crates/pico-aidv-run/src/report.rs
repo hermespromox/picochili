@@ -6,7 +6,7 @@
 //! vérifiée, donc `DeliveryState` ne produit que `None` ou `LocalBranchVerified`
 //! tant que rien d'autre n'est journalisé.
 
-use pico_aidv::model::MissionRecord;
+use pico_aidv::model::{MissionRecord, MissionState};
 use pico_aidv::verify::{decide, evaluate_mission, Evaluation, NextStep};
 
 /// État de livraison, distinct de l'état technique de la mission.
@@ -63,7 +63,72 @@ pub struct MissionReport {
 ///   sinon `None` ;
 /// - `tickets` : un `TicketSummary` par ticket, dans l'ordre du journal.
 pub fn build_report(record: &MissionRecord, candidate_sha: Option<&str>) -> MissionReport {
-    todo!("implémenter par le sous-agent report")
+    // Vue lisible de l'état technique : Debug de l'état et de sa phase.
+    let state = format!("{:?}", record.state);
+    let phase = format!("{:?}", record.state.phase());
+    let contract_revision = record.contract.as_ref().map(|c| c.revision);
+
+    // SHA candidat : paramètre explicite prioritaire, puis champ du record,
+    // enfin la dernière preuve enregistrée dans le journal.
+    let sha = candidate_sha
+        .map(|s| s.to_string())
+        .or_else(|| record.candidate_sha.clone())
+        .or_else(|| record.evidences.last().map(|e| e.sha.clone()));
+
+    // Évaluation et décision seulement si un contrat ET un SHA existent.
+    let (evaluation, decision) = match (record.contract.as_ref(), sha.as_deref()) {
+        (Some(contract), Some(sha)) => {
+            let evaluation = evaluate_mission(contract, &record.evidences, sha);
+            let decision = decide(&evaluation);
+            (Some(evaluation), Some(decision))
+        }
+        _ => (None, None),
+    };
+
+    // La livraison v1 s'arrête à la branche locale vérifiée.
+    let delivery = if record.state == MissionState::Verified {
+        DeliveryState::LocalBranchVerified
+    } else {
+        DeliveryState::None
+    };
+
+    // Un résumé par ticket, dans l'ordre du journal (sans tri).
+    let tickets = record
+        .tickets
+        .iter()
+        .map(|ticket| TicketSummary {
+            id: ticket.id.clone(),
+            state: format!("{:?}", ticket.state),
+            attempt: ticket.attempt,
+            depends_on: ticket.depends_on.clone(),
+            criteria_ids: ticket.criteria_ids.clone(),
+        })
+        .collect();
+
+    MissionReport {
+        mission_id: record.id.clone(),
+        repo: record.repo.clone(),
+        owner: record.owner.clone(),
+        state,
+        phase,
+        contract_revision,
+        base_sha: record.base_sha.clone(),
+        candidate_sha: sha,
+        tickets,
+        evaluation,
+        decision,
+        evidence_count: record.evidences.len(),
+        delivery,
+    }
+}
+
+/// Joint une liste d'identifiants, ou « - » si elle est vide.
+fn join_ids(items: &[String]) -> String {
+    if items.is_empty() {
+        "-".to_string()
+    } else {
+        items.join(", ")
+    }
 }
 
 /// Rend le rapport en texte déterministe (une entrée = une ligne ou bloc),
@@ -71,5 +136,84 @@ pub fn build_report(record: &MissionRecord, candidate_sha: Option<&str>) -> Miss
 /// lignes de tickets (id, état, tentative), critères couverts / non couverts,
 /// décision si présente, état de livraison et nombre de preuves.
 pub fn render_text(report: &MissionReport) -> String {
-    todo!("implémenter par le sous-agent report")
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("Mission: {}", report.mission_id));
+    lines.push(format!("État: {} (phase {})", report.state, report.phase));
+    lines.push(format!("Dépôt: {} (owner: {})", report.repo, report.owner));
+    lines.push(format!(
+        "Contrat: révision {}",
+        report
+            .contract_revision
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    ));
+    lines.push(format!("SHA de base: {}", report.base_sha));
+    lines.push(format!(
+        "SHA candidat: {}",
+        report.candidate_sha.as_deref().unwrap_or("-")
+    ));
+
+    lines.push(format!("Tickets ({}):", report.tickets.len()));
+    if report.tickets.is_empty() {
+        lines.push("  - aucun ticket".to_string());
+    }
+    for ticket in &report.tickets {
+        lines.push(format!(
+            "  - {}: état {}, tentative {} (critères: {} ; dépend de: {})",
+            ticket.id,
+            ticket.state,
+            ticket.attempt,
+            join_ids(&ticket.criteria_ids),
+            join_ids(&ticket.depends_on)
+        ));
+    }
+
+    match &report.evaluation {
+        Some(evaluation) => {
+            lines.push("Évaluation:".to_string());
+            lines.push(format!(
+                "  Critères couverts: {}",
+                join_ids(&evaluation.criteria_covered)
+            ));
+            lines.push(format!(
+                "  Critères non couverts: {}",
+                join_ids(&evaluation.criteria_uncovered)
+            ));
+            // Contrôles en anomalie : imprimés seulement s'ils existent.
+            if !evaluation.failed_checks.is_empty() {
+                lines.push(format!(
+                    "  Contrôles échoués: {}",
+                    evaluation.failed_checks.join(", ")
+                ));
+            }
+            if !evaluation.missing_checks.is_empty() {
+                lines.push(format!(
+                    "  Contrôles manquants: {}",
+                    evaluation.missing_checks.join(", ")
+                ));
+            }
+            if !evaluation.not_run_checks.is_empty() {
+                lines.push(format!(
+                    "  Contrôles non exécutés: {}",
+                    evaluation.not_run_checks.join(", ")
+                ));
+            }
+        }
+        None => {
+            lines.push("Évaluation: indisponible".to_string());
+            lines.push("  Critères couverts: -".to_string());
+            lines.push("  Critères non couverts: -".to_string());
+        }
+    }
+
+    match &report.decision {
+        Some(decision) => lines.push(format!("Décision: {decision:?}")),
+        None => lines.push("Décision: -".to_string()),
+    }
+    lines.push(format!("Livraison: {:?}", report.delivery));
+    lines.push(format!("Preuves: {}", report.evidence_count));
+
+    let mut rendered = lines.join("\n");
+    rendered.push('\n');
+    rendered
 }
