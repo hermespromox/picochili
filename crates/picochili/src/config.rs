@@ -69,6 +69,49 @@ pub struct Config {
     /// Optional runtime capability preset (`[profile] preset = ...`).
     #[serde(default)]
     pub profile: ProfileConfig,
+    /// Mode AIDV persistant : racine des worktrees, garde-fous et modèles par
+    /// phase (`[aidv]` / `[aidv.models]`).
+    #[serde(default)]
+    pub aidv: AidvConfig,
+}
+
+/// `[aidv]`: réglages du mode AIDV (worktrees, gates, modèles par phase).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AidvConfig {
+    /// Racine des worktrees AIDV. `None` → `<data_dir>/aidv/worktrees`.
+    #[serde(default)]
+    pub worktree_root: Option<String>,
+    /// Confirmation explicite avant chaque passage de phase (défaut `true`).
+    #[serde(default = "default_true")]
+    pub require_gates: bool,
+    /// Modèles par phase (`[aidv.models]`).
+    #[serde(default)]
+    pub models: AidvModels,
+}
+
+impl Default for AidvConfig {
+    fn default() -> Self {
+        Self {
+            worktree_root: None,
+            require_gates: true,
+            models: AidvModels::default(),
+        }
+    }
+}
+
+/// `[aidv.models]`: surcharges `provider/model` par phase (absent = défaut).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AidvModels {
+    #[serde(default)]
+    pub ask: Option<String>,
+    #[serde(default)]
+    pub itemize: Option<String>,
+    #[serde(default, rename = "do")]
+    pub r#do: Option<String>,
+    #[serde(default)]
+    pub verify: Option<String>,
 }
 
 /// Runtime preset names exposed by the documented profiles.
@@ -4240,6 +4283,58 @@ max_text_bytes = 4096\n",
         ))
         .unwrap_err()
         .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn aidv_section_defaults_and_partial_values_parse() {
+        // Section absente → défauts (worktree_root None, gates activées,
+        // aucun modèle de phase surchargé).
+        let base = Config::parse_str(VALID_EXAMPLE).unwrap();
+        assert!(base.aidv.worktree_root.is_none());
+        assert!(base.aidv.require_gates);
+        assert!(base.aidv.models.ask.is_none());
+        assert!(base.aidv.models.itemize.is_none());
+        assert!(base.aidv.models.r#do.is_none());
+        assert!(base.aidv.models.verify.is_none());
+
+        // Section partielle : seules les clés présentes sont lues.
+        let partial = Config::parse_str(&format!(
+            "{VALID_EXAMPLE}\n[aidv]\nworktree_root = \"/tmp/wt-aidv\"\nrequire_gates = false\n\n[aidv.models]\nask = \"openrouter/model-ask\"\nverify = \"anthropic/claude-verify\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            partial.aidv.worktree_root.as_deref(),
+            Some("/tmp/wt-aidv")
+        );
+        assert!(!partial.aidv.require_gates);
+        assert_eq!(
+            partial.aidv.models.ask.as_deref(),
+            Some("openrouter/model-ask")
+        );
+        assert!(partial.aidv.models.itemize.is_none());
+        assert!(partial.aidv.models.r#do.is_none());
+        assert_eq!(
+            partial.aidv.models.verify.as_deref(),
+            Some("anthropic/claude-verify")
+        );
+
+        // Modèles seuls : les autres défauts restent appliqués.
+        let models_only = Config::parse_str(&format!(
+            "{VALID_EXAMPLE}\n[aidv.models]\ndo = \"openai-compatible/model-do\"\n"
+        ))
+        .unwrap();
+        assert!(models_only.aidv.worktree_root.is_none());
+        assert!(models_only.aidv.require_gates);
+        assert_eq!(
+            models_only.aidv.models.r#do.as_deref(),
+            Some("openai-compatible/model-do")
+        );
+
+        // Clé inconnue rejetée dans [aidv] comme partout ailleurs.
+        let err = Config::parse_str(&format!("{VALID_EXAMPLE}\n[aidv]\nmystery = 1\n"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("unknown field"), "{err}");
     }
 }
