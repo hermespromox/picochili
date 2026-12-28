@@ -12,8 +12,10 @@
 #![forbid(unsafe_code)]
 
 pub mod ask_flow;
+pub mod auto;
 pub mod coder;
 pub mod draft;
+pub mod llmcoder;
 pub mod report;
 
 use std::collections::BTreeSet;
