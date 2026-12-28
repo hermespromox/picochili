@@ -28,6 +28,13 @@ en cas d'écart, la RFC est la cible et ce document l'état constaté dans le co
 | 5 | `crates/pico-gateway` + `crates/picochili` | Commande Telegram `/aidv list|show ID|tickets ID|verify ID SHA` (lecture seule) : parsing gateway + dispatch dans les deux `on_command` + `BOT_COMMANDS` | 8 (`tests/aidv_telegram.rs`) + tests parsing gateway (167 au total) |
 | 5 | `crates/picochili` · CLI | `picochili aidv report ID [--sha SHA]` (rapport texte via `pico_aidv_run::report`) | 5 ajoutés dans `tests/aidv_cli.rs` (16 au total) |
 | 5 | `docs/aidv-a01-tool-inventory.md` | Inventaire factuel outils/prompts/commandes + plan PC-A01 (doc) | — |
+| 6 | `crates/pico-aidv-run` · `draft.rs` | Protocole LLM déterministe : prompts Ask/contrat/tickets + parseurs JSON tolérants (fences) → `AskQuestion`/`Contract`/`Ticket` validés | 29 (`tests/draft.rs`) |
+| 6 | `crates/pico-aidv-run` · `ask_flow.rs` (+ gates) | Cycle Ask (`open_ask`/`ask_question`/`record_answer`/`close_ask`) + gates (`record_contract`, `record_tickets`) | 8 (`ask_flow`) + 8 (`gates`) |
+| 6 | `crates/pico-aidv-run` · `coder.rs` + `llmcoder.rs` | Boucle Coder (tentatives bornées, feedback, commit, preuves) + Coder LLM « protocole fichiers » | 6 + 13 |
+| 6 | `crates/pico-aidv-run` · `auto.rs` + `parallel.rs` | Orchestration auto (`auto_ask`, `auto_itemize`, `auto_run_tickets`) + Do parallèle par vagues (threads, journal sérialisé, preuves mission-level sur SHA intégré) | 9 + 7 |
+| 6 | `crates/pico-aidv-run` · `advisor.rs` + `examples/aidv_auto_demo.rs` | Avis de vérification LLM (prompt + parse, consultatif) + démo exécutable du pipeline auto complet sans réseau (exit 0, Verified) | 10 + exécution |
+| 6 | `crates/picochili` · `aidv_flow.rs`, `aidv_mode.rs`, daemon + gateway `/feature`, `/mode` | Mode AIDV persistant par `(owner, chat, repo)` (`mode.json`), config `[aidv]`/`[aidv.models]` (ask/itemize/do/verify), Telegram `/mode [aidv|code]`, `/feature <demande>`, `/aidv answer|go|draft|confirm|reject|run` (brouillons hors journal, gates, `LlmCoder` + Do parallèle) | 401 (picochili) + 169 (gateway) |
+| 6 | PC-A01 points 1 & 4 | Prompts recadrés développement logiciel ; preset `standard` n'expose plus `document_read` (Workstation seulement) | inclus picochili |
 | 4 | `crates/picochili` · `tests/aidv_e2e.rs` | E2E : mission créée par `MissionService` puis lue par la CLI sur le même store | 1 (`tests/aidv_e2e.rs`) |
 | 3 | `crates/picochili` · `aidv_cli.rs` | CLI en lecture seule `picochili aidv list\|show\|tickets\|verify [--store DIR]` | 11 (`tests/aidv_cli.rs`) |
 
@@ -199,16 +206,20 @@ mission demandée.
   voir `tests/aidv_e2e.rs` et l'exemple `aidv_demo`) sont couverts ; un
   parcours complet avec modèle et question utilisateur reste à faire.
 
-## 4. Prochaines étapes (vague 6)
+## 4. Prochaines étapes (vague 7)
 
-- Vague 5 livrée : événements Ask dans le cœur, commande Telegram `/aidv`,
-  CLI `aidv report`, inventaire `docs/aidv-a01-tool-inventory.md`.
-- Ensuite, selon la RFC §6 : branchement Ask/contrat sur un modèle (émission
-  des événements Ask), sous-agents Planner/Coder/Verifier via `pico-agent`
-  (écriture de code dans le worktree du ticket), application de PC-A01
-  (retrait des outils généralistes du profil standard, cf. inventaire),
+- Vague 6 livrée : mode AIDV (`docs/aidv-mode-design.md`) — intelligence autonome
+  branchée : `/mode aidv` → `/feature <demande>` (Ask par le modèle) →
+  `/aidv answer` → `/aidv draft` → `/aidv confirm` (gate Ask→Itemize →
+  brouillon de plan → gate Itemize→Do) → `/aidv run` (LlmCoder sur le modèle
+  de phase `do` + Do parallèle par vagues) → `Verified` + rapport.
+- Reste à faire : câbler l'avis LLM de vérification (`advisor.rs`) sur une
+  commande (`/aidv verify` multi-modèle + arbitre), gate Do→Verify explicite
+  (aujourd'hui `verify` est enchaîné à la fin de `auto_run_tickets_parallel`),
+  équivalent CLI du flux (`picochili aidv feature/answer/confirm/run`),
+  Do par outil/agent à part entière (le `LlmCoder` protocole-fichiers est un v1),
   publication GitHub Issues avec réconciliation, budgets et PR optionnelle,
-  benchmarks et mesure des faux succès.
+  benchmarks et mesure des faux succès, PC-A01 points 2/5 (features Cargo, CLI/Telegram non-dev).
 
 ## 5. Commandes de vérification
 
@@ -222,7 +233,8 @@ cargo test -p picochili --test aidv_cli
 cargo test -p picochili --test aidv_e2e
 cargo test -p picochili --test aidv_telegram
 cargo test -p pico-gateway
-cargo run -p pico-aidv-run --example aidv_demo   # démo bout en bout, exit 0 si Verified
+cargo run -p pico-aidv-run --example aidv_demo        # démo manuelle (MissionService + run_ticket)
+cargo run -p pico-aidv-run --example aidv_auto_demo   # démo auto complète (auto_* + LlmCoder + Do parallèle), exit 0 si Verified
 ```
 
 Référence : RFC [`docs/picochili-aidv-v1.md`](picochili-aidv-v1.md).
