@@ -15,6 +15,7 @@ mod import_apply;
 mod import_scan;
 pub mod index;
 pub mod memory;
+pub mod missions;
 pub mod query;
 pub mod record;
 pub mod semantic;

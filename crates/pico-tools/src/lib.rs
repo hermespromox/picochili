@@ -19,12 +19,14 @@
 
 pub mod approval;
 pub mod devtools;
+pub mod git_ops;
 pub mod documents;
 pub mod memory;
 pub mod office;
 pub mod pending;
 pub mod pipeline;
 pub mod policy;
+pub mod sandbox;
 pub mod probe;
 pub mod registry;
 pub mod schema;
