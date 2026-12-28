@@ -5,6 +5,7 @@ members = [
     "crates/pico-store",
     "crates/pico-wire",
     "crates/pico-agent",
+    "crates/pico-aidv",
     "crates/pico-tools",
     "crates/pico-gateway",
     "crates/pico-mcp",
