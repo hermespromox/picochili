@@ -1,182 +1,182 @@
-# Mode AIDV — design produit (vagues 6c–7)
+# AIDV mode — product design (waves 6c–7)
 
-Complète la RFC (`docs/picochili-aidv-v1.md`) avec ce qui a été demandé explicitement :
-un **mode** que l'on active, dont le **parcours principal est une conversation naturelle**
-après `/AIDV` (les commandes techniques restent des raccourcis explicites), **un modèle
-par phase, par conversation**, et un **Do parallèle par sous-agents**.
+Complements the RFC (`docs/picochili-aidv-v1.md`) with what was explicitly requested:
+a **mode** that we activate, whose **main flow is a natural conversation**
+after `/AIDV` (technical commands remain explicit shortcuts), **one model
+per phase, per conversation**, and a **parallel Do by sub-agents**.
 
-Statut par élément : ✅ implémenté · 🚧 en cours (stub ou branchement partiel) · 🗓️ prévu (spec seule).
+Status per item: ✅ implemented · 🚧 in progress (stub or partial wiring) · 🗓️ planned (spec only).
 
-## 1. Activation du mode (/AIDV)
+## 1. Mode activation (/AIDV)
 
-- `/aidv` **sans argument** (Telegram) : bascule directe en mode AIDV pour le triplet
-  `(owner, chat, dépôt)` — **aucun travail lancé**. 🚧
-- `/aidv off` revient en mode Code ; `/mode aidv` et `/mode code` restent valables
-  (équivalents). ✅ `/mode` · 🚧 `/aidv` / `/aidv off`.
-- `/mode` (sans argument) affiche dépôt, branche de base, `require_gates`, `worktree_root`,
-  modèle par phase, garde-fous, destination des tickets. ✅
-- Persistance : `<data_dir>/aidv/mode.json` (map clé `owner|chat|repo` → `"aidv"`/`"code"`). ✅
-  Toute lecture absente, tronquée ou illisible retombe sur `code` (fail-safe : aucune
-  mission AIDV ouverte par accident).
-- En mode AIDV, l'utilisateur **écrit naturellement** : plus aucune commande technique
-  n'est obligatoire (§2). En mode Code, rien ne change.
-- Un message Telegram et une commande CLI appliquent les mêmes règles (le mode vit dans
-  l'état partagé, pas dans un canal).
+- `/aidv` **without arguments** (Telegram): directly toggles AIDV mode for the triplet
+  `(owner, chat, repo)` — **no work started**. 🚧
+- `/aidv off` returns to Code mode; `/mode aidv` and `/mode code` remain valid
+  (equivalents). ✅ `/mode` · 🚧 `/aidv` / `/aidv off`.
+- `/mode` (without arguments) displays repo, base branch, `require_gates`, `worktree_root`,
+  model per phase, guardrails, ticket destination. ✅
+- Persistence: `<data_dir>/aidv/mode.json` (map key `owner|chat|repo` → `"aidv"`/`"code"`). ✅
+  Any missing, truncated or unreadable read falls back to `code` (fail-safe: no
+  AIDV mission opened by accident).
+- In AIDV mode, the user **writes naturally**: no technical command
+  is required anymore (§2). In Code mode, nothing changes.
+- A Telegram message and a CLI command apply the same rules (the mode lives in
+  the shared state, not in a channel).
 
-## 2. Conversation naturelle (/AIDV)
+## 2. Natural conversation (/AIDV)
 
-Parcours principal : après `/aidv`, chaque message texte libre fait avancer la mission
-courante sans commandes techniques. Implémentation : `crates/picochili/src/aidv_chat.rs`
-🚧 (stub posé : machine à états documentée, `detect_intent`, pointeur de mission,
-`PhaseModel`, `handle_text` à implémenter).
+Main flow: after `/aidv`, each free-text message advances the current mission
+without technical commands. Implementation: `crates/picochili/src/aidv_chat.rs`
+🚧 (stub laid down: documented state machine, `detect_intent`, mission pointer,
+`PhaseModel`, `handle_text` to be implemented).
 
-### 2.1 Scénario typique
+### 2.1 Typical scenario
 
 ```
-/aidv                        → mode AIDV activé (aucune mission ouverte)
-« Ajoute un export CSV »      → ouvre M… (Ask, modèle `ask`) ; Q1 posée seule
-« dans l'onglet exports »     → Q1 enregistrée ; Q2 posée seule
-« tous les champs »           → Q2 enregistrée ; contrat rédigé (modèle `ask`) et présenté (G1)
-« oui »                       → G1 enregistrée ; brouillon de plan (modèle `itemize`) présenté (G2)
-« oui »                       → G2 enregistrée ; exécution auto (LlmCoder + Do parallèle) → avis `verify` (consultatif) → rapport
+/aidv                        → AIDV mode activated (no mission opened)
+"Add a CSV export"           → opens M… (Ask, model `ask`); Q1 asked alone
+"in the exports tab"         → Q1 recorded; Q2 asked alone
+"all fields"                 → Q2 recorded; contract written (model `ask`) and presented (G1)
+"yes"                        → G1 recorded; plan draft (model `itemize`) presented (G2)
+"yes"                        → G2 recorded; auto execution (LlmCoder + parallel Do) → `verify` opinion (advisory) → report
 ```
 
-Après le rapport, la mission est `Verified` : le pointeur de conversation est effacé et
-le message suivant ouvre une nouvelle mission.
+After the report, the mission is `Verified`: the conversation pointer is cleared and
+the next message opens a new mission.
 
-### 2.2 Machine à états
+### 2.2 State machine
 
-- **Pas de mission active** pour `(owner, chat)` → le texte ouvre une mission (Ask, modèle
-  `ask`) ; les questions sont posées **une par une**.
-- **Question en attente** → chaque message y répond (`record_answer`). Quand toutes sont
-  répondues, le contrat est rédigé (`draft_start`, modèle `ask`) et présenté.
-- **Brouillon (contrat ou plan)** → intention détectée sur le texte normalisé (ponctuation
-  et accents ignorés en début de message) :
+- **No active mission** for `(owner, chat)` → the text opens a mission (Ask, model
+  `ask`); questions are asked **one at a time**.
+- **Pending question** → each message answers it (`record_answer`). When all are
+  answered, the contract is written (`draft_start`, model `ask`) and presented.
+- **Draft (contract or plan)** → intent detected on the normalized text (punctuation
+  and accents ignored at the start of the message):
   - `Confirm` (`oui`, `ok`, `d'accord`, `confirme`, `vas-y`, `go`, `yes`, `parfait`…) →
-    `confirm_start` : G1 si c'était le contrat (puis brouillon de plan), G2 si c'était le plan.
+    `confirm_start`: G1 if it was the contract (then plan draft), G2 if it was the plan.
   - `Reject` (`non`, `no`, `rejette`, `annule`, `stop`, `attends`…) → `reject_start`
-    (raison = texte) puis nouveau brouillon.
-  - `Other` (tout le reste) → traité comme une révision : le texte est injecté comme
-    raison au modèle (`reject_start`), le brouillon est renvoyé.
-- **Après G2 (phase `Do`)** → `run_start` : exécution automatique (LlmCoder phase `do` +
-  Do parallèle par vagues), puis avis indépendant `verify` (consultatif) et rapport ;
-  mission `Verified` → pointeur effacé.
-- Pointeur de mission active : `<store_root>/current.json`, clé `owner|chat` → `mission_id`.
-- `require_gates = false` → aucune confirmation demandée : le flux enchaîne tout jusqu'à
-  l'exécution et le rapport.
-- Les raccourcis explicites (`/aidv answer|draft|confirm|reject|run`) restent valables et
-  court-circuitent la détection d'intention.
+    (reason = text) then a new draft.
+  - `Other` (everything else) → treated as a revision: the text is injected as
+    reason to the model (`reject_start`), the draft is sent back.
+- **After G2 (`Do` phase)** → `run_start`: automatic execution (LlmCoder `do` phase +
+  parallel Do by waves), then an independent `verify` opinion (advisory) and report;
+  mission `Verified` → pointer cleared.
+- Active mission pointer: `<store_root>/current.json`, key `owner|chat` → `mission_id`.
+- `require_gates = false` → no confirmation requested: the flow chains everything up to
+  execution and report.
+- Explicit shortcuts (`/aidv answer|draft|confirm|reject|run`) remain valid and
+  bypass intent detection.
 
 ### 2.3 Gates
 
-| Gate | Ce qui est montré | Confirmation naturelle | Raccourci explicite | Effet |
+| Gate | What is shown | Natural confirmation | Explicit shortcut | Effect |
 |---|---|---|---|---|
-| G1 Ask → Itemize | contrat proposé (objectif, décisions, exclusions, hypothèses, AC-xx, contrôles) | « oui / ok / vas-y / confirme… » (intention `Confirm`) | `/aidv confirm <id>` | `ContractRecorded` + transition `Itemize` |
-| G2 Itemize → Do | plan : tickets, liens/dépendances, critères couverts, branche/worktree cible | « oui / ok… » (intention `Confirm`) | `/aidv confirm <id>` | tickets enregistrés + transition `Do` (première écriture de code) |
-| Fin Do | diff/branches, preuves par contrôle, avis `verify` | pas de gate utilisateur : Verify est **automatique** après G2 | `/aidv verify <id>` (inspection) | exécution Verify + décision moteur |
+| G1 Ask → Itemize | proposed contract (objective, decisions, exclusions, assumptions, AC-xx, checks) | "yes / ok / go ahead / confirm…" (`Confirm` intent) | `/aidv confirm <id>` | `ContractRecorded` + `Itemize` transition |
+| G2 Itemize → Do | plan: tickets, links/dependencies, covered criteria, target branch/worktree | "yes / ok…" (`Confirm` intent) | `/aidv confirm <id>` | tickets recorded + `Do` transition (first code write) |
+| End of Do | diff/branches, evidence per check, `verify` opinion | no user gate: Verify is **automatic** after G2 | `/aidv verify <id>` (inspection) | Verify execution + engine decision |
 
-- Les brouillons (contrat proposé, plan proposé) ne sont **pas** dans le journal : ils vivent
-  dans `<store>/missions/<id>.draft.json`. Seule la confirmation écrit les événements.
-- Une révision (`Reject` ou `Other`) renvoie le brouillon au modèle de la phase concernée
-  (Ask ou Itemize) avec la raison injectée — compté dans un budget de révisions.
+- Drafts (proposed contract, proposed plan) are **not** in the journal: they live
+  in `<store>/missions/<id>.draft.json`. Only confirmation writes the events.
+- A revision (`Reject` or `Other`) sends the draft back to the model of the relevant phase
+  (Ask or Itemize) with the reason injected — counted against a revision budget.
 
-## 3. Modèles par phase, par conversation
+## 3. Models per phase, per conversation
 
-Modèles par phase : défauts dans la config picochili (`[aidv.models]`), surcharges par
-conversation dans `<data_dir>/aidv/models.json` (clé `owner|chat|repo|phase` →
-`"provider/model"`). Précédence : **surcharge conversation → config → défaut** (`[provider]`).
+Models per phase: defaults in the picochili config (`[aidv.models]`), overrides per
+conversation in `<data_dir>/aidv/models.json` (key `owner|chat|repo|phase` →
+`"provider/model"`). Precedence: **conversation override → config → default** (`[provider]`).
 
 ```toml
 [aidv]
-worktree_root = "<data_dir>/aidv/worktrees"   # défaut
-require_gates = true                          # confirmation avant chaque phase
+worktree_root = "<data_dir>/aidv/worktrees"   # default
+require_gates = true                          # confirmation before each phase
 
 [aidv.models]
-ask     = "provider/model"    # questions Ask + rédaction du contrat
-itemize = "provider/model"    # découpage en tickets + dépendances
-do      = "provider/model"    # Coder (écrit le code dans le worktree)
-verify  = "provider/model"    # arbitre indépendant (avis consultatif, revue du diff + preuves)
+ask     = "provider/model"    # Ask questions + contract writing
+itemize = "provider/model"    # ticket breakdown + dependencies
+do      = "provider/model"    # Coder (writes code in the worktree)
+verify  = "provider/model"    # independent arbiter (advisory opinion, diff + evidence review)
 ```
 
-- ✅ Config `[aidv.models]` et résolution par phase (`resolve_phase_model`,
-  `apply_phase_model`, `phase_model_label`) : chaque phase construit son runner avec
-  l'override `(provider, model)` de sa ligne (`SubAgentSpec::with_model_override` pour
-  do/verify, config clonée pour les turns texte) ; `/mode` (`mode_reply`) affiche la
-  résolution effectivement utilisée par phase.
-- 🗓️ Surcharges par conversation (`models.json`) et commande `/aidv model [phase]
-  [provider/model]` (afficher / régler les modèles de la conversation).
-- Dans la conversation naturelle, les modèles sont consommés via `PhaseModel::complete(phase,
-  prompt)` (production : turn runner par phase ; tests : réponses canées) — un modèle
-  distinct reste possible pour Ask, Itemize, Do, Verify.
+- ✅ Config `[aidv.models]` and resolution per phase (`resolve_phase_model`,
+  `apply_phase_model`, `phase_model_label`): each phase builds its runner with
+  the `(provider, model)` override from its line (`SubAgentSpec::with_model_override` for
+  do/verify, cloned config for text turns); `/mode` (`mode_reply`) displays the
+  resolution actually used per phase.
+- 🗓️ Per-conversation overrides (`models.json`) and command `/aidv model [phase]
+  [provider/model]` (show / set the conversation's models).
+- In the natural conversation, models are consumed via `PhaseModel::complete(phase,
+  prompt)` (production: turn runner per phase; tests: canned responses) — a distinct
+  model remains possible for Ask, Itemize, Do, Verify.
 
-## 4. Do parallèle par sous-agents
+## 4. Parallel Do by sub-agents
 
-- Un ticket = une branche (`aidv-<mission>-<ticket>`) + un worktree dédié.
-- Une **vague** = l'ensemble des tickets prêts (dépendances `Accepted`) au même moment.
-  Chaque ticket de la vague est confié à un sous-agent Coder (modèle `do`) **en parallèle**
-  (`std::thread` ou pool) : chaque sous-agent travaille exclusivement dans son worktree.
-- Le journal de mission reste **un seul écrivain** : après la phase parallèle d'écriture de
-  code, la façade sérialise commit → contrôles sandbox → preuves → transitions
-  (`Running → Checking → Accepted/Ready`) et le feedback éventuel déclenche la tentative
-  suivante (vague de retry bornée).
-- Intégration : `base` d'un ticket = SHA de sa (ses) dépendance(s) acceptée(s), sinon
-  `base_sha` de la mission ; les vagues s'enchaînent dans l'ordre topologique. Les preuves
-  finales sont produites sur le **SHA intégré** (dernier ticket accepté) avant `verify`.
-- Déclenchement : ✅ disponible via `/aidv run <id>` ; 🚧 enchaîné automatiquement après
-  la confirmation naturelle de G2 (`run_start`).
-- Limite v1 assumée : une dépendance multiple = base sur la dernière dépendance acceptée
-  (documentée) ; le vrai merge multi-branches viendra dans une version ultérieure.
+- One ticket = one branch (`aidv-<mission>-<ticket>`) + a dedicated worktree.
+- A **wave** = the set of tickets ready (dependencies `Accepted`) at the same moment.
+  Each ticket in the wave is assigned to a Coder sub-agent (model `do`) **in parallel**
+  (`std::thread` or pool): each sub-agent works exclusively in its own worktree.
+- The mission journal remains **single-writer**: after the parallel code-writing
+  phase, the facade serializes commit → sandbox checks → evidence → transitions
+  (`Running → Checking → Accepted/Ready`) and any feedback triggers the next attempt
+  (bounded retry wave).
+- Integration: a ticket's `base` = SHA of its accepted dependency/dependencies, otherwise
+  the mission's `base_sha`; waves are chained in topological order. Final evidence
+  is produced on the **integrated SHA** (last accepted ticket) before `verify`.
+- Triggering: ✅ available via `/aidv run <id>`; 🚧 chained automatically after
+  natural confirmation of G2 (`run_start`).
+- Assumed v1 limit: multiple dependencies = base on the last accepted dependency
+  (documented); true multi-branch merge will come in a later version.
 
 ## 5. Verify
 
-- Modèle `verify` : arbitre indépendant — relit le diff (`diff_stat`), les preuves et les
-  critères, puis produit un avis structuré (critères couverts/non couverts, risques).
-  ✅ `advisor.rs` (vague 6) produit cet avis ; 🚧 branchement dans la conversation naturelle
-  après l'exécution automatique.
-- Avis **consultatif** : la décision finale reste celle du **moteur** (`evaluate_mission`
-  + `decide`) : un avis « OK » du modèle ne suffit jamais sans preuves valides sur le SHA
-  intégré. Plus de gate utilisateur Do → Verify dans le parcours naturel : Verify est
-  enchaîné après G2.
-- Rapport final : `pico_aidv_run::report::render_text` (état, tickets, décision, livraison) ;
-  `/aidv report <id>` et `/aidv verify <id>` restent les commandes d'inspection.
+- Model `verify`: independent arbiter — re-reads the diff (`diff_stat`), evidence and
+  criteria, then produces a structured opinion (covered/uncovered criteria, risks).
+  ✅ `advisor.rs` (wave 6) produces this opinion; 🚧 wiring into the natural conversation
+  after automatic execution.
+- **Advisory** opinion: the final decision remains the **engine**'s (`evaluate_mission`
+  + `decide`): an "OK" opinion from the model is never enough without valid evidence on the
+  integrated SHA. No more Do → Verify user gate in the natural flow: Verify is
+  chained after G2.
+- Final report: `pico_aidv_run::report::render_text` (state, tickets, decision, delivery);
+  `/aidv report <id>` and `/aidv verify <id>` remain the inspection commands.
 
-## 6. Commandes (Telegram + CLI, mêmes règles)
+## 6. Commands (Telegram + CLI, same rules)
 
 ```
-/aidv                                    # bascule directe en mode AIDV (sans argument) 🚧
-/aidv off                                # revenir en mode Code 🚧
-/mode [aidv|code]                        # équivalent / affichage complet ✅
-/aidv answer <id> <Qn> <texte>           # raccourci explicite : répondre à une question Ask ✅
-/aidv draft <id> [demande]               # raccourci explicite : rédiger un brouillon (contrat/plan) ✅
-/aidv confirm <id>                       # raccourci explicite : confirmer la gate courante ✅
-/aidv reject <id> [raison]               # raccourci explicite : renvoyer le brouillon au modèle ✅
-/aidv run <id>                           # raccourci explicite : exécuter les tickets prêts (Do parallèle) ✅
-/aidv list|show <id>|tickets <id>|verify <id> [sha]|report <id>    # inspection (lecture seule) ✅
-/aidv model [phase] [provider/model]     # afficher / régler les modèles par phase de la conversation 🗓️
+/aidv                                    # directly toggle AIDV mode (no argument) 🚧
+/aidv off                                # return to Code mode 🚧
+/mode [aidv|code]                        # equivalent / full display ✅
+/aidv answer <id> <Qn> <text>            # explicit shortcut: answer an Ask question ✅
+/aidv draft <id> [request]               # explicit shortcut: write a draft (contract/plan) ✅
+/aidv confirm <id>                       # explicit shortcut: confirm the current gate ✅
+/aidv reject <id> [reason]               # explicit shortcut: send the draft back to the model ✅
+/aidv run <id>                           # explicit shortcut: run ready tickets (parallel Do) ✅
+/aidv list|show <id>|tickets <id>|verify <id> [sha]|report <id>    # inspection (read-only) ✅
+/aidv model [phase] [provider/model]     # show / set the conversation's per-phase models 🗓️
 ```
 
-- Le parcours manuel n'est plus obligatoire : Ask → Itemize → Do → Verify s'effectue par
-  messages libres en mode AIDV. `/aidv answer|draft|confirm|reject|run` restent des
-  raccourcis explicites toujours valables ; `/aidv list|show|tickets|verify|report` sont
-  des commandes d'inspection.
-- `/feature <demande>` n'est plus le parcours principal (remplacé par le message libre) ;
-  `/aidv model` est prévu (spec), pas encore implémenté.
+- The manual flow is no longer mandatory: Ask → Itemize → Do → Verify is performed via
+  free messages in AIDV mode. `/aidv answer|draft|confirm|reject|run` remain
+  explicit shortcuts always valid; `/aidv list|show|tickets|verify|report` are
+  inspection commands.
+- `/feature <request>` is no longer the main flow (replaced by the free message);
+  `/aidv model` is planned (spec), not yet implemented.
 
-## 7. Découpage d'implémentation
+## 7. Implementation breakdown
 
-1. **mode** : `aidv_mode.rs` — ✅ état persistant par `owner|chat|repo`, `/mode [aidv|code]`,
-   `mode_reply`, résolution config par phase ; 🚧 `/aidv` (bascule directe), `/aidv off` et
-   routage du texte libre vers `aidv_chat` en mode AIDV (Telegram + CLI).
-2. **conversation naturelle** (`aidv_chat.rs`) : 🚧 stub posé (`detect_intent`,
-   `current_mission`, `PhaseModel`, `handle_text`) ; à implémenter : questions une par une,
-   intentions `Confirm`/`Reject`/`Other`, `confirm_start`/`reject_start` (raison injectée),
-   enchaînement G2 → `run_start` → avis `verify` → rapport, `require_gates = false`,
-   effacement du pointeur après `Verified`.
-3. **surcharges modèles par conversation** : 🗓️ `<data_dir>/aidv/models.json` (clé
-   `owner|chat|repo|phase` → `provider/model`), précédence surcharge → config → défaut,
-   `PhaseModel` branché sur cette précédence, `/aidv model [phase] [provider/model]`.
-4. **Do parallèle** : ✅ vagues de tickets prêts, threads par ticket, sérialisation du
-   journal, intégration par SHA des dépendances (`auto.rs`, `parallel.rs`, `llmcoders.rs`) ;
-   🚧 déclenchement automatique après G2 dans la conversation naturelle.
-5. **Verify** : ✅ avis consultatif par modèle (`advisor.rs`), décision du moteur inchangée ;
-   🚧 branchement dans la conversation naturelle après l'exécution automatique et rapport.
+1. **mode**: `aidv_mode.rs` — ✅ persistent state per `owner|chat|repo`, `/mode [aidv|code]`,
+   `mode_reply`, per-phase config resolution; 🚧 `/aidv` (direct toggle), `/aidv off` and
+   routing of free text to `aidv_chat` in AIDV mode (Telegram + CLI).
+2. **natural conversation** (`aidv_chat.rs`): 🚧 stub laid down (`detect_intent`,
+   `current_mission`, `PhaseModel`, `handle_text`); to implement: questions one at a time,
+   `Confirm`/`Reject`/`Other` intents, `confirm_start`/`reject_start` (reason injected),
+   chaining G2 → `run_start` → `verify` opinion → report, `require_gates = false`,
+   clearing the pointer after `Verified`.
+3. **per-conversation model overrides**: 🗓️ `<data_dir>/aidv/models.json` (key
+   `owner|chat|repo|phase` → `provider/model`), precedence override → config → default,
+   `PhaseModel` wired to that precedence, `/aidv model [phase] [provider/model]`.
+4. **parallel Do**: ✅ waves of ready tickets, one thread per ticket, journal
+   serialization, integration by dependency SHA (`auto.rs`, `parallel.rs`, `llmcoders.rs`);
+   🚧 automatic triggering after G2 in the natural conversation.
+5. **Verify**: ✅ advisory opinion by model (`advisor.rs`), engine decision unchanged;
+   🚧 wiring into the natural conversation after automatic execution and report.
