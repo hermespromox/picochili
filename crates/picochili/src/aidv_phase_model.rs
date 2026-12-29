@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use crate::aidv_chat::PhaseModel;
-use crate::aidv_mode::{AidvPhase, apply_phase_model_for};
+use crate::aidv_mode::{apply_phase_model_for, AidvPhase};
 use crate::config::Config;
 use crate::paths::RuntimePaths;
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};

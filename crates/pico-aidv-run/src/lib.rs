@@ -385,7 +385,9 @@ impl MissionService {
             .iter()
             .find(|t| t.id == ticket_id)
             .ok_or_else(|| {
-                ServiceError::Protocol(format!("unknown ticket in mission {mission_id}: {ticket_id}"))
+                ServiceError::Protocol(format!(
+                    "unknown ticket in mission {mission_id}: {ticket_id}"
+                ))
             })?;
         // A ticket is executable if it is already `Ready`, or still
         // `Planned`/`Open` (coming from Itemize): the facade then promotes it
@@ -405,9 +407,9 @@ impl MissionService {
                 "mission {mission_id} without contract: cannot record evidences"
             ))
         })?;
-        let worktree_str = worktree_path.to_str().ok_or_else(|| {
-            ServiceError::Protocol("non-UTF-8 worktree path".to_string())
-        })?;
+        let worktree_str = worktree_path
+            .to_str()
+            .ok_or_else(|| ServiceError::Protocol("non-UTF-8 worktree path".to_string()))?;
 
         // (b) Worktree and candidate SHA.
         let repo = GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
@@ -470,13 +472,8 @@ impl MissionService {
                 // Fail-closed: no execution, NotRun evidence then blocked
                 // ticket, immediate return.
                 let reason = probe.detail.clone();
-                let id = unique_evidence_id(
-                    &mut used_ids,
-                    mission_id,
-                    ticket_id,
-                    &check.check_id,
-                    &sha,
-                );
+                let id =
+                    unique_evidence_id(&mut used_ids, mission_id, ticket_id, &check.check_id, &sha);
                 let evidence = build_evidence(
                     id.clone(),
                     mission_id,
@@ -516,7 +513,8 @@ impl MissionService {
                 });
             }
 
-            let output = run_isolated(worktree_path, &check.argv, &check.env, &self.config.sandbox)?;
+            let output =
+                run_isolated(worktree_path, &check.argv, &check.env, &self.config.sandbox)?;
             let result = if output.timed_out {
                 CheckResult::Failed {
                     expected: "exit 0".to_string(),
@@ -534,13 +532,8 @@ impl MissionService {
                 all_passed = false;
             }
 
-            let id = unique_evidence_id(
-                &mut used_ids,
-                mission_id,
-                ticket_id,
-                &check.check_id,
-                &sha,
-            );
+            let id =
+                unique_evidence_id(&mut used_ids, mission_id, ticket_id, &check.check_id, &sha);
             let evidence = build_evidence(
                 id.clone(),
                 mission_id,

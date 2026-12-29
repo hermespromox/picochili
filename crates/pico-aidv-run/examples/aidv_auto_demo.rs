@@ -115,8 +115,8 @@ fn run() -> Result<bool, String> {
             max_output_bytes: 4096,
         },
     };
-    let service = MissionService::open(&store_root, config)
-        .map_err(|e| format!("service opening: {e}"))?;
+    let service =
+        MissionService::open(&store_root, config).map_err(|e| format!("service opening: {e}"))?;
 
     // (3) Fake model: canned responses in the exact call order:
     // questions → contract (check `test -f hello.txt`) → tickets (T1) →

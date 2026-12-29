@@ -46,10 +46,7 @@ impl MissionState {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            MissionState::Ask
-                | MissionState::Itemize
-                | MissionState::Do
-                | MissionState::Verify
+            MissionState::Ask | MissionState::Itemize | MissionState::Do | MissionState::Verify
         )
     }
 }
@@ -74,7 +71,10 @@ pub fn writes_allowed(state: &MissionState) -> bool {
 }
 
 /// Checks a mission transition. Returns `Ok(())` if it is legal.
-pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Result<(), TransitionError> {
+pub fn check_mission_transition(
+    from: &MissionState,
+    to: &MissionState,
+) -> Result<(), TransitionError> {
     if from == to {
         return Err(TransitionError::Illegal {
             from: format!("{from:?}"),
@@ -93,7 +93,10 @@ pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Resul
             to,
             MissionState::Itemize
                 | MissionState::Paused(MissionPhase::Ask)
-                | MissionState::Blocked { phase: MissionPhase::Ask, .. }
+                | MissionState::Blocked {
+                    phase: MissionPhase::Ask,
+                    ..
+                }
                 | MissionState::Cancelled(MissionPhase::Ask)
         ),
         MissionState::Itemize => matches!(
@@ -101,7 +104,10 @@ pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Resul
             MissionState::Ask
                 | MissionState::Do
                 | MissionState::Paused(MissionPhase::Itemize)
-                | MissionState::Blocked { phase: MissionPhase::Itemize, .. }
+                | MissionState::Blocked {
+                    phase: MissionPhase::Itemize,
+                    ..
+                }
                 | MissionState::Cancelled(MissionPhase::Itemize)
         ),
         MissionState::Do => matches!(
@@ -110,7 +116,10 @@ pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Resul
                 | MissionState::Ask
                 | MissionState::Itemize
                 | MissionState::Paused(MissionPhase::Do)
-                | MissionState::Blocked { phase: MissionPhase::Do, .. }
+                | MissionState::Blocked {
+                    phase: MissionPhase::Do,
+                    ..
+                }
                 | MissionState::Cancelled(MissionPhase::Do)
         ),
         MissionState::Verify => matches!(
@@ -120,7 +129,10 @@ pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Resul
                 | MissionState::Ask
                 | MissionState::Verified
                 | MissionState::Paused(MissionPhase::Verify)
-                | MissionState::Blocked { phase: MissionPhase::Verify, .. }
+                | MissionState::Blocked {
+                    phase: MissionPhase::Verify,
+                    ..
+                }
                 | MissionState::Cancelled(MissionPhase::Verify)
         ),
         MissionState::Paused(p) => {
@@ -157,7 +169,10 @@ fn phase_state(p: MissionPhase) -> MissionState {
 }
 
 /// Checks a ticket transition.
-pub fn check_ticket_transition(from: &TicketState, to: &TicketState) -> Result<(), TransitionError> {
+pub fn check_ticket_transition(
+    from: &TicketState,
+    to: &TicketState,
+) -> Result<(), TransitionError> {
     if from == to {
         return Err(TransitionError::Illegal {
             from: format!("{from:?}"),
@@ -261,14 +276,25 @@ mod tests {
         assert!(check_mission_transition(&MissionState::Verify, &blocked).is_ok());
         assert!(check_mission_transition(&blocked, &MissionState::Verify).is_ok());
         assert!(check_mission_transition(&blocked, &MissionState::Do).is_err());
-        assert!(check_mission_transition(&blocked, &MissionState::Cancelled(MissionPhase::Verify)).is_ok());
+        assert!(
+            check_mission_transition(&blocked, &MissionState::Cancelled(MissionPhase::Verify))
+                .is_ok()
+        );
     }
 
     #[test]
     fn verified_and_cancelled_are_terminal() {
         assert!(check_mission_transition(&MissionState::Verified, &MissionState::Do).is_err());
-        assert!(check_mission_transition(&MissionState::Verified, &MissionState::Cancelled(MissionPhase::Verified)).is_err());
-        assert!(check_mission_transition(&MissionState::Cancelled(MissionPhase::Do), &MissionState::Do).is_err());
+        assert!(check_mission_transition(
+            &MissionState::Verified,
+            &MissionState::Cancelled(MissionPhase::Verified)
+        )
+        .is_err());
+        assert!(check_mission_transition(
+            &MissionState::Cancelled(MissionPhase::Do),
+            &MissionState::Do
+        )
+        .is_err());
     }
 
     #[test]

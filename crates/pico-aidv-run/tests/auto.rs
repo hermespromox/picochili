@@ -145,7 +145,8 @@ impl TicketCoder for CoderParTicket {
             "T2" => "b.txt",
             other => return Err(format!("unexpected ticket: {other}")),
         };
-        fs::write(ctx.worktree.join(file), format!("content {file}\n")).map_err(|e| e.to_string())?;
+        fs::write(ctx.worktree.join(file), format!("content {file}\n"))
+            .map_err(|e| e.to_string())?;
         Ok(CoderReport {
             summary: format!("writes {file}"),
         })
@@ -449,10 +450,7 @@ fn auto_run_tickets_chaine_t1_puis_t2_sur_le_sha_accepte() {
 
     let rec = svc.load(M).unwrap();
     assert_eq!(rec.state, MissionState::Verified);
-    assert!(rec
-        .tickets
-        .iter()
-        .all(|t| t.state == TicketState::Accepted));
+    assert!(rec.tickets.iter().all(|t| t.state == TicketState::Accepted));
 }
 
 #[test]

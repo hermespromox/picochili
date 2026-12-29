@@ -207,7 +207,10 @@ fn append_operation_id_duplique_est_ignore_sans_modifier_le_fichier() {
     // operation_id: the engine replies DuplicateIgnored without writing anything.
     let mut second = transitioned("m1", 2, MissionState::Itemize);
     second.operation_id = Some("op-1".into());
-    assert_eq!(store.append(second).unwrap(), AppendOutcome::DuplicateIgnored);
+    assert_eq!(
+        store.append(second).unwrap(),
+        AppendOutcome::DuplicateIgnored
+    );
 
     let size_after = fs::metadata(&path).unwrap().len();
     assert_eq!(size_before, size_after);
@@ -234,10 +237,22 @@ fn append_mission_id_invalide_est_refuse() {
     let store = MissionStore::open(tmp.path()).unwrap();
     let mut event = created("m1");
     event.mission_id = "../evade".into();
-    assert!(matches!(store.append(event), Err(StoreError::InvalidInput(_))));
-    assert!(matches!(store.load("../evade"), Err(StoreError::InvalidInput(_))));
-    assert!(matches!(store.replay("../evade"), Err(StoreError::InvalidInput(_))));
-    assert!(matches!(store.repair("../evade"), Err(StoreError::InvalidInput(_))));
+    assert!(matches!(
+        store.append(event),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.load("../evade"),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.replay("../evade"),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.repair("../evade"),
+        Err(StoreError::InvalidInput(_))
+    ));
 }
 
 #[test]
@@ -482,7 +497,9 @@ fn reprise_apres_interruption_sur_disque() {
 
     // Resumption: the engine accepts the exact continuation.
     assert_eq!(
-        store.append(transitioned(mission_id, 4, MissionState::Do)).unwrap(),
+        store
+            .append(transitioned(mission_id, 4, MissionState::Do))
+            .unwrap(),
         AppendOutcome::Appended
     );
     let record = store.replay(mission_id).unwrap();

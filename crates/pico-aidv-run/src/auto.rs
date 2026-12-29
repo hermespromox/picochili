@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use pico_aidv::graph::topological_order;
 use pico_aidv::model::{
-    AskQuestion, CheckResult, Contract, Evidence, EventKind, MissionRecord, MissionState,
+    AskQuestion, CheckResult, Contract, EventKind, Evidence, MissionRecord, MissionState,
     TicketState,
 };
 use pico_aidv::verify::NextStep;
@@ -23,9 +23,7 @@ use crate::draft::{
     tickets_prompt, DraftContext,
 };
 use crate::report::render_text;
-use crate::{
-    append_engine_event, unique_evidence_id, CheckRun, MissionService, ServiceError,
-};
+use crate::{append_engine_event, unique_evidence_id, CheckRun, MissionService, ServiceError};
 
 /// Single text completion (prompt → model text response).
 pub trait ModelClient: Send + Sync {
@@ -256,17 +254,13 @@ impl MissionService {
                 })?;
                 base = sha.clone();
                 last_accepted_sha = Some(sha.clone());
-                last_worktree = ticket
-                    .worktree
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .or_else(|| {
-                        Some(
-                            self.config
-                                .worktree_root
-                                .join(format!("{mission_id}-{ticket_id}")),
-                        )
-                    });
+                last_worktree = ticket.worktree.as_deref().map(PathBuf::from).or_else(|| {
+                    Some(
+                        self.config
+                            .worktree_root
+                            .join(format!("{mission_id}-{ticket_id}")),
+                    )
+                });
                 ticket_runs.push(TicketRunSummary {
                     ticket_id: ticket_id.clone(),
                     passed: true,

@@ -267,9 +267,7 @@ fn record_contract_invalide_erreur_journal_inchange() {
     // Goal empty → ContractError::EmptyGoal.
     let mut empty = contract_for(M);
     empty.goal = "   ".into();
-    let err = svc
-        .record_contract(M, &empty)
-        .expect_err("goal empty");
+    let err = svc.record_contract(M, &empty).expect_err("goal empty");
     assert!(
         matches!(err, ServiceError::Contract(ContractError::EmptyGoal)),
         "unexpected error: {err:?}"
@@ -364,9 +362,7 @@ fn record_tickets_ready_refuse_et_itemize_preserve() {
     let events_before = svc.store().load(M).unwrap();
 
     let t = ticket(M, "T1", TicketState::Ready, &["AC-01"]);
-    let err = svc
-        .record_tickets(M, &[t])
-        .expect_err("ticket Ready");
+    let err = svc.record_tickets(M, &[t]).expect_err("ticket Ready");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
         "unexpected error: {err:?}"

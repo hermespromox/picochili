@@ -215,9 +215,8 @@ fn parse_questions_bloc_fence_et_texte_bavard() {
 
 #[test]
 fn parse_contract_bloc_fence_et_texte_bavard() {
-    let response = format!(
-        "Voici le proposed contract.\n```json\n{SAMPLE_CONTRACT_JSON}\n```\nThanks!"
-    );
+    let response =
+        format!("Voici le proposed contract.\n```json\n{SAMPLE_CONTRACT_JSON}\n```\nThanks!");
     let contract = parse_contract(&response, "M-42").expect("```json block accepted");
     assert_eq!(contract.revision, 1);
     assert_eq!(contract.goal, "Ajouter une commande pico hello");
@@ -233,9 +232,7 @@ fn parse_contract_bloc_fence_et_texte_bavard() {
 #[test]
 fn parse_tickets_bloc_fence_et_texte_bavard() {
     let contract = sample_contract();
-    let response = format!(
-        "Proposition d'itemize :\n```\n{SAMPLE_TICKETS_JSON}\n```\nFin."
-    );
+    let response = format!("Proposition d'itemize :\n```\n{SAMPLE_TICKETS_JSON}\n```\nFin.");
     let tickets = parse_tickets(&response, "M-42", &contract).expect("``` block accepted");
     assert_eq!(tickets.len(), 2);
     assert_eq!(tickets[0].id, "T1");
@@ -296,10 +293,8 @@ fn questions_zero_element_est_schema() {
 
 #[test]
 fn questions_id_duplique_est_schema() {
-    let err = parse_questions(
-        r#"{"questions":[{"id":"Q1","text":"a"},{"id":"Q1","text":"b"}]}"#,
-    )
-    .unwrap_err();
+    let err = parse_questions(r#"{"questions":[{"id":"Q1","text":"a"},{"id":"Q1","text":"b"}]}"#)
+        .unwrap_err();
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
 }
 
@@ -335,7 +330,8 @@ fn questions_sans_cle_questions_est_schema() {
 
 #[test]
 fn contrat_sans_criteria_est_schema() {
-    let sans = r#"{"goal":"G","criteria":[],"required_checks":[{"id":"tests","description":"Tests"}]}"#;
+    let sans =
+        r#"{"goal":"G","criteria":[],"required_checks":[{"id":"tests","description":"Tests"}]}"#;
     let err = parse_contract(sans, "M-42").unwrap_err();
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
 

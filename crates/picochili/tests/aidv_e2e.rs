@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pico_aidv::contract::new_contract;
-use pico_aidv::model::{
-    Criterion, Decision, RequiredCheck, Ticket, TicketState,
-};
+use pico_aidv::model::{Criterion, Decision, RequiredCheck, Ticket, TicketState};
 use pico_aidv::verify::NextStep;
 use pico_aidv_run::{CheckRun, MissionService, ServiceConfig};
 use pico_tools::git_ops::{GitWorkspace, GitWriteConfig};
@@ -141,11 +139,7 @@ fn ticket() -> Ticket {
 fn check(check_id: &str) -> CheckRun {
     CheckRun {
         check_id: check_id.to_string(),
-        argv: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "test -f README.md".into(),
-        ],
+        argv: vec!["/bin/sh".into(), "-c".into(), "test -f README.md".into()],
         env: vec![],
         criteria_ids: vec!["AC-01".into()],
     }

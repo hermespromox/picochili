@@ -143,9 +143,7 @@ fn optional_string_array(value: &Value, field: &str) -> Result<Vec<String>, Draf
                 ))),
             })
             .collect(),
-        Some(_) => Err(DraftError::Schema(format!(
-            "\"{field}\" must be an array"
-        ))),
+        Some(_) => Err(DraftError::Schema(format!("\"{field}\" must be an array"))),
     }
 }
 
@@ -165,9 +163,7 @@ fn required_object_items<'a>(
             }
             Ok(items.iter().collect())
         }
-        Some(_) => Err(DraftError::Schema(format!(
-            "\"{field}\" must be an array"
-        ))),
+        Some(_) => Err(DraftError::Schema(format!("\"{field}\" must be an array"))),
         None => Err(DraftError::Schema(format!("missing field \"{field}\" "))),
     }
 }
@@ -189,9 +185,7 @@ fn optional_object_items<'a>(
             }
             Ok(items.iter().collect())
         }
-        Some(_) => Err(DraftError::Schema(format!(
-            "\"{field}\" must be an array"
-        ))),
+        Some(_) => Err(DraftError::Schema(format!("\"{field}\" must be an array"))),
     }
 }
 

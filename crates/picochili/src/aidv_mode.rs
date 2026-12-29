@@ -139,25 +139,17 @@ pub fn set_mode(
 /// missing parent directories.
 fn write_json_map(path: &Path, map: &ModeMap) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "cannot create directory {}: {error}",
-                parent.display()
-            )
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create directory {}: {error}", parent.display()))?;
     }
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("file");
-    let bytes = serde_json::to_vec_pretty(map)
-        .map_err(|error| format!("cannot encode {name}: {error}"))?;
-    pico_store::fsutil::atomic_write(path, &bytes).map_err(|error| {
-        format!(
-            "cannot atomically write {}: {error}",
-            path.display()
-        )
-    })
+    let bytes =
+        serde_json::to_vec_pretty(map).map_err(|error| format!("cannot encode {name}: {error}"))?;
+    pico_store::fsutil::atomic_write(path, &bytes)
+        .map_err(|error| format!("cannot atomically write {}: {error}", path.display()))
 }
 
 fn models_path(data_dir: &Path) -> PathBuf {
@@ -225,10 +217,7 @@ pub fn clear_phase_override(
     phase: AidvPhase,
 ) -> Result<(), String> {
     let mut map = read_models_map(data_dir);
-    if map
-        .remove(&models_key(owner, chat, repo, phase))
-        .is_none()
-    {
+    if map.remove(&models_key(owner, chat, repo, phase)).is_none() {
         return Ok(());
     }
     write_json_map(&models_path(data_dir), &map)
@@ -355,8 +344,8 @@ pub fn resolve_phase_model_for(
     repo: &str,
     phase: AidvPhase,
 ) -> Option<(Option<String>, String)> {
-    if let Some(parsed) =
-        get_phase_override(data_dir, owner, chat, repo, phase).and_then(|raw| parse_model_spec(&raw))
+    if let Some(parsed) = get_phase_override(data_dir, owner, chat, repo, phase)
+        .and_then(|raw| parse_model_spec(&raw))
     {
         return Some(parsed);
     }
@@ -431,7 +420,11 @@ pub fn mode_reply(
             let mode = get_mode(data_dir, owner, chat, repo);
             let worktree_root = match config.aidv.worktree_root.as_deref() {
                 Some(root) if !root.trim().is_empty() => root.trim().to_string(),
-                _ => data_dir.join("aidv").join("worktrees").display().to_string(),
+                _ => data_dir
+                    .join("aidv")
+                    .join("worktrees")
+                    .display()
+                    .to_string(),
             };
             let mut out = format!(
                 "mode: {}\nrepo: {repo}\nrequire_gates: {}\nworktree_root: {}",
@@ -561,18 +554,21 @@ storage_mib = 4
             get_mode(&data, "alice", "chat-1", "/repo/b"),
             AidvMode::Code
         );
-        assert_eq!(
-            get_mode(&data, "bob", "chat-1", "/repo/a"),
-            AidvMode::Code
-        );
+        assert_eq!(get_mode(&data, "bob", "chat-1", "/repo/a"), AidvMode::Code);
 
         // Persistence after disk re-read + preservation of other keys.
         set_mode(&data, "alice", "chat-2", "/repo/a", AidvMode::Aidv).unwrap();
         set_mode(&data, "alice", "chat-1", "/repo/a", AidvMode::Code).unwrap();
         let raw = std::fs::read_to_string(data.join("aidv").join("mode.json")).unwrap();
         let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
-        assert_eq!(map.get("alice|chat-1|/repo/a").map(String::as_str), Some("code"));
-        assert_eq!(map.get("alice|chat-2|/repo/a").map(String::as_str), Some("aidv"));
+        assert_eq!(
+            map.get("alice|chat-1|/repo/a").map(String::as_str),
+            Some("code")
+        );
+        assert_eq!(
+            map.get("alice|chat-2|/repo/a").map(String::as_str),
+            Some("aidv")
+        );
         assert_eq!(
             get_mode(&data, "alice", "chat-2", "/repo/a"),
             AidvMode::Aidv

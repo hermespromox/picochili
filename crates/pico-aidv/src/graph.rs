@@ -21,9 +21,15 @@ use crate::model::{Contract, CriteriaId, Ticket, TicketId, TicketState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError {
     DuplicateTicket(TicketId),
-    UnknownDependency { ticket: TicketId, dependency: TicketId },
+    UnknownDependency {
+        ticket: TicketId,
+        dependency: TicketId,
+    },
     Cycle(Vec<TicketId>),
-    UnknownCriterion { ticket: TicketId, criterion: CriteriaId },
+    UnknownCriterion {
+        ticket: TicketId,
+        criterion: CriteriaId,
+    },
     /// Contract criteria that no ticket covers (ticket subject to the contract).
     UncoveredCriteria(Vec<CriteriaId>),
 }
@@ -144,8 +150,7 @@ pub fn validate_graph(tickets: &[Ticket], contract: &Contract) -> Result<(), Gra
     let mut ordered: Vec<&Ticket> = tickets.iter().collect();
     ordered.sort_by(|a, b| a.id.cmp(&b.id));
     for ticket in ordered {
-        let criteria: BTreeSet<&str> =
-            ticket.criteria_ids.iter().map(String::as_str).collect();
+        let criteria: BTreeSet<&str> = ticket.criteria_ids.iter().map(String::as_str).collect();
         for criterion in criteria.iter().copied() {
             if !contract_ids.contains(criterion) {
                 return Err(GraphError::UnknownCriterion {
@@ -171,10 +176,7 @@ pub fn validate_graph(tickets: &[Ticket], contract: &Contract) -> Result<(), Gra
 /// emitted by increasing id once available nodes are exhausted). Used
 /// for ordering [`ready_tickets`], which must never panic on
 /// an invalid graph.
-fn kahn_order_unique(
-    unique: &BTreeMap<&str, &Ticket>,
-    break_cycles: bool,
-) -> Vec<TicketId> {
+fn kahn_order_unique(unique: &BTreeMap<&str, &Ticket>, break_cycles: bool) -> Vec<TicketId> {
     let ids: BTreeSet<&str> = unique.keys().copied().collect();
     let mut indegree: BTreeMap<&str, usize> = ids.iter().map(|&id| (id, 0)).collect();
     let mut dependents: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -242,8 +244,7 @@ fn kahn_order_unique(
 /// available node with the smallest id is emitted (id sort).
 pub fn topological_order(tickets: &[Ticket]) -> Result<Vec<TicketId>, GraphError> {
     validate_dependencies(tickets)?;
-    let unique: BTreeMap<&str, &Ticket> =
-        tickets.iter().map(|t| (t.id.as_str(), t)).collect();
+    let unique: BTreeMap<&str, &Ticket> = tickets.iter().map(|t| (t.id.as_str(), t)).collect();
     let order = kahn_order_unique(&unique, false);
     if order.len() != unique.len() {
         let cyclic = cyclic_ticket_ids(tickets);

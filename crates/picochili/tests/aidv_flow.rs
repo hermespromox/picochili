@@ -143,12 +143,17 @@ fn feature_ask_answer_puis_itemize_vers_do() {
     assert!(first.contains("Q2"), "{first}");
 
     let second =
-        answer_record(&service, &mission_id, "Q2", "Only validated rows")
-            .expect("Q2 answer");
+        answer_record(&service, &mission_id, "Q2", "Only validated rows").expect("Q2 answer");
     assert!(second.contains("All questions are answered"), "{second}");
-    assert!(second.contains(&format!("/aidv go {mission_id}")), "{second}");
+    assert!(
+        second.contains(&format!("/aidv go {mission_id}")),
+        "{second}"
+    );
 
-    let journal = store.path().join("missions").join(format!("{mission_id}.jsonl"));
+    let journal = store
+        .path()
+        .join("missions")
+        .join(format!("{mission_id}.jsonl"));
     let before = fs::read(&journal).expect("journal present");
     let err = answer_record(&service, &mission_id, "Q99", "inconnue")
         .expect_err("unknown question refused");
@@ -184,7 +189,10 @@ fn feature_ask_answer_puis_itemize_vers_do() {
     );
     assert!(go_text.contains("Revision: 1"), "text: {go_text}");
     assert!(go_text.contains("T1"), "text: {go_text}");
-    assert!(go_text.contains("Implement the CSV export"), "text: {go_text}");
+    assert!(
+        go_text.contains("Implement the CSV export"),
+        "text: {go_text}"
+    );
     assert!(go_text.contains("AC-01"), "text: {go_text}");
     assert!(go_text.contains("Do"), "text: {go_text}");
 

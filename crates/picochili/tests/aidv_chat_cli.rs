@@ -57,10 +57,7 @@ impl FakeModel {
 
 impl PhaseModel for FakeModel {
     fn complete(&self, phase: AidvPhase, prompt: &str) -> Result<String, String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((phase, prompt.to_string()));
+        self.calls.lock().unwrap().push((phase, prompt.to_string()));
         self.responses
             .lock()
             .unwrap()
@@ -125,16 +122,8 @@ fn test_config(data_dir: &Path, workspace: &Path, extra: &str) -> Config {
 
 #[test]
 fn clap_parse_aidv_chat_capture_le_texte_libre() {
-    let cli = Cli::try_parse_from([
-        "picochili",
-        "aidv",
-        "chat",
-        "Ajoute",
-        "un",
-        "export",
-        "CSV",
-    ])
-    .expect("aidv chat avec texte libre");
+    let cli = Cli::try_parse_from(["picochili", "aidv", "chat", "Ajoute", "un", "export", "CSV"])
+        .expect("aidv chat avec texte libre");
     match cli.command {
         Command::Aidv {
             store,
@@ -159,7 +148,15 @@ fn clap_parse_aidv_chat_capture_le_texte_libre() {
 
     // `--store` placed before the subcommand is still recognized as a flag.
     let cli = Cli::try_parse_from([
-        "picochili", "aidv", "--store", "/tmp/x", "chat", "Ajoute", "un", "export", "CSV",
+        "picochili",
+        "aidv",
+        "--store",
+        "/tmp/x",
+        "chat",
+        "Ajoute",
+        "un",
+        "export",
+        "CSV",
     ])
     .expect("--store avant chat");
     match cli.command {
@@ -217,7 +214,10 @@ fn chat_once_ouvre_une_mission_puis_avance_et_persiste_current_json() {
     assert!(mission_id.ends_with("-42"), "id: {mission_id}");
     let raw = fs::read_to_string(store.path().join("current.json")).expect("current.json");
     let json: serde_json::Value = serde_json::from_str(&raw).expect("current.json valide");
-    assert_eq!(json["u1|cli"], serde_json::Value::String(mission_id.clone()));
+    assert_eq!(
+        json["u1|cli"],
+        serde_json::Value::String(mission_id.clone())
+    );
 
     // Second simulated CLI call: new service (no state in memory),
     // same store/current.json → the recorded answer advances to Q2.
@@ -251,8 +251,7 @@ fn run_aidv_chat_refuse_texte_empty_et_signale_depot_non_git_sans_reseau() {
     let paths = RuntimePaths::from_config(&config);
 
     // Empty message: refused before any model resolution.
-    let error = run_aidv_chat(&config, &paths, data_dir.path(), "   ")
-        .expect_err("empty message");
+    let error = run_aidv_chat(&config, &paths, data_dir.path(), "   ").expect_err("empty message");
     assert!(error.contains("empty message"), "erreur: {error}");
 
     // Non-git repository: readable failure before the model call (no network).
@@ -302,7 +301,11 @@ fn execute_aidv_chat_message_empty_renvoie_le_code_usage() {
     let outcome = execute_aidv_chat("   ");
     assert_eq!(outcome.exit_code, 2);
     assert!(outcome.stdout.is_empty(), "stdout: {}", outcome.stdout);
-    assert!(outcome.stderr.contains("empty message"), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("empty message"),
+        "{}",
+        outcome.stderr
+    );
 
     // Without any text: clap usage error via the simulated binary.
     let code = picochili::run_with_args(["picochili", "aidv", "chat"]);

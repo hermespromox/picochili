@@ -90,7 +90,10 @@ fn revise_remplace_le_contenu_et_incremente_la_revision() {
     assert_eq!(revise.revision, 2);
     assert_eq!(revise.mission_id, base.mission_id);
     assert_eq!(revise.goal, "Nouvel objectif");
-    assert_eq!(revise.decisions, vec![decision("D-02", "Nouvelle décision")]);
+    assert_eq!(
+        revise.decisions,
+        vec![decision("D-02", "Nouvelle décision")]
+    );
     assert!(revise.exclusions.is_empty());
     assert_eq!(revise.assumptions, vec!["Nouvelle hypothèse".to_string()]);
     assert_eq!(revise.criteria, vec![criterion("AC-07", "Nouveau critère")]);
@@ -194,10 +197,7 @@ fn critere_duplique_refuse() {
         vec![],
         vec![],
         vec![],
-        vec![
-            criterion("AC-01", "premier"),
-            criterion("AC-01", "second"),
-        ],
+        vec![criterion("AC-01", "premier"), criterion("AC-01", "second")],
         vec![check("qualite", "contrôle")],
     );
     assert_eq!(
@@ -291,10 +291,7 @@ fn decision_id_duplique_refuse() {
     let result = new_contract(
         "M17",
         "Objectif",
-        vec![
-            decision("D-01", "première"),
-            decision("D-01", "seconde"),
-        ],
+        vec![decision("D-01", "première"), decision("D-01", "seconde")],
         vec![],
         vec![],
         vec![criterion("AC-01", "critère")],
@@ -316,19 +313,8 @@ fn validate_criterion_id_cas_valides_et_invalides() {
         );
     }
     for invalide in [
-        "AC-",
-        "ac-01",
-        "AC-01x",
-        "",
-        "AC 01",
-        "AC-０1",
-        "AC-01 ",
-        " AC-01",
-        "AC-01-02",
-        "AC-١٢",
-        "XC-01",
-        "AC_01",
-        "AC‑01",
+        "AC-", "ac-01", "AC-01x", "", "AC 01", "AC-０1", "AC-01 ", " AC-01", "AC-01-02", "AC-١٢",
+        "XC-01", "AC_01", "AC‑01",
     ] {
         assert_eq!(
             validate_criterion_id(invalide),
@@ -410,7 +396,10 @@ fn priorite_des_erreurs_de_validation() {
     let mut contrat = base_contract();
     contrat.criteria.clear();
     contrat.required_checks.clear();
-    assert_eq!(validate_contract(&contrat), Err(ContractError::EmptyCriteria));
+    assert_eq!(
+        validate_contract(&contrat),
+        Err(ContractError::EmptyCriteria)
+    );
 
     // criterion format has priority over duplicate.
     let mut contrat = base_contract();

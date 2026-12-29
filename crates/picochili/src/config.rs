@@ -4303,10 +4303,7 @@ max_text_bytes = 4096\n",
             "{VALID_EXAMPLE}\n[aidv]\nworktree_root = \"/tmp/wt-aidv\"\nrequire_gates = false\n\n[aidv.models]\nask = \"openrouter/model-ask\"\nverify = \"anthropic/claude-verify\"\n"
         ))
         .unwrap();
-        assert_eq!(
-            partial.aidv.worktree_root.as_deref(),
-            Some("/tmp/wt-aidv")
-        );
+        assert_eq!(partial.aidv.worktree_root.as_deref(), Some("/tmp/wt-aidv"));
         assert!(!partial.aidv.require_gates);
         assert_eq!(
             partial.aidv.models.ask.as_deref(),

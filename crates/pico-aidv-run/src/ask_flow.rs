@@ -172,18 +172,17 @@ impl MissionService {
             question: question.clone(),
         };
         // Business validation (unique id, non-empty text) before writing.
-        prevalidate_append(&events, &candidate_event(mission_id, next_seq, kind.clone()))?;
+        prevalidate_append(
+            &events,
+            &candidate_event(mission_id, next_seq, kind.clone()),
+        )?;
         append_engine_event(&self.store, mission_id, &mut next_seq, kind)?;
         Ok(())
     }
 
     /// Records the user answer to an Ask question
     /// (`AskAnswerRecorded`). Requires state `Ask` (otherwise `Protocol`).
-    pub fn record_answer(
-        &self,
-        mission_id: &str,
-        answer: &AskAnswer,
-    ) -> Result<(), ServiceError> {
+    pub fn record_answer(&self, mission_id: &str, answer: &AskAnswer) -> Result<(), ServiceError> {
         let record = self.load(mission_id)?;
         if record.state != MissionState::Ask {
             return Err(ServiceError::Protocol(format!(
@@ -199,7 +198,10 @@ impl MissionService {
         };
         // Business validation (known question, single non-empty answer)
         // before writing.
-        prevalidate_append(&events, &candidate_event(mission_id, next_seq, kind.clone()))?;
+        prevalidate_append(
+            &events,
+            &candidate_event(mission_id, next_seq, kind.clone()),
+        )?;
         append_engine_event(&self.store, mission_id, &mut next_seq, kind)?;
         Ok(())
     }

@@ -1570,7 +1570,10 @@ mod tests {
         );
         // A help topic entry exposes the short help of /aidv.
         let topic = help_text(&CommandFeatures::default(), Some("aidv"));
-        assert!(topic.contains("/aidv list|show ID|tickets ID|verify ID SHA"), "{topic}");
+        assert!(
+            topic.contains("/aidv list|show ID|tickets ID|verify ID SHA"),
+            "{topic}"
+        );
     }
 
     #[test]

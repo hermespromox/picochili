@@ -87,10 +87,7 @@ impl FakeModel {
 
 impl PhaseModel for FakeModel {
     fn complete(&self, phase: AidvPhase, prompt: &str) -> Result<String, String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((phase, prompt.to_string()));
+        self.calls.lock().unwrap().push((phase, prompt.to_string()));
         self.responses
             .lock()
             .unwrap()
@@ -223,21 +220,8 @@ fn detect_intent_reconnait_confirm_reject_et_other() {
     }
 
     for reject in [
-        "non",
-        "Non !",
-        "no",
-        "rejette",
-        "Reject.",
-        "rejeter",
-        "annule",
-        "stop",
-        "attends",
-        "pas",
-        "reject",
-        "Cancel!",
-        "wait",
-        "nope",
-        "abort",
+        "non", "Non !", "no", "rejette", "Reject.", "rejeter", "annule", "stop", "attends", "pas",
+        "reject", "Cancel!", "wait", "nope", "abort",
     ] {
         assert_eq!(
             detect_intent(reject),
@@ -258,11 +242,7 @@ fn detect_intent_reconnait_confirm_reject_et_other() {
         "no, something else",
         "please explain",
     ] {
-        assert_eq!(
-            detect_intent(other),
-            ChatIntent::Other,
-            "text: {other:?}"
-        );
+        assert_eq!(detect_intent(other), ChatIntent::Other, "text: {other:?}");
     }
 }
 
@@ -337,8 +317,8 @@ fn conversation_naturelle_complete_ask_itemize_do_verify() {
     ]);
 
     // (1) First request → Ask mission + Q1 only.
-    let r1 = handle_text(&env.service, &model, &env.opts, "Ajoute hello.txt")
-        .expect("mission opening");
+    let r1 =
+        handle_text(&env.service, &model, &env.opts, "Ajoute hello.txt").expect("mission opening");
     assert!(r1.contains("Mission "), "text: {r1}");
     assert!(r1.contains("opened"), "text: {r1}");
     assert!(r1.contains("Question 1/2"), "text: {r1}");
@@ -356,8 +336,8 @@ fn conversation_naturelle_complete_ask_itemize_do_verify() {
     assert!(record.answers.is_empty());
 
     // (2) Answer to Q1 → Q2.
-    let r2 = handle_text(&env.service, &model, &env.opts, "all filtered results")
-        .expect("Q1 answer");
+    let r2 =
+        handle_text(&env.service, &model, &env.opts, "all filtered results").expect("Q1 answer");
     assert!(r2.contains("Question 2/2"), "text: {r2}");
     assert!(r2.contains("Which filter scope"), "text: {r2}");
     let record = env.service.load(&mission_id).expect("Ask record");
@@ -384,12 +364,21 @@ fn conversation_naturelle_complete_ask_itemize_do_verify() {
         "questions then contract"
     );
     let calls = model.calls();
-    assert!(calls[0].1.contains("Ask between 1 and 5 questions"), "prompt Ask");
-    assert!(calls[1].1.contains("write the mission acceptance contract"), "contract prompt");
+    assert!(
+        calls[0].1.contains("Ask between 1 and 5 questions"),
+        "prompt Ask"
+    );
+    assert!(
+        calls[1].1.contains("write the mission acceptance contract"),
+        "contract prompt"
+    );
 
     // (4) "yes" → confirm_start contract → Itemize + ticket draft.
     let r4 = handle_text(&env.service, &model, &env.opts, "oui").expect("confirm contract");
-    assert!(r4.contains("Contract recorded (phase Itemize)"), "text: {r4}");
+    assert!(
+        r4.contains("Contract recorded (phase Itemize)"),
+        "text: {r4}"
+    );
     assert!(r4.contains("T1"), "text: {r4}");
     let record = env.service.load(&mission_id).expect("Itemize record");
     assert_eq!(record.state, MissionState::Itemize);
@@ -410,7 +399,10 @@ fn conversation_naturelle_complete_ask_itemize_do_verify() {
     // (5) "yes" → plan recorded (Do), run + Verify advisory → Verified.
     let r5 = handle_text(&env.service, &model, &env.opts, "oui").expect("confirm plan + run");
     assert!(r5.contains("Verified"), "text: {r5}");
-    assert!(r5.contains("Independent advisory (phase Verify)"), "text: {r5}");
+    assert!(
+        r5.contains("Independent advisory (phase Verify)"),
+        "text: {r5}"
+    );
     assert!(r5.contains("approve=true"), "text: {r5}");
     let record = env.service.load(&mission_id).expect("Verified record");
     assert_eq!(record.state, MissionState::Verified);
@@ -433,12 +425,20 @@ fn conversation_naturelle_complete_ask_itemize_do_verify() {
         ]
     );
     assert_eq!(calls.len(), 5);
-    assert!(calls[4].1.contains("verification arbitrator"), "prompt Verify");
+    assert!(
+        calls[4].1.contains("verification arbitrator"),
+        "prompt Verify"
+    );
 
     // (6) Next message → new mission with a different id.
     let model2 = FakeModel::new(&[ASK_RESPONSE]);
-    let r6 = handle_text(&env.service, &model2, &env.opts, "Nouvelle request d'export")
-        .expect("new mission");
+    let r6 = handle_text(
+        &env.service,
+        &model2,
+        &env.opts,
+        "Nouvelle request d'export",
+    )
+    .expect("new mission");
     assert!(r6.contains("Mission "), "text: {r6}");
     assert!(r6.contains("opened"), "text: {r6}");
     assert!(r6.contains("Question 1/2"), "text: {r6}");
@@ -461,13 +461,12 @@ fn require_gates_false_enchaine_tout_en_trois_messages() {
         VERIFY_RESPONSE,
     ]);
 
-    let r1 = handle_text(&env.service, &model, &env.opts, "Ajoute hello.txt")
-        .expect("request");
+    let r1 = handle_text(&env.service, &model, &env.opts, "Ajoute hello.txt").expect("request");
     assert!(r1.contains("Question 1/2"), "text: {r1}");
     let mission_id = current_mission(env.store.path(), "u1", "c1").expect("current mission");
 
-    let r2 = handle_text(&env.service, &model, &env.opts, "all filtered results")
-        .expect("Q1 answer");
+    let r2 =
+        handle_text(&env.service, &model, &env.opts, "all filtered results").expect("Q1 answer");
     assert!(r2.contains("Question 2/2"), "text: {r2}");
 
     // Third message = last answer: contract → tickets → Do → Verify.
@@ -477,7 +476,10 @@ fn require_gates_false_enchaine_tout_en_trois_messages() {
     assert!(r3.contains("Create the hello.txt file"), "text: {r3}");
     assert!(r3.contains("T1"), "text: {r3}");
     assert!(r3.contains("Verified"), "text: {r3}");
-    assert!(r3.contains("Independent advisory (phase Verify)"), "text: {r3}");
+    assert!(
+        r3.contains("Independent advisory (phase Verify)"),
+        "text: {r3}"
+    );
     let record = env.service.load(&mission_id).expect("record endal");
     assert_eq!(record.state, MissionState::Verified);
     assert!(
@@ -569,7 +571,10 @@ fn texte_en_do_non_confirm_renvoie_un_message_d_aide() {
     let reply = handle_text(&env.service, &model, &env.opts, "bonjour").expect("aide Do");
     assert!(reply.contains("phase Do"), "text: {reply}");
     assert!(reply.contains("yes"), "text: {reply}");
-    assert!(reply.contains(&format!("/aidv show {mission_id}")), "text: {reply}");
+    assert!(
+        reply.contains(&format!("/aidv show {mission_id}")),
+        "text: {reply}"
+    );
     assert!(model.calls().is_empty(), "no model call expected");
     let record = env.service.load(mission_id).expect("Do record");
     assert_eq!(record.state, MissionState::Do);
@@ -590,9 +595,11 @@ fn revision_par_texte_long_rejette_le_draft_et_relance_le_modele() {
     handle_text(&env.service, &model, &env.opts, "Ajoute hello.txt").expect("opening");
     let mission_id = current_mission(env.store.path(), "u1", "c1").expect("current mission");
     handle_text(&env.service, &model, &env.opts, "a file").expect("Q1 answer");
-    let draft_reply =
-        handle_text(&env.service, &model, &env.opts, "minimal").expect("Q2 answer");
-    assert!(draft_reply.contains("Create the hello.txt file"), "{draft_reply}");
+    let draft_reply = handle_text(&env.service, &model, &env.opts, "minimal").expect("Q2 answer");
+    assert!(
+        draft_reply.contains("Create the hello.txt file"),
+        "{draft_reply}"
+    );
     assert!(env.draft_file(&mission_id).exists());
 
     let revision = "yes but add a criterion";
@@ -605,9 +612,9 @@ fn revision_par_texte_long_rejette_le_draft_et_relance_le_modele() {
     let calls = model.calls();
     assert_eq!(calls.len(), 3);
     assert!(
-        calls[2].1.contains(&format!(
-            "Revision requested by the user: {revision}"
-        )),
+        calls[2]
+            .1
+            .contains(&format!("Revision requested by the user: {revision}")),
         "prompt: {}",
         calls[2].1
     );

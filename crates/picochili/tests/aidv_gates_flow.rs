@@ -13,7 +13,8 @@ use std::sync::Mutex;
 use pico_aidv::model::MissionState;
 use pico_aidv_run::auto::ModelClient;
 use picochili::aidv_flow::{
-    answer_record, build_service, confirm_start, draft_start, feature_start, reject_start, run_start,
+    answer_record, build_service, confirm_start, draft_start, feature_start, reject_start,
+    run_start,
 };
 
 const ASK_RESPONSE: &str = r#"{
@@ -127,8 +128,7 @@ fn create_ask_mission(service: &pico_aidv_run::MissionService, repo: &Path) -> S
 fn create_answered_mission(service: &pico_aidv_run::MissionService, repo: &Path) -> String {
     let mission_id = create_ask_mission(service, repo);
     answer_record(service, &mission_id, "Q1", "CSV UTF-8").expect("Q1 answer");
-    answer_record(service, &mission_id, "Q2", "Only validated rows")
-        .expect("Q2 answer");
+    answer_record(service, &mission_id, "Q2", "Only validated rows").expect("Q2 answer");
     mission_id
 }
 
@@ -173,12 +173,22 @@ fn cycle_gated_complet_ask_itemize_do() {
     );
     assert!(draft_text.contains("D1"), "text: {draft_text}");
     assert!(draft_text.contains("AC-01"), "text: {draft_text}");
-    assert!(draft_text.contains("Mandatory checks"), "text: {draft_text}");
+    assert!(
+        draft_text.contains("Mandatory checks"),
+        "text: {draft_text}"
+    );
     assert!(draft_text.contains("confirm"), "text: {draft_text}");
 
     let record = service.load(&mission_id).expect("Ask record");
-    assert_eq!(record.state, MissionState::Ask, "draft does not change the state");
-    assert!(record.contract.is_none(), "draft does not write the contract");
+    assert_eq!(
+        record.state,
+        MissionState::Ask,
+        "draft does not change the state"
+    );
+    assert!(
+        record.contract.is_none(),
+        "draft does not write the contract"
+    );
     let draft = fs::read_to_string(draft_file(store.path(), &mission_id)).expect("draft");
     let draft_json: serde_json::Value = serde_json::from_str(&draft).expect("draft JSON");
     assert_eq!(draft_json["kind"], "contract");
@@ -236,13 +246,25 @@ fn cycle_gated_complet_ask_itemize_do() {
     assert_eq!(record.state, MissionState::Do);
     assert_eq!(record.tickets.len(), 1);
     assert_eq!(record.tickets[0].id, "T1");
-    assert!(!draft_file(store.path(), &mission_id).exists(), "draft removed");
+    assert!(
+        !draft_file(store.path(), &mission_id).exists(),
+        "draft removed"
+    );
 
     // (4) draft_start on mission in Do → readable error.
-    let late_err = draft_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("draft refused in Do");
+    let late_err = draft_start(
+        &service,
+        store.path(),
+        &FakeModel::new(&[]),
+        &mission_id,
+        "",
+    )
+    .expect_err("draft refused in Do");
     assert!(late_err.contains("plan already recorded"), "{late_err}");
-    assert!(late_err.contains(&format!("/aidv run {mission_id}")), "{late_err}");
+    assert!(
+        late_err.contains(&format!("/aidv run {mission_id}")),
+        "{late_err}"
+    );
 }
 
 #[test]
@@ -255,8 +277,14 @@ fn draft_sans_reponses_renvoie_une_erreur_claire() {
 
     let mission_id = create_ask_mission(&service, repo.path());
     let model = FakeModel::new(&[]);
-    let err = draft_start(&service, store.path(), &model, &mission_id, "Ajouter un export CSV")
-        .expect_err("draft without answers refused");
+    let err = draft_start(
+        &service,
+        store.path(),
+        &model,
+        &mission_id,
+        "Ajouter un export CSV",
+    )
+    .expect_err("draft without answers refused");
     assert!(err.contains("answer the mission"), "{err}");
     assert!(model.prompts().is_empty(), "no model call expected");
     assert!(!draft_file(store.path(), &mission_id).exists());
@@ -271,8 +299,14 @@ fn confirm_sans_draft_renvoie_une_erreur_claire() {
     let service = build_service(store.path(), repo.path(), wt.path()).expect("service AIDV");
 
     let mission_id = create_answered_mission(&service, repo.path());
-    let err = confirm_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("confirm without draft refused");
+    let err = confirm_start(
+        &service,
+        store.path(),
+        &FakeModel::new(&[]),
+        &mission_id,
+        "",
+    )
+    .expect_err("confirm without draft refused");
     assert!(err.contains("no draft"), "{err}");
     assert!(err.contains(&format!("/aidv draft {mission_id}")), "{err}");
     let record = service.load(&mission_id).expect("Ask record");
@@ -299,14 +333,26 @@ fn reject_supprime_le_draft_puis_draft_utilise_la_reason() {
     .expect("initial draft");
     assert!(draft_file(store.path(), &mission_id).exists());
 
-    let reject_text = reject_start(store.path(), &mission_id, "too vague goal")
-        .expect("reject_start");
+    let reject_text =
+        reject_start(store.path(), &mission_id, "too vague goal").expect("reject_start");
     assert!(reject_text.contains("Draft rejected"), "{reject_text}");
-    assert!(!draft_file(store.path(), &mission_id).exists(), "draft removed");
-    assert!(reject_file(store.path(), &mission_id).exists(), "reason recorded");
+    assert!(
+        !draft_file(store.path(), &mission_id).exists(),
+        "draft removed"
+    );
+    assert!(
+        reject_file(store.path(), &mission_id).exists(),
+        "reason recorded"
+    );
 
-    let err = confirm_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("confirm after reject refused");
+    let err = confirm_start(
+        &service,
+        store.path(),
+        &FakeModel::new(&[]),
+        &mission_id,
+        "",
+    )
+    .expect_err("confirm after reject refused");
     assert!(err.contains("no draft"), "{err}");
 
     // New draft: the rejection reason is injected into the request.
@@ -321,8 +367,7 @@ fn reject_supprime_le_draft_puis_draft_utilise_la_reason() {
     .expect("draft after reject");
     assert!(draft_text.contains("confirm"), "{draft_text}");
     assert!(
-        second_model.prompts()[0]
-            .contains("Revision requested by the user: too vague goal"),
+        second_model.prompts()[0].contains("Revision requested by the user: too vague goal"),
         "prompt: {}",
         second_model.prompts()[0]
     );
@@ -334,8 +379,8 @@ fn reject_supprime_le_draft_puis_draft_utilise_la_reason() {
 
     // reject without draft → error.
     reject_start(store.path(), &mission_id, "already rejected").expect("reject with present draft");
-    let err = reject_start(store.path(), &mission_id, "")
-        .expect_err("reject without draft refused");
+    let err =
+        reject_start(store.path(), &mission_id, "").expect_err("reject without draft refused");
     assert!(err.contains("no draft"), "{err}");
 }
 
@@ -368,8 +413,14 @@ fn run_start_bout_en_bout_verifie_la_mission() {
     answer_record(&service, &mission_id, "Q1", "Minimal content").expect("Q1 answer");
     answer_record(&service, &mission_id, "Q2", "Single file").expect("Q2 answer");
 
-    draft_start(&service, store.path(), &model, &mission_id, "Create hello.txt")
-        .expect("contract draft");
+    draft_start(
+        &service,
+        store.path(),
+        &model,
+        &mission_id,
+        "Create hello.txt",
+    )
+    .expect("contract draft");
     confirm_start(&service, store.path(), &model, &mission_id, "").expect("confirm contract");
     confirm_start(&service, store.path(), &model, &mission_id, "").expect("confirm plan");
 
@@ -383,10 +434,7 @@ fn run_start_bout_en_bout_verifie_la_mission() {
     );
     assert!(run_text.contains("wave 1"), "text: {run_text}");
     assert!(run_text.contains("Final SHA"), "text: {run_text}");
-    assert!(
-        run_text.contains("accepted [T1]"),
-        "text: {run_text}"
-    );
+    assert!(run_text.contains("accepted [T1]"), "text: {run_text}");
     assert_eq!(model.prompts().len(), 4, "only the coder prompt extra");
 
     let record = service.load(&mission_id).expect("record endal");
@@ -402,8 +450,8 @@ fn run_start_sur_mission_en_ask_renvoie_une_erreur_lisible() {
     let service = build_service(store.path(), repo.path(), wt.path()).expect("service AIDV");
 
     let mission_id = create_ask_mission(&service, repo.path());
-    let err = run_start(&service, &FakeModel::new(&[]), &mission_id, 1)
-        .expect_err("run refused in Ask");
+    let err =
+        run_start(&service, &FakeModel::new(&[]), &mission_id, 1).expect_err("run refused in Ask");
     assert!(err.contains("Do"), "{err}");
     assert!(err.contains("Ask"), "{err}");
     let record = service.load(&mission_id).expect("Ask record");

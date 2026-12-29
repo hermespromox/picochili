@@ -46,7 +46,13 @@ fn contract_standard() -> Contract {
     .expect("valid contract")
 }
 
-fn ticket(id: &str, state: TicketState, attempt: u32, depends_on: &[&str], criteria: &[&str]) -> Ticket {
+fn ticket(
+    id: &str,
+    state: TicketState,
+    attempt: u32,
+    depends_on: &[&str],
+    criteria: &[&str],
+) -> Ticket {
     Ticket {
         id: id.into(),
         mission_id: M.into(),
@@ -61,7 +67,14 @@ fn ticket(id: &str, state: TicketState, attempt: u32, depends_on: &[&str], crite
     }
 }
 
-fn evidence(id: &str, ticket_id: &str, sha: &str, check_id: &str, criteria: &[&str], result: CheckResult) -> Evidence {
+fn evidence(
+    id: &str,
+    ticket_id: &str,
+    sha: &str,
+    check_id: &str,
+    criteria: &[&str],
+    result: CheckResult,
+) -> Evidence {
     Evidence {
         id: id.into(),
         mission_id: M.into(),
@@ -130,13 +143,19 @@ fn verified_record() -> MissionRecord {
             TicketState::Checking,
             TicketState::Accepted,
         ] {
-            let attempt = if matches!(state, TicketState::Running | TicketState::Checking | TicketState::Accepted) {
+            let attempt = if matches!(
+                state,
+                TicketState::Running | TicketState::Checking | TicketState::Accepted
+            ) {
                 1
             } else {
                 0
             };
             let mut t = ticket(id, state, attempt, deps, criteria);
-            if matches!(t.state, TicketState::Running | TicketState::Checking | TicketState::Accepted) {
+            if matches!(
+                t.state,
+                TicketState::Running | TicketState::Checking | TicketState::Accepted
+            ) {
                 t.candidate_sha = Some(SHA.into());
             }
             push(EventKind::TicketUpserted { ticket: t });
@@ -194,7 +213,13 @@ fn record_with_evidences(candidate_sha: Option<&str>, evidences: Vec<Evidence>) 
         base_sha: BASE.into(),
         candidate_sha: candidate_sha.map(|s| s.to_string()),
         contract: Some(contract_standard()),
-        tickets: vec![ticket("T01", TicketState::Ready, 1, &[], &["AC-01", "AC-02"])],
+        tickets: vec![ticket(
+            "T01",
+            TicketState::Ready,
+            1,
+            &[],
+            &["AC-01", "AC-02"],
+        )],
         evidences,
         questions: vec![],
         answers: vec![],
@@ -205,11 +230,17 @@ fn record_with_evidences(candidate_sha: Option<&str>, evidences: Vec<Evidence>) 
 
 fn assert_no_panic_and_common_lines(report: &MissionReport) -> String {
     let text = render_text(report);
-    assert!(text.contains(&report.mission_id), "mission id missing:\n{text}");
+    assert!(
+        text.contains(&report.mission_id),
+        "mission id missing:\n{text}"
+    );
     assert!(text.contains(&report.state), "state absent:\n{text}");
     assert!(text.contains(&report.phase), "phase absente:\n{text}");
     assert!(text.contains(&report.repo), "repository absent:\n{text}");
-    assert!(text.contains("Contract: revision"), "missing revision:\n{text}");
+    assert!(
+        text.contains("Contract: revision"),
+        "missing revision:\n{text}"
+    );
     assert!(text.contains("Delivery:"), "missing delivery:\n{text}");
     assert!(
         text.contains(&format!("Evidences: {}", report.evidence_count)),
@@ -217,7 +248,11 @@ fn assert_no_panic_and_common_lines(report: &MissionReport) -> String {
     );
     for t in &report.tickets {
         assert!(text.contains(&t.id), "ticket {} absent:\n{text}", t.id);
-        assert!(text.contains(&t.state), "ticket state {} absent:\n{text}", t.id);
+        assert!(
+            text.contains(&t.state),
+            "ticket state {} absent:\n{text}",
+            t.id
+        );
         assert!(
             text.contains(&format!("attempt {}", t.attempt)),
             "tentative du ticket {} absente:\n{text}",
@@ -286,9 +321,15 @@ fn sha_candidat_different_des_preuves_ne_donne_pas_verified() {
     let record = verified_record();
     let report = build_report(&record, Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
 
-    assert_eq!(report.candidate_sha.as_deref(), Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
+    assert_eq!(
+        report.candidate_sha.as_deref(),
+        Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+    );
     let evaluation = report.evaluation.as_ref().expect("evaluation present");
-    assert_eq!(evaluation.candidate_sha, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    assert_eq!(
+        evaluation.candidate_sha,
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    );
     assert!(!evaluation.criteria_uncovered.is_empty());
     assert_eq!(
         evaluation.criteria_uncovered,
@@ -336,8 +377,22 @@ fn sans_contrat_evaluation_decision_et_livreason_absentes() {
 fn sha_candidat_par_defaut_priorite_parametre_record_derniere_preuve() {
     // Last evidence used when neither the parameter nor the record proemptys one.
     let preuves = vec![
-        evidence("ev1", "T01", "sha-ancien", "tests", &["AC-01"], CheckResult::Passed),
-        evidence("ev2", "T01", "sha-dernier", "tests", &["AC-01", "AC-02"], CheckResult::Passed),
+        evidence(
+            "ev1",
+            "T01",
+            "sha-ancien",
+            "tests",
+            &["AC-01"],
+            CheckResult::Passed,
+        ),
+        evidence(
+            "ev2",
+            "T01",
+            "sha-dernier",
+            "tests",
+            &["AC-01", "AC-02"],
+            CheckResult::Passed,
+        ),
     ];
     let report = build_report(&record_with_evidences(None, preuves.clone()), None);
     assert_eq!(report.candidate_sha.as_deref(), Some("sha-dernier"));
@@ -452,7 +507,13 @@ fn service_report_sur_mission_reelle_demarree() {
         "owner",
         BASE,
         &contract_standard(),
-        &[ticket("T01", TicketState::Planned, 0, &[], &["AC-01", "AC-02"])],
+        &[ticket(
+            "T01",
+            TicketState::Planned,
+            0,
+            &[],
+            &["AC-01", "AC-02"],
+        )],
     )
     .expect("start_mission");
 

@@ -321,9 +321,7 @@ fn close_ask_ticket_manquant_un_critere_erreur_graph_sans_ecrire() {
     let c = contract_for(M);
     // Ticket Planned but covers no contract criterion.
     let t = ticket(M, "T01", TicketState::Planned, &[]);
-    let err = svc
-        .close_ask(M, &c, &[t])
-        .expect_err("uncovered criterion");
+    let err = svc.close_ask(M, &c, &[t]).expect_err("uncovered criterion");
     assert!(
         matches!(
             err,
@@ -374,8 +372,7 @@ fn reopening_du_service_rejoue_le_cycle_ask() {
             .unwrap();
         svc.ask_question(M, &question("Q2", "Second question?"))
             .unwrap();
-        svc.record_answer(M, &answer("Q1", "first answer"))
-            .unwrap();
+        svc.record_answer(M, &answer("Q1", "first answer")).unwrap();
         svc.record_answer(M, &answer("Q2", "second answer"))
             .unwrap();
         let c = contract_for(M);
@@ -430,8 +427,7 @@ fn evenements_ask_invalides_refuses_sans_ecrire() {
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
     // Valid answer then second answer to the same question.
-    svc.record_answer(M, &answer("Q1", "valid answer"))
-        .unwrap();
+    svc.record_answer(M, &answer("Q1", "valid answer")).unwrap();
     let events_after_answer = svc.store().load(M).unwrap();
     let err = svc
         .record_answer(M, &answer("Q1", "second answer"))

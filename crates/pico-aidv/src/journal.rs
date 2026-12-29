@@ -19,18 +19,36 @@ use crate::state::{check_mission_transition, check_ticket_transition, Transition
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
     EmptyJournal,
-    MissionMismatch { expected: String, found: String },
-    SequenceOutOfOrder { expected: u64, found: u64 },
+    MissionMismatch {
+        expected: String,
+        found: String,
+    },
+    SequenceOutOfOrder {
+        expected: u64,
+        found: u64,
+    },
     IllegalTransition(TransitionError),
     /// The first contract recorded must be revision 1, and each
     /// recorded revision must be exactly the previous one + 1.
-    ContractRevisionOutOfOrder { expected: u32, found: u32 },
-    ContractMissionMismatch { expected: String, found: String },
+    ContractRevisionOutOfOrder {
+        expected: u32,
+        found: u32,
+    },
+    ContractMissionMismatch {
+        expected: String,
+        found: String,
+    },
     InvalidContract(ContractError),
     /// Evidence must target the current contract revision at the moment
     /// it is journaled.
-    StaleEvidence { revision: u32, expected: u32 },
-    TicketMissionMismatch { expected: String, found: String },
+    StaleEvidence {
+        revision: u32,
+        expected: u32,
+    },
+    TicketMissionMismatch {
+        expected: String,
+        found: String,
+    },
     /// An unknown ticket in the journal state.
     UnknownTicket(String),
     /// Evidence attached to a ticket that does not yet exist in the journal.
@@ -39,7 +57,9 @@ pub enum ReplayError {
     /// other than at position 1, or leaving the journal without a mission).
     Protocol(String),
     /// Ask question or answer recorded outside the Ask phase.
-    AskOutsidePhase { phase: String },
+    AskOutsidePhase {
+        phase: String,
+    },
     /// Empty Ask question identifier.
     EmptyQuestionId,
     /// Empty Ask question text (after stripping whitespace).
@@ -108,10 +128,7 @@ pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutco
     // Idempotence: an operation_id already present in the journal produces
     // no new event.
     if let Some(op) = event.operation_id.as_deref() {
-        if events
-            .iter()
-            .any(|e| e.operation_id.as_deref() == Some(op))
-        {
+        if events.iter().any(|e| e.operation_id.as_deref() == Some(op)) {
             return Ok(AppendOutcome::DuplicateIgnored);
         }
     }
@@ -206,8 +223,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                 ));
             }
             EventKind::MissionTransitioned { to } => {
-                check_mission_transition(&rec.state, to)
-                    .map_err(ReplayError::IllegalTransition)?;
+                check_mission_transition(&rec.state, to).map_err(ReplayError::IllegalTransition)?;
                 rec.state = to.clone();
             }
             EventKind::AskQuestionAsked { question } => {
@@ -236,7 +252,11 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                 if !rec.questions.iter().any(|q| q.id == answer.question_id) {
                     return Err(ReplayError::UnknownQuestion(answer.question_id.clone()));
                 }
-                if rec.answers.iter().any(|a| a.question_id == answer.question_id) {
+                if rec
+                    .answers
+                    .iter()
+                    .any(|a| a.question_id == answer.question_id)
+                {
                     return Err(ReplayError::DuplicateAnswer(answer.question_id.clone()));
                 }
                 if answer.answer.trim().is_empty() {
@@ -251,11 +271,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                         found: contract.mission_id.clone(),
                     });
                 }
-                let attendue = rec
-                    .contract
-                    .as_ref()
-                    .map(|c| c.revision + 1)
-                    .unwrap_or(1);
+                let attendue = rec.contract.as_ref().map(|c| c.revision + 1).unwrap_or(1);
                 if contract.revision != attendue {
                     return Err(ReplayError::ContractRevisionOutOfOrder {
                         expected: attendue,
@@ -310,9 +326,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                 }
                 if let Some(ticket_id) = &evidence.ticket_id {
                     if !rec.tickets.iter().any(|t| &t.id == ticket_id) {
-                        return Err(ReplayError::UnknownTicketForEvidence(
-                            ticket_id.clone(),
-                        ));
+                        return Err(ReplayError::UnknownTicketForEvidence(ticket_id.clone()));
                     }
                 }
                 rec.evidences.push(evidence.clone());
@@ -338,4 +352,3 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
     rec.last_sequence = events.last().map(|e| e.sequence).unwrap_or(0);
     Ok(rec)
 }
-

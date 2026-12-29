@@ -191,11 +191,10 @@ impl TicketCoder for FakeParallelCoder {
         // observed via `fetch_max`, decremented on exit.
         let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(current, Ordering::SeqCst);
-        self.calls.lock().unwrap().push((
-            ctx.ticket_id.clone(),
-            ctx.attempt,
-            ctx.feedback.clone(),
-        ));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((ctx.ticket_id.clone(), ctx.attempt, ctx.feedback.clone()));
 
         thread::sleep(self.delay);
 
@@ -302,10 +301,7 @@ fn chaine_t2_depend_de_t1_deux_vagues_et_herite_de_a_txt() {
 
     let rec = svc.load(M).unwrap();
     assert_eq!(rec.state, MissionState::Verified);
-    assert!(rec
-        .tickets
-        .iter()
-        .all(|t| t.state == TicketState::Accepted));
+    assert!(rec.tickets.iter().all(|t| t.state == TicketState::Accepted));
 }
 
 #[test]
@@ -425,7 +421,10 @@ fn tous_tickets_deja_accepted_zero_vague_puis_verifie() {
         .auto_run_tickets_parallel(M, &coder, 1)
         .expect("auto_run_tickets_parallel");
 
-    assert!(outcome.waves.is_empty(), "no wave if everything is already accepted");
+    assert!(
+        outcome.waves.is_empty(),
+        "no wave if everything is already accepted"
+    );
     assert_eq!(coder.calls().len(), 1, "Coder is not called again");
     assert!(outcome.final_sha.is_some());
     assert_eq!(outcome.next_step, Some(NextStep::Verified));

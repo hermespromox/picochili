@@ -22,7 +22,7 @@ pub mod state;
 pub mod verify;
 
 pub use model::{
-    Actor, CheckResult, Contract, Criterion, Decision, Event, EventKind, Evidence, MissionId,
-    MissionMode, MissionPhase, MissionRecord, MissionState, RequiredCheck, Ticket, TicketId,
-    TicketState, CriteriaId,
+    Actor, CheckResult, Contract, CriteriaId, Criterion, Decision, Event, EventKind, Evidence,
+    MissionId, MissionMode, MissionPhase, MissionRecord, MissionState, RequiredCheck, Ticket,
+    TicketId, TicketState,
 };

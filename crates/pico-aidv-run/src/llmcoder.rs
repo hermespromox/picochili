@@ -96,8 +96,7 @@ pub fn list_worktree_files(worktree: &std::path::Path, max_entries: usize) -> Ve
     files
 }
 
-const CODER_SCHEMA: &str =
-    r#"{"files":[{"path":"relative","content":"full content"}]}"#;
+const CODER_SCHEMA: &str = r#"{"files":[{"path":"relative","content":"full content"}]}"#;
 
 /// Coder prompt: ticket context, eventual feedback, existing files
 /// and strict JSON schema.
@@ -107,9 +106,7 @@ pub fn coder_prompt(ctx: &CoderContext, files: &[String]) -> String {
         None => String::new(),
     };
     let feedback_section = match &ctx.feedback {
-        Some(feedback) => format!(
-            "Failure feedback from the previous attempt:\n{feedback}\n\n"
-        ),
+        Some(feedback) => format!("Failure feedback from the previous attempt:\n{feedback}\n\n"),
         None => String::new(),
     };
     let mut file_list = String::new();
@@ -247,11 +244,7 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
         .ok_or_else(|| DraftError::Schema("a JSON root object is expected".to_string()))?;
     let items = match object.get("files") {
         Some(Value::Array(items)) => items,
-        Some(_) => {
-            return Err(DraftError::Schema(
-                "\"files\" must be an array".to_string(),
-            ))
-        }
+        Some(_) => return Err(DraftError::Schema("\"files\" must be an array".to_string())),
         None => return Err(DraftError::Schema("missing field \"files\"".to_string())),
     };
     if items.is_empty() {
@@ -274,11 +267,7 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
                     "field \"path\" must be a string".to_string(),
                 ))
             }
-            None => {
-                return Err(DraftError::Schema(
-                    "missing field \"path\"".to_string(),
-                ))
-            }
+            None => return Err(DraftError::Schema("missing field \"path\"".to_string())),
         };
         let content = match item.get("content") {
             Some(Value::String(raw)) => raw.clone(),
@@ -287,11 +276,7 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
                     "field \"content\" must be a string".to_string(),
                 ))
             }
-            None => {
-                return Err(DraftError::Schema(
-                    "missing field \"content\"".to_string(),
-                ))
-            }
+            None => return Err(DraftError::Schema("missing field \"content\"".to_string())),
         };
         if let Some(existing) = edits.iter_mut().find(|(known, _)| *known == path) {
             existing.1 = content;
@@ -349,8 +334,7 @@ impl<'a> TicketCoder for LlmCoder<'a> {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("creating directories for {path}: {error}"))?;
             }
-            std::fs::write(&target, content)
-                .map_err(|error| format!("writing {path}: {error}"))?;
+            std::fs::write(&target, content).map_err(|error| format!("writing {path}: {error}"))?;
         }
 
         Ok(CoderReport {

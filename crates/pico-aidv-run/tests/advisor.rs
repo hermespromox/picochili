@@ -1,9 +1,7 @@
 //! Verification advisory protocol tests: deterministic prompt and JSON parser.
 
 use pico_aidv::contract::new_contract;
-use pico_aidv::model::{
-    CheckResult, Contract, Criterion, Decision, Evidence, RequiredCheck,
-};
+use pico_aidv::model::{CheckResult, Contract, Criterion, Decision, Evidence, RequiredCheck};
 use pico_aidv_run::advisor::{parse_verify_advisory, verify_prompt, VerifyAdvisory};
 use pico_aidv_run::draft::DraftError;
 
@@ -124,13 +122,15 @@ fn parse_advisory_nominal_json() {
 
 #[test]
 fn parse_advisory_accepts_fences_and_surrounding_text() {
-    let response = format!(
-        "Voici mon avis :\n```json\n{SAMPLE_ADVISORY_JSON}\n```\nFin de l'avis."
-    );
+    let response =
+        format!("Voici mon avis :\n```json\n{SAMPLE_ADVISORY_JSON}\n```\nFin de l'avis.");
     let advisory = parse_verify_advisory(&response).expect("fences tolerated");
     assert!(advisory.approve);
     assert_eq!(advisory.reviewed_criteria, vec!["AC-01", "AC-02"]);
-    assert_eq!(advisory.summary, "Toutes les preuves sont Passed au SHA candidat.");
+    assert_eq!(
+        advisory.summary,
+        "Toutes les preuves sont Passed au SHA candidat."
+    );
 
     let inline = format!("Avis : {SAMPLE_ADVISORY_JSON} thanks");
     let advisory = parse_verify_advisory(&inline).expect("surrounding text tolerated");

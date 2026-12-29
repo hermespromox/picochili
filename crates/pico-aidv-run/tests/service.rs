@@ -405,7 +405,10 @@ fn start_mission_refuse_un_contrat_d_une_autre_mission() {
     let err = svc
         .start_mission(M, "owner/repo", "owner", &fx.base, &c, &[t])
         .expect_err("must fail");
-    assert!(matches!(err, ServiceError::Protocol(_)), "unexpected error: {err:?}");
+    assert!(
+        matches!(err, ServiceError::Protocol(_)),
+        "unexpected error: {err:?}"
+    );
     assert!(svc.store().load(M).unwrap().is_empty());
 }
 
@@ -425,7 +428,10 @@ fn run_ticket_mission_inexistante_erreur_store() {
             &[check("tests", "test -f README.md")],
         )
         .expect_err("must fail");
-    assert!(matches!(err, ServiceError::Store(_)), "unexpected error: {err:?}");
+    assert!(
+        matches!(err, ServiceError::Store(_)),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]
@@ -445,7 +451,10 @@ fn run_ticket_ticket_introuvable_erreur_protocole() {
             &[check("tests", "test -f README.md")],
         )
         .expect_err("must fail");
-    assert!(matches!(err, ServiceError::Protocol(_)), "unexpected error: {err:?}");
+    assert!(
+        matches!(err, ServiceError::Protocol(_)),
+        "unexpected error: {err:?}"
+    );
     assert!(!wt.exists(), "no worktree must be created");
 }
 

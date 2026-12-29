@@ -104,12 +104,7 @@ fn build_fixture_store(root: &Path) -> MissionStore {
                 to: MissionState::Do,
             },
         ),
-        event(
-            6,
-            EventKind::EvidenceRecorded {
-                evidence,
-            },
-        ),
+        event(6, EventKind::EvidenceRecorded { evidence }),
         event(
             7,
             EventKind::MissionTransitioned {
@@ -126,10 +121,7 @@ fn build_fixture_store(root: &Path) -> MissionStore {
 
     let store = MissionStore::open(root).expect("opening du store");
     for ev in events {
-        assert_eq!(
-            store.append(ev).expect("append"),
-            AppendOutcome::Appended
-        );
+        assert_eq!(store.append(ev).expect("append"), AppendOutcome::Appended);
     }
     store
 }
@@ -258,7 +250,11 @@ fn show_displays_state_phase_contract_and_counts() {
         outcome.stdout
     );
     assert!(outcome.stdout.contains("tickets: 1"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("evidences: 1"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("evidences: 1"),
+        "{}",
+        outcome.stdout
+    );
     assert!(outcome.stdout.contains("phase:"), "{}", outcome.stdout);
 }
 
@@ -283,7 +279,11 @@ fn tickets_displays_ticket_id_state_dependencies_and_attempt() {
     assert!(outcome.stdout.contains("Planned"), "{}", outcome.stdout);
     assert!(outcome.stdout.contains("AC-01"), "{}", outcome.stdout);
     assert!(outcome.stdout.contains("attempt: 1"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("dependencies:"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("dependencies:"),
+        "{}",
+        outcome.stdout
+    );
 }
 
 #[test]
@@ -433,8 +433,16 @@ fn report_with_sha_override_evaluates_that_candidate_with_code_zero() {
     // The report is always a successful read: code 0.
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
-    assert!(outcome.stdout.contains("Candidate SHA: othersha"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("Decision: Blocked"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("Candidate SHA: othersha"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("Decision: Blocked"),
+        "{}",
+        outcome.stdout
+    );
     assert!(
         !outcome.stdout.contains("Decision: Verified"),
         "{}",

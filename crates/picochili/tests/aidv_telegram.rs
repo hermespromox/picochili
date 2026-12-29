@@ -119,10 +119,7 @@ fn build_fixture_store(root: &Path) -> MissionStore {
 
     let store = MissionStore::open(root).expect("opening du store");
     for ev in events {
-        assert_eq!(
-            store.append(ev).expect("append"),
-            AppendOutcome::Appended
-        );
+        assert_eq!(store.append(ev).expect("append"), AppendOutcome::Appended);
     }
     store
 }
@@ -133,10 +130,7 @@ fn list_returns_mission_id() {
     build_fixture_store(tmp.path());
 
     let text = aidv_text_command("list", tmp.path());
-    assert!(
-        text.lines().any(|line| line == MISSION_ID),
-        "text: {text}"
-    );
+    assert!(text.lines().any(|line| line == MISSION_ID), "text: {text}");
 }
 
 #[test]
@@ -210,7 +204,11 @@ fn empty_or_unknown_args_return_short_usage() {
         "verify M1",
         "verify M1 abc123 extra",
     ] {
-        assert_eq!(aidv_text_command(args, tmp.path()), AIDV_USAGE, "args: {args:?}");
+        assert_eq!(
+            aidv_text_command(args, tmp.path()),
+            AIDV_USAGE,
+            "args: {args:?}"
+        );
     }
 }
 

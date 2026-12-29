@@ -34,9 +34,7 @@ use serde_json::json;
 
 use crate::approvals::{GatedSsh, GatedTerminal, GatedWorkspace, WriteGate};
 use crate::browser_tool::BrowserTools;
-use crate::config::{
-    Config, ProfilePreset, SshToolsConfig, TerminalToolsConfig, WebSearchKind,
-};
+use crate::config::{Config, ProfilePreset, SshToolsConfig, TerminalToolsConfig, WebSearchKind};
 use crate::exit::ExitCode;
 use crate::mcp::McpRuntime;
 use crate::memory_tool::MemoryToolBackend;

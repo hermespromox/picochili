@@ -59,10 +59,9 @@ pub fn verify_prompt(
         let ticket = evidence.ticket_id.as_deref().unwrap_or("(no ticket)");
         let result = match &evidence.result {
             CheckResult::Passed => "Passed".to_string(),
-            CheckResult::Failed {
-                expected,
-                observed,
-            } => format!("Failed (expected: {expected}, observed: {observed})"),
+            CheckResult::Failed { expected, observed } => {
+                format!("Failed (expected: {expected}, observed: {observed})")
+            }
             CheckResult::NotRun { reason } => format!("NotRun (reason: {reason})"),
         };
         let criteria_ids = if evidence.criteria_ids.is_empty() {
@@ -190,9 +189,7 @@ fn optional_non_empty_string_array(value: &Value, field: &str) -> Result<Vec<Str
                 ))),
             })
             .collect(),
-        Some(_) => Err(DraftError::Schema(format!(
-            "\"{field}\" must be an array"
-        ))),
+        Some(_) => Err(DraftError::Schema(format!("\"{field}\" must be an array"))),
     }
 }
 
@@ -204,9 +201,9 @@ fn optional_non_empty_string_array(value: &Value, field: &str) -> Result<Vec<Str
 /// `InvalidJson`, shape → `Schema`.
 pub fn parse_verify_advisory(response: &str) -> Result<VerifyAdvisory, DraftError> {
     let root = extract_json(response)?;
-    let object = root.as_object().ok_or_else(|| {
-        DraftError::Schema("a JSON root object is expected".to_string())
-    })?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| DraftError::Schema("a JSON root object is expected".to_string()))?;
 
     let approve = match object.get("approve") {
         Some(Value::Bool(flag)) => *flag,
@@ -216,9 +213,7 @@ pub fn parse_verify_advisory(response: &str) -> Result<VerifyAdvisory, DraftErro
             ));
         }
         None => {
-            return Err(DraftError::Schema(
-                "missing field \"approve\"".to_string(),
-            ));
+            return Err(DraftError::Schema("missing field \"approve\"".to_string()));
         }
     };
 
@@ -236,9 +231,7 @@ pub fn parse_verify_advisory(response: &str) -> Result<VerifyAdvisory, DraftErro
             ));
         }
         None => {
-            return Err(DraftError::Schema(
-                "missing field \"summary\"".to_string(),
-            ));
+            return Err(DraftError::Schema("missing field \"summary\"".to_string()));
         }
     };
 

@@ -15,9 +15,7 @@ use std::path::Path;
 use std::process::Command;
 
 use pico_aidv::contract::new_contract;
-use pico_aidv::model::{
-    Criterion, MissionState, RequiredCheck, Ticket, TicketState,
-};
+use pico_aidv::model::{Criterion, MissionState, RequiredCheck, Ticket, TicketState};
 use pico_aidv_run::{CheckRun, MissionService, ServiceConfig};
 use pico_tools::git_ops::{GitWorkspace, GitWriteConfig};
 use pico_tools::sandbox::SandboxConfig;
@@ -122,8 +120,8 @@ fn run() -> Result<bool, String> {
             max_output_bytes: 4096,
         },
     };
-    let service = MissionService::open(&store_root, config)
-        .map_err(|e| format!("service opening: {e}"))?;
+    let service =
+        MissionService::open(&store_root, config).map_err(|e| format!("service opening: {e}"))?;
 
     let record = service
         .start_mission(MISSION, "demo/repo", "demo", &base, &contract, &tickets)
@@ -139,11 +137,7 @@ fn run() -> Result<bool, String> {
     let wt_path = wt_root.join("T01");
     let checks = vec![CheckRun {
         check_id: "tests".into(),
-        argv: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "test -f README.md".into(),
-        ],
+        argv: vec!["/bin/sh".into(), "-c".into(), "test -f README.md".into()],
         env: vec![],
         criteria_ids: vec!["AC-01".into()],
     }];

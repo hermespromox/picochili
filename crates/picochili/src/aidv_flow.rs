@@ -47,46 +47,30 @@ fn reject_path(store_root: &Path, mission_id: &str) -> PathBuf {
 /// Atomic write of a JSON file (creates the parent directory if needed).
 fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "cannot create directory {}: {error}",
-                parent.display()
-            )
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create directory {}: {error}", parent.display()))?;
     }
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| format!("cannot encode JSON: {error}"))?;
-    pico_store::fsutil::atomic_write(path, &bytes).map_err(|error| {
-        format!(
-            "cannot atomically write {}: {error}",
-            path.display()
-        )
-    })
+    let bytes =
+        serde_json::to_vec_pretty(value).map_err(|error| format!("cannot encode JSON: {error}"))?;
+    pico_store::fsutil::atomic_write(path, &bytes)
+        .map_err(|error| format!("cannot atomically write {}: {error}", path.display()))
 }
 
 /// Atomic write of a text file (creates the parent directory if needed).
 fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "cannot create directory {}: {error}",
-                parent.display()
-            )
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create directory {}: {error}", parent.display()))?;
     }
-    pico_store::fsutil::atomic_write(path, text.as_bytes()).map_err(|error| {
-        format!(
-            "cannot atomically write {}: {error}",
-            path.display()
-        )
-    })
+    pico_store::fsutil::atomic_write(path, text.as_bytes())
+        .map_err(|error| format!("cannot atomically write {}: {error}", path.display()))
 }
 
 /// Reads the JSON draft of a mission. Absent → error inviting to `/aidv draft`.
 fn read_draft(store_root: &Path, mission_id: &str) -> Result<serde_json::Value, String> {
     let path = draft_path(store_root, mission_id);
-    let text = fs::read_to_string(&path)
-        .map_err(|_| format!("no draft: /aidv draft {mission_id}"))?;
+    let text =
+        fs::read_to_string(&path).map_err(|_| format!("no draft: /aidv draft {mission_id}"))?;
     serde_json::from_str::<serde_json::Value>(&text)
         .map_err(|error| format!("unreadable draft for {mission_id}: {error}"))
 }
@@ -172,9 +156,7 @@ fn draft_context(
         request.trim().to_string()
     };
     let pending_reject = if let Some(reason) = reject_reason {
-        request_text.push_str(&format!(
-            "\n\nRevision requested by the user: {reason}"
-        ));
+        request_text.push_str(&format!("\n\nRevision requested by the user: {reason}"));
         Some(reject_file)
     } else {
         None
@@ -228,12 +210,8 @@ pub fn build_service(
             max_output_bytes: 1_048_576,
         },
     };
-    MissionService::open(store_root, config).map_err(|error| {
-        format!(
-            "cannot open AIDV store ({}): {error}",
-            store_root.display()
-        )
-    })
+    MissionService::open(store_root, config)
+        .map_err(|error| format!("cannot open AIDV store ({}): {error}", store_root.display()))
 }
 
 fn now_unix_secs() -> u64 {
@@ -361,17 +339,10 @@ pub fn feature_start(
     for question in &questions {
         service
             .ask_question(&mission_id, question)
-            .map_err(|error| {
-                format!(
-                    "cannot record question {}: {error}",
-                    question.id
-                )
-            })?;
+            .map_err(|error| format!("cannot record question {}: {error}", question.id))?;
     }
 
-    let mut out = format!(
-        "AIDV mission created: {mission_id}\nState: Ask\n\nQuestions:\n"
-    );
+    let mut out = format!("AIDV mission created: {mission_id}\nState: Ask\n\nQuestions:\n");
     for question in &questions {
         out.push_str(&format!("{}. {}\n", question.id, question.text));
     }
@@ -407,9 +378,7 @@ pub fn answer_record(
             },
         )
         .map_err(|error| {
-            format!(
-                "answer refused for mission {mission_id} / question {question_id}: {error}"
-            )
+            format!("answer refused for mission {mission_id} / question {question_id}: {error}")
         })?;
 
     let record = service
@@ -427,9 +396,7 @@ pub fn answer_record(
         .map(|question| question.id.clone())
         .collect();
 
-    let mut out = format!(
-        "Answer recorded for mission {mission_id} (question {question_id})."
-    );
+    let mut out = format!("Answer recorded for mission {mission_id} (question {question_id}).");
     if remaining.is_empty() {
         out.push_str(&format!(
             "\nAll questions are answered — /aidv go {mission_id}"
@@ -562,9 +529,7 @@ pub fn draft_start(
             write_json_atomic(&draft_path(store_root, mission_id), &value)?;
             remove_reject_file(pending_reject);
 
-            let mut out = format!(
-                "AIDV mission {mission_id} — contract draft (not recorded)\n"
-            );
+            let mut out = format!("AIDV mission {mission_id} — contract draft (not recorded)\n");
             out.push_str(&render_contract_body(&contract));
             out.push_str(&format!(
                 "GATE Ask→Itemize: /aidv confirm {mission_id} to record · /aidv reject {mission_id} <reason> to revise"
@@ -713,8 +678,7 @@ pub fn reject_start(store_root: &Path, mission_id: &str, reason: &str) -> Result
             "no draft to reject for mission {mission_id}: /aidv draft {mission_id}"
         ));
     }
-    fs::remove_file(&path)
-        .map_err(|error| format!("cannot delete draft: {error}"))?;
+    fs::remove_file(&path).map_err(|error| format!("cannot delete draft: {error}"))?;
 
     let reason = reason.trim();
     let reject_file = reject_path(store_root, mission_id);

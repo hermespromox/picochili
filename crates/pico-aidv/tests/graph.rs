@@ -70,7 +70,10 @@ fn nominal_graph_three_chain_plus_two_independents_is_valid() {
         topological_order(&tickets).unwrap(),
         ids(&["T01", "T02", "T03", "T04", "T05"])
     );
-    assert_eq!(uncovered_criteria(&tickets, &contract), Vec::<String>::new());
+    assert_eq!(
+        uncovered_criteria(&tickets, &contract),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -269,10 +272,7 @@ fn uncovered_criteria_are_rejected_and_listed_sorted() {
 fn uncovered_criteria_deduplicates_contract_entries() {
     let tickets = vec![ticket("T01", &[], &["AC-01"], TicketState::Open)];
     let contract = contract(&["AC-01", "AC-02", "AC-02"]);
-    assert_eq!(
-        uncovered_criteria(&tickets, &contract),
-        ids(&["AC-02"])
-    );
+    assert_eq!(uncovered_criteria(&tickets, &contract), ids(&["AC-02"]));
 }
 
 #[test]
@@ -360,7 +360,12 @@ fn ready_tickets_excludes_ready_and_running_states() {
         ticket("T03", &["T01"], &[], TicketState::Running),
         ticket("T04", &["T01"], &[], TicketState::Checking),
         ticket("T05", &["T01"], &[], TicketState::Accepted),
-        ticket("T06", &["T01"], &[], TicketState::Blocked { reason: "x".into() }),
+        ticket(
+            "T06",
+            &["T01"],
+            &[],
+            TicketState::Blocked { reason: "x".into() },
+        ),
         ticket("T07", &["T01"], &[], TicketState::Cancelled),
         ticket("T08", &["T01"], &[], TicketState::Planned),
         ticket("T09", &["T01"], &[], TicketState::Open),

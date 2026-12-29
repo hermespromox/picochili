@@ -1,8 +1,6 @@
 //! Integration tests for the `verify` module (§7 acceptance).
 
-use pico_aidv::model::{
-    CheckResult, Contract, Criterion, Evidence, RequiredCheck,
-};
+use pico_aidv::model::{CheckResult, Contract, Criterion, Evidence, RequiredCheck};
 use pico_aidv::verify::{
     decide, evaluate_mission, evidence_is_current, validate_evidence, EvidenceError, NextStep,
 };
@@ -19,13 +17,30 @@ fn contrat() -> Contract {
         exclusions: vec![],
         assumptions: vec![],
         criteria: vec![
-            Criterion { id: "AC-01".to_string(), text: "critère 1".to_string() },
-            Criterion { id: "AC-02".to_string(), text: "critère 2".to_string() },
-            Criterion { id: "AC-03".to_string(), text: "critère 3".to_string() },
+            Criterion {
+                id: "AC-01".to_string(),
+                text: "critère 1".to_string(),
+            },
+            Criterion {
+                id: "AC-02".to_string(),
+                text: "critère 2".to_string(),
+            },
+            Criterion {
+                id: "AC-03".to_string(),
+                text: "critère 3".to_string(),
+            },
         ],
         required_checks: vec![
-            RequiredCheck { id: "tests".to_string(), description: "tests".to_string(), command: None },
-            RequiredCheck { id: "lint".to_string(), description: "lint".to_string(), command: None },
+            RequiredCheck {
+                id: "tests".to_string(),
+                description: "tests".to_string(),
+                command: None,
+            },
+            RequiredCheck {
+                id: "lint".to_string(),
+                description: "lint".to_string(),
+                command: None,
+            },
         ],
     }
 }
@@ -121,7 +136,10 @@ fn preuve_d_un_autre_sha_est_ignoree_et_mission_ne_passe_pas_au_vert() {
 fn changement_de_sha_invalide_les_preuves() {
     let c = contrat();
     let memes_preuves = preuves_vertes(SHA_COURANT);
-    assert_eq!(decide(&evaluate_mission(&c, &memes_preuves, SHA_COURANT)), NextStep::Verified);
+    assert_eq!(
+        decide(&evaluate_mission(&c, &memes_preuves, SHA_COURANT)),
+        NextStep::Verified
+    );
 
     let nouveau_sha = "sha-nouveau-222";
     let eval = evaluate_mission(&c, &memes_preuves, nouveau_sha);
@@ -147,7 +165,10 @@ fn check_obligatoire_notrun_bloque_jamais_verified() {
     match step {
         NextStep::Blocked { reason } => {
             assert!(!reason.is_empty());
-            assert!(reason.contains("lint"), "reason must mention lint: {reason}");
+            assert!(
+                reason.contains("lint"),
+                "reason must mention lint: {reason}"
+            );
         }
         autre => panic!("expected Blocked, got {autre:?}"),
     }
@@ -157,7 +178,12 @@ fn check_obligatoire_notrun_bloque_jamais_verified() {
 fn check_obligatoire_sans_preuve_bloque() {
     let c = contrat();
     // Only "tests" is proven; "lint" has no evidence.
-    let evs = vec![passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02", "AC-03"])];
+    let evs = vec![passe(
+        "e1",
+        SHA_COURANT,
+        "tests",
+        &["AC-01", "AC-02", "AC-03"],
+    )];
     let eval = evaluate_mission(&c, &evs, SHA_COURANT);
     assert_eq!(eval.missing_checks, vec!["lint"]);
     assert!(eval.criteria_uncovered.is_empty());
@@ -231,7 +257,10 @@ fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
     assert!(eval_uncovered.failed_checks.is_empty());
     assert!(eval_uncovered.missing_checks.is_empty());
     assert_eq!(eval_uncovered.criteria_uncovered, vec!["AC-03"]);
-    assert!(matches!(decide(&eval_uncovered), NextStep::ReturnToDo { .. }));
+    assert!(matches!(
+        decide(&eval_uncovered),
+        NextStep::ReturnToDo { .. }
+    ));
 
     // 4. Everything is covered and successful → Verified.
     let eval_ok = evaluate_mission(&c, &preuves_vertes(SHA_COURANT), SHA_COURANT);
@@ -327,19 +356,31 @@ fn validate_evidence_chaque_erreur_et_son_ordre() {
 
     let mut ev = valide.clone();
     ev.id = "   ".to_string();
-    assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptyId));
+    assert_eq!(
+        validate_evidence(&ev, &c, SHA_COURANT),
+        Err(EvidenceError::EmptyId)
+    );
 
     let mut ev = valide.clone();
     ev.sha = "".to_string();
-    assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptySha));
+    assert_eq!(
+        validate_evidence(&ev, &c, SHA_COURANT),
+        Err(EvidenceError::EmptySha)
+    );
 
     let mut ev = valide.clone();
     ev.artifact_ref = " ".to_string();
-    assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptyArtifactRef));
+    assert_eq!(
+        validate_evidence(&ev, &c, SHA_COURANT),
+        Err(EvidenceError::EmptyArtifactRef)
+    );
 
     let mut ev = valide.clone();
     ev.criteria_ids = vec![];
-    assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptyCriteria));
+    assert_eq!(
+        validate_evidence(&ev, &c, SHA_COURANT),
+        Err(EvidenceError::EmptyCriteria)
+    );
 
     let mut ev = valide.clone();
     ev.mission_id = "m-autre".to_string();
@@ -355,7 +396,10 @@ fn validate_evidence_chaque_erreur_et_son_ordre() {
     ev.contract_revision = 1;
     assert_eq!(
         validate_evidence(&ev, &c, SHA_COURANT),
-        Err(EvidenceError::StaleRevision { expected: 2, found: 1 })
+        Err(EvidenceError::StaleRevision {
+            expected: 2,
+            found: 1
+        })
     );
 
     let mut ev = valide.clone();
@@ -389,7 +433,10 @@ fn validate_evidence_chaque_erreur_et_son_ordre() {
     ev.contract_revision = 1;
     ev.sha = SHA_ANCIEN.to_string();
     ev.check_id = "inconnu".to_string();
-    assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptyId));
+    assert_eq!(
+        validate_evidence(&ev, &c, SHA_COURANT),
+        Err(EvidenceError::EmptyId)
+    );
 
     // Then mission before revision, revision before SHA, unknowns after SHA.
     let mut ev = valide.clone();
@@ -452,7 +499,10 @@ fn decide_ne_renvoie_jamais_return_to_itemize_ni_return_to_ask() {
         let eval = evaluate_mission(&c, &evs, SHA_COURANT);
         let step = decide(&eval);
         assert!(
-            !matches!(step, NextStep::ReturnToItemize { .. } | NextStep::ReturnToAsk { .. }),
+            !matches!(
+                step,
+                NextStep::ReturnToItemize { .. } | NextStep::ReturnToAsk { .. }
+            ),
             "decide must never return Itemize/Ask, got {step:?}"
         );
         if let NextStep::Blocked { reason } | NextStep::ReturnToDo { reason } = &step {

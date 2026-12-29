@@ -37,7 +37,10 @@ pub enum MissionState {
     /// Paused: the phase to resume is preserved.
     Paused(MissionPhase),
     /// Blocked: mandatory reason (check unavailable, permission, budget…).
-    Blocked { phase: MissionPhase, reason: String },
+    Blocked {
+        phase: MissionPhase,
+        reason: String,
+    },
     /// Cancelled: keeps the original phase, never restarts.
     Cancelled(MissionPhase),
 }
@@ -52,7 +55,9 @@ pub enum TicketState {
     Accepted,
     Integrated,
     /// Blocked: diagnostic / mandatory reason.
-    Blocked { reason: String },
+    Blocked {
+        reason: String,
+    },
     Cancelled,
 }
 

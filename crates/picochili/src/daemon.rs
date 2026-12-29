@@ -980,12 +980,8 @@ impl TelegramHandler for DaemonTelegramHandler {
         let chat_key = chat_id.to_string();
         let aidv_data_dir = self.config.data_dir.clone();
         let aidv_repo_key = aidv_repo_root(&self.config).to_string_lossy().to_string();
-        let aidv_mode = crate::aidv_mode::get_mode(
-            &aidv_data_dir,
-            &aidv_owner,
-            &chat_key,
-            &aidv_repo_key,
-        );
+        let aidv_mode =
+            crate::aidv_mode::get_mode(&aidv_data_dir, &aidv_owner, &chat_key, &aidv_repo_key);
         let aidv_config = self.config.clone();
         let aidv_paths = self.paths.clone();
         Box::pin(async move {
@@ -1088,7 +1084,12 @@ impl TelegramHandler for DaemonTelegramHandler {
             crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Itemize);
         let aidv_ask_runner: Arc<dyn ReadOnlyTurnRunner> =
             self.btw_runner.clone().unwrap_or_else(|| {
-                Arc::new(DaemonTurnRunner::new(&aidv_ask_config, &self.paths, "aidv", 120))
+                Arc::new(DaemonTurnRunner::new(
+                    &aidv_ask_config,
+                    &self.paths,
+                    "aidv",
+                    120,
+                ))
             });
         let aidv_itemize_runner: Arc<dyn ReadOnlyTurnRunner> =
             self.btw_runner.clone().unwrap_or_else(|| {
@@ -1114,7 +1115,12 @@ impl TelegramHandler for DaemonTelegramHandler {
             crate::aidv_mode::apply_phase_model(&self.config, crate::aidv_mode::AidvPhase::Do);
         let aidv_do_runner: Arc<dyn ReadOnlyTurnRunner> =
             self.btw_runner.clone().unwrap_or_else(|| {
-                Arc::new(DaemonTurnRunner::new(&aidv_do_config, &self.paths, "aidv", 300))
+                Arc::new(DaemonTurnRunner::new(
+                    &aidv_do_config,
+                    &self.paths,
+                    "aidv",
+                    300,
+                ))
             });
         let aidv_repo = aidv_repo_root(&self.config);
         let aidv_worktrees = aidv_worktree_root(&self.config, &data_dir);
@@ -7039,7 +7045,10 @@ successes_to_close = 4
             .unwrap();
         let activated = reply(&mut outbox_rx);
         assert!(activated.contains("AIDV mode enabled"), "{activated}");
-        assert!(activated.contains(&format!("repository {repo_key}")), "{activated}");
+        assert!(
+            activated.contains(&format!("repository {repo_key}")),
+            "{activated}"
+        );
         assert_eq!(
             crate::aidv_mode::get_mode(&paths.data_dir, &owner, &chat, &repo_key),
             crate::aidv_mode::AidvMode::Aidv
@@ -7229,9 +7238,9 @@ successes_to_close = 4
             .await
             .unwrap();
         assert!(
-            shown
-                .as_deref()
-                .is_some_and(|text| text.contains("do: openrouter/claude-do (conversation override)")),
+            shown.as_deref().is_some_and(
+                |text| text.contains("do: openrouter/claude-do (conversation override)")
+            ),
             "{shown:?}"
         );
 
@@ -7256,7 +7265,9 @@ successes_to_close = 4
 
         // Pure helpers: routing and ChatOptions construction.
         assert!(aidv_should_intercept_text(crate::aidv_mode::AidvMode::Aidv));
-        assert!(!aidv_should_intercept_text(crate::aidv_mode::AidvMode::Code));
+        assert!(!aidv_should_intercept_text(
+            crate::aidv_mode::AidvMode::Code
+        ));
 
         let opts = aidv_chat_options(
             &config,

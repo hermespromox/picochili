@@ -124,7 +124,8 @@ pub struct GitWorkspace {
 
 impl GitWorkspace {
     pub fn new(root: impl AsRef<Path>, config: GitWriteConfig) -> Self {
-        let root = std::fs::canonicalize(root.as_ref()).unwrap_or_else(|_| root.as_ref().to_path_buf());
+        let root =
+            std::fs::canonicalize(root.as_ref()).unwrap_or_else(|_| root.as_ref().to_path_buf());
         Self { root, config }
     }
 
@@ -264,10 +265,7 @@ impl GitWorkspace {
 
     /// True if `git status --porcelain` is empty (no modification).
     pub fn is_clean(&self) -> Result<bool, GitOpError> {
-        let args = vec![
-            "status".to_string(),
-            "--porcelain".to_string(),
-        ];
+        let args = vec!["status".to_string(), "--porcelain".to_string()];
         let out = self.run_git(&args)?;
         Ok(out.stdout.trim().is_empty())
     }
@@ -277,11 +275,7 @@ impl GitWorkspace {
     /// fails → `Command`.
     pub fn create_branch(&self, branch: &str, start_point: Option<&str>) -> Result<(), GitOpError> {
         validate_branch_name(branch)?;
-        let mut args = vec![
-            "switch".to_string(),
-            "-c".to_string(),
-            branch.to_string(),
-        ];
+        let mut args = vec!["switch".to_string(), "-c".to_string(), branch.to_string()];
         if let Some(start_point) = start_point {
             validate_arg_safe("start point", start_point)?;
             args.push(start_point.to_string());
@@ -299,11 +293,7 @@ impl GitWorkspace {
         }
         // Never bypass hooks with --no-verify.
         self.run_git(&["add".to_string(), "-A".to_string()])?;
-        self.run_git(&[
-            "commit".to_string(),
-            "-m".to_string(),
-            message.to_string(),
-        ])?;
+        self.run_git(&["commit".to_string(), "-m".to_string(), message.to_string()])?;
         self.head_sha()
     }
 
@@ -329,9 +319,9 @@ impl GitWorkspace {
                 candidate.display()
             )));
         }
-        let path_str = path.to_str().ok_or_else(|| {
-            GitOpError::Refused("worktree path is not UTF-8".to_string())
-        })?;
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| GitOpError::Refused("worktree path is not UTF-8".to_string()))?;
         validate_arg_safe("worktree path", path_str)?;
         let mut args = vec![
             "worktree".to_string(),
@@ -350,9 +340,9 @@ impl GitWorkspace {
     /// Removes a worktree (`git worktree remove <path>`, without `--force`:
     /// git itself refuses a dirty worktree → `Command`).
     pub fn remove_worktree(&self, path: &Path) -> Result<(), GitOpError> {
-        let path_str = path.to_str().ok_or_else(|| {
-            GitOpError::Refused("worktree path is not UTF-8".to_string())
-        })?;
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| GitOpError::Refused("worktree path is not UTF-8".to_string()))?;
         validate_arg_safe("worktree path", path_str)?;
         let args = vec![
             "worktree".to_string(),

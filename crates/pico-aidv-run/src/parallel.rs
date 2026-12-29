@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use pico_aidv::graph::topological_order;
 use pico_aidv::model::{
-    CheckResult, Evidence, EventKind, MissionRecord, MissionState, Ticket, TicketState,
+    CheckResult, EventKind, Evidence, MissionRecord, MissionState, Ticket, TicketState,
 };
 use pico_aidv::verify::NextStep;
 use pico_tools::git_ops::{validate_branch_name, GitWorkspace};
@@ -63,9 +63,7 @@ fn feedback_for_ticket(record: &MissionRecord, ticket_id: &str) -> Option<String
         .iter()
         .filter(|ev| ev.ticket_id.as_deref() == Some(ticket_id))
         .filter_map(|ev| match &ev.result {
-            CheckResult::Failed { observed, .. } => {
-                Some(format!("{}: {observed}", ev.check_id))
-            }
+            CheckResult::Failed { observed, .. } => Some(format!("{}: {observed}", ev.check_id)),
             CheckResult::Passed | CheckResult::NotRun { .. } => None,
         })
         .collect();
@@ -285,9 +283,7 @@ impl MissionService {
                     .join(format!("{mission_id}-{}", ticket.id));
                 let worktree_str = worktree
                     .to_str()
-                    .ok_or_else(|| {
-                        ServiceError::Protocol("non-UTF-8 worktree path".to_string())
-                    })?
+                    .ok_or_else(|| ServiceError::Protocol("non-UTF-8 worktree path".to_string()))?
                     .to_string();
 
                 // Legal promotions Planned → Open → Ready.
@@ -317,8 +313,7 @@ impl MissionService {
 
                 // Worktree created on first attempt, reused on retry.
                 if !worktree.exists() {
-                    let repo =
-                        GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
+                    let repo = GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
                     repo.add_worktree(&worktree, &branch, Some(&base))?;
                 }
 
@@ -379,10 +374,7 @@ impl MissionService {
             // SERIAL finishing in wave order: commit, checks,
             // evidences and transitions — the journal has a single writer.
             let mut wave = WaveOutcome {
-                ticket_ids: prepared
-                    .iter()
-                    .map(|item| item.ticket_id.clone())
-                    .collect(),
+                ticket_ids: prepared.iter().map(|item| item.ticket_id.clone()).collect(),
                 accepted: Vec::new(),
                 failed: Vec::new(),
                 blocked: Vec::new(),
@@ -420,8 +412,7 @@ impl MissionService {
                         }
                     }
                     Ok(_report) => {
-                        let workspace =
-                            GitWorkspace::new(&item.worktree, self.config.git.clone());
+                        let workspace = GitWorkspace::new(&item.worktree, self.config.git.clone());
                         if !workspace.is_clean()? {
                             workspace.commit_all(&format!(
                                 "aidv: {} attempt {}",
@@ -466,11 +457,8 @@ impl MissionService {
                                 break;
                             }
 
-                            let result = evaluate_check_output(
-                                &item.worktree,
-                                check,
-                                &self.config.sandbox,
-                            )?;
+                            let result =
+                                evaluate_check_output(&item.worktree, check, &self.config.sandbox)?;
                             if !matches!(result, CheckResult::Passed) {
                                 all_passed = false;
                             }

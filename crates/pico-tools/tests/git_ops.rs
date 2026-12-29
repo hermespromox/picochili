@@ -133,10 +133,7 @@ fn current_branch_reports_main_then_created_branch() {
 
     assert_eq!(ws.current_branch().unwrap(), Some("main".to_string()));
     ws.create_branch("feature/x", None).unwrap();
-    assert_eq!(
-        ws.current_branch().unwrap(),
-        Some("feature/x".to_string())
-    );
+    assert_eq!(ws.current_branch().unwrap(), Some("feature/x".to_string()));
 }
 
 #[test]
@@ -147,10 +144,7 @@ fn create_branch_from_head_without_start_point() {
     let before = ws.head_sha().unwrap();
 
     ws.create_branch("feature/x", None).unwrap();
-    assert_eq!(
-        ws.current_branch().unwrap(),
-        Some("feature/x".to_string())
-    );
+    assert_eq!(ws.current_branch().unwrap(), Some("feature/x".to_string()));
     assert_eq!(ws.head_sha().unwrap(), before);
 }
 

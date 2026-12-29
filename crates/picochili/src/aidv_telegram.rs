@@ -9,8 +9,8 @@ use std::path::Path;
 
 use crate::aidv_cli::execute_aidv;
 use crate::aidv_mode::{
-    clear_phase_override, get_mode, get_phase_override, parse_model_spec,
-    resolve_phase_model_for, set_mode, set_phase_override, AidvMode, AidvPhase,
+    clear_phase_override, get_mode, get_phase_override, parse_model_spec, resolve_phase_model_for,
+    set_mode, set_phase_override, AidvMode, AidvPhase,
 };
 use crate::cli::AidvCommand;
 use crate::config::{normalize_provider_kind, Config};
@@ -117,10 +117,7 @@ fn parse_model_control(rest: &str) -> AidvControlAction {
     let spec = remainder.trim();
     if spec.is_empty() {
         return AidvControlAction::ModelInvalid {
-            reason: format!(
-                "missing model specification for phase `{}`",
-                phase.as_str()
-            ),
+            reason: format!("missing model specification for phase `{}`", phase.as_str()),
         };
     }
     // A spec fits in a single word: `provider/model` or `model`, without space.
@@ -153,8 +150,7 @@ fn phase_model_line(
     repo: &str,
     phase: AidvPhase,
 ) -> String {
-    let conversation_override =
-        get_phase_override(data_dir, owner, chat, repo, phase).is_some();
+    let conversation_override = get_phase_override(data_dir, owner, chat, repo, phase).is_some();
     let resolved = resolve_phase_model_for(config, data_dir, owner, chat, repo, phase);
     match resolved {
         Some((Some(provider), model)) => {
@@ -263,29 +259,15 @@ pub enum AidvFlowAction {
         answer: String,
     },
     /// Itemizes the mission (contract + tickets) then moves to phase Do.
-    Go {
-        mission_id: String,
-        request: String,
-    },
+    Go { mission_id: String, request: String },
     /// Writes a draft (contract or plan) outside the journal.
-    Draft {
-        mission_id: String,
-        request: String,
-    },
+    Draft { mission_id: String, request: String },
     /// Confirms the current draft and writes the corresponding gate.
-    Confirm {
-        mission_id: String,
-        request: String,
-    },
+    Confirm { mission_id: String, request: String },
     /// Rejects the current draft with an eventual reason.
-    Reject {
-        mission_id: String,
-        reason: String,
-    },
+    Reject { mission_id: String, reason: String },
     /// Executes the tickets in phase Do (parallel Do).
-    Run {
-        mission_id: String,
-    },
+    Run { mission_id: String },
     /// Malformed flow subcommand.
     Invalid,
 }
@@ -612,7 +594,10 @@ mod tests {
         assert_eq!(parse_aidv_flow("confirm"), Some(AidvFlowAction::Invalid));
         assert_eq!(parse_aidv_flow("reject"), Some(AidvFlowAction::Invalid));
         assert_eq!(parse_aidv_flow("run"), Some(AidvFlowAction::Invalid));
-        assert_eq!(parse_aidv_flow("run M1 extra"), Some(AidvFlowAction::Invalid));
+        assert_eq!(
+            parse_aidv_flow("run M1 extra"),
+            Some(AidvFlowAction::Invalid)
+        );
 
         assert_eq!(
             parse_aidv_flow("draft M1"),

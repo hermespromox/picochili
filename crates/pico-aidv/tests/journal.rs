@@ -101,19 +101,31 @@ fn journal_nominal() -> Vec<Event> {
     vec![
         evt(1, creation()),
         evt(2, transition(MissionState::Itemize)),
-        evt(3, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
-        evt(4, EventKind::TicketUpserted {
-            ticket: ticket("T01", TicketState::Planned),
-        }),
-        evt(5, EventKind::TicketUpserted {
-            ticket: ticket_ouvert,
-        }),
+        evt(
+            3,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
+        evt(
+            4,
+            EventKind::TicketUpserted {
+                ticket: ticket("T01", TicketState::Planned),
+            },
+        ),
+        evt(
+            5,
+            EventKind::TicketUpserted {
+                ticket: ticket_ouvert,
+            },
+        ),
         evt(6, transition(MissionState::Do)),
-        evt(7, EventKind::EvidenceRecorded {
-            evidence: preuve("E1", 1, Some("T01")),
-        }),
+        evt(
+            7,
+            EventKind::EvidenceRecorded {
+                evidence: preuve("E1", 1, Some("T01")),
+            },
+        ),
         evt(8, transition(MissionState::Verify)),
         evt(9, transition(MissionState::Verified)),
     ]
@@ -237,9 +249,12 @@ fn premier_evenement_non_creation_est_refuse() {
 fn contrat_rev2_en_premier_est_refuse() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 2),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 2),
+            },
+        ),
     ];
     assert_eq!(
         replay(&events),
@@ -254,12 +269,18 @@ fn contrat_rev2_en_premier_est_refuse() {
 fn contrat_rev1_puis_rev3_est_refuse() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
-        evt(3, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 3),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
+        evt(
+            3,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 3),
+            },
+        ),
     ];
     assert_eq!(
         replay(&events),
@@ -274,12 +295,18 @@ fn contrat_rev1_puis_rev3_est_refuse() {
 fn contrat_rev1_puis_rev2_est_accepte() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
-        evt(3, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 2),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
+        evt(
+            3,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 2),
+            },
+        ),
     ];
     let rec = replay(&events).expect("rev1 then rev2 is valid");
     let contract = rec.contract.expect("contract present");
@@ -291,9 +318,12 @@ fn contrat_rev1_puis_rev2_est_accepte() {
 fn contrat_mauvaise_mission_refuse() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat("M2", 1),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat("M2", 1),
+            },
+        ),
     ];
     assert_eq!(
         replay(&events),
@@ -308,12 +338,18 @@ fn contrat_mauvaise_mission_refuse() {
 fn preuve_a_mauvaise_revision_refusee() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
-        evt(3, EventKind::EvidenceRecorded {
-            evidence: preuve("E1", 2, None),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
+        evt(
+            3,
+            EventKind::EvidenceRecorded {
+                evidence: preuve("E1", 2, None),
+            },
+        ),
     ];
     assert_eq!(
         replay(&events),
@@ -328,9 +364,12 @@ fn preuve_a_mauvaise_revision_refusee() {
 fn preuve_sans_contrat_refusee() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::EvidenceRecorded {
-            evidence: preuve("E1", 1, None),
-        }),
+        evt(
+            2,
+            EventKind::EvidenceRecorded {
+                evidence: preuve("E1", 1, None),
+            },
+        ),
     ];
     let err = replay(&events).expect_err("evidence without contract");
     assert!(matches!(err, ReplayError::Protocol(_)));
@@ -340,12 +379,18 @@ fn preuve_sans_contrat_refusee() {
 fn preuve_avec_ticket_inexistant_refusee() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
-        evt(3, EventKind::EvidenceRecorded {
-            evidence: preuve("E1", 1, Some("T99")),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
+        evt(
+            3,
+            EventKind::EvidenceRecorded {
+                evidence: preuve("E1", 1, Some("T99")),
+            },
+        ),
     ];
     assert_eq!(
         replay(&events),
@@ -359,9 +404,12 @@ fn preuve_mauvaise_mission_refusee() {
     evidence.mission_id = "M2".to_string();
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::ContractRecorded {
-            contract: contrat(MISSION, 1),
-        }),
+        evt(
+            2,
+            EventKind::ContractRecorded {
+                contract: contrat(MISSION, 1),
+            },
+        ),
         evt(3, EventKind::EvidenceRecorded { evidence }),
     ];
     assert_eq!(
@@ -377,12 +425,18 @@ fn preuve_mauvaise_mission_refusee() {
 fn ticket_planned_vers_open_accepte() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::TicketUpserted {
-            ticket: ticket("T01", TicketState::Planned),
-        }),
-        evt(3, EventKind::TicketUpserted {
-            ticket: ticket("T01", TicketState::Open),
-        }),
+        evt(
+            2,
+            EventKind::TicketUpserted {
+                ticket: ticket("T01", TicketState::Planned),
+            },
+        ),
+        evt(
+            3,
+            EventKind::TicketUpserted {
+                ticket: ticket("T01", TicketState::Open),
+            },
+        ),
     ];
     let rec = replay(&events).expect("Planned → Open is legal");
     assert_eq!(rec.tickets.len(), 1);
@@ -393,12 +447,18 @@ fn ticket_planned_vers_open_accepte() {
 fn ticket_planned_vers_running_refuse() {
     let events = vec![
         evt(1, creation()),
-        evt(2, EventKind::TicketUpserted {
-            ticket: ticket("T01", TicketState::Planned),
-        }),
-        evt(3, EventKind::TicketUpserted {
-            ticket: ticket("T01", TicketState::Running),
-        }),
+        evt(
+            2,
+            EventKind::TicketUpserted {
+                ticket: ticket("T01", TicketState::Planned),
+            },
+        ),
+        evt(
+            3,
+            EventKind::TicketUpserted {
+                ticket: ticket("T01", TicketState::Running),
+            },
+        ),
     ];
     let err = replay(&events).expect_err("Planned → Running is illegal");
     assert!(matches!(
@@ -513,7 +573,10 @@ fn next_sequence_vide_et_non_vide() {
     assert_eq!(next_sequence(&[]), 1);
     let un = vec![evt(1, creation())];
     assert_eq!(next_sequence(&un), 2);
-    let deux = vec![evt(1, creation()), evt(2, transition(MissionState::Itemize))];
+    let deux = vec![
+        evt(1, creation()),
+        evt(2, transition(MissionState::Itemize)),
+    ];
     assert_eq!(next_sequence(&deux), 3);
 }
 

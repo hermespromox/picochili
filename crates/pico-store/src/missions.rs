@@ -170,9 +170,7 @@ impl MissionStore {
             )));
         }
         journal::replay(&events).map_err(|e| {
-            StoreError::Corruption(format!(
-                "replay impossible for mission {mission_id}: {e:?}"
-            ))
+            StoreError::Corruption(format!("replay impossible for mission {mission_id}: {e:?}"))
         })
     }
 

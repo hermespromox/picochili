@@ -11,9 +11,7 @@ use pico_aidv::model::{Ticket, TicketState};
 use pico_aidv_run::auto::ModelClient;
 use pico_aidv_run::coder::{CoderContext, TicketCoder};
 use pico_aidv_run::draft::DraftError;
-use pico_aidv_run::llmcoder::{
-    coder_prompt, list_worktree_files, parse_file_edits, LlmCoder,
-};
+use pico_aidv_run::llmcoder::{coder_prompt, list_worktree_files, parse_file_edits, LlmCoder};
 use tempfile::TempDir;
 
 /// Fake model client: canned responses in order and recorded prompts.
@@ -304,8 +302,7 @@ fn implement_contenu_trop_grand_erreur() {
 fn implement_trop_de_files_erreur() {
     let dir = TempDir::new().unwrap();
     let model = FakeModel::new(vec![Ok(
-        r#"{"files":[{"path":"a.txt","content":"a"},{"path":"b.txt","content":"b"}]}"#
-            .to_string(),
+        r#"{"files":[{"path":"a.txt","content":"a"},{"path":"b.txt","content":"b"}]}"#.to_string(),
     )]);
     let mut coder = LlmCoder::new(&model);
     coder.max_files = 1;

@@ -8,9 +8,7 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use pico_aidv::contract::new_contract;
-use pico_aidv::model::{
-    CheckResult, Contract, Criterion, RequiredCheck, Ticket, TicketState,
-};
+use pico_aidv::model::{CheckResult, Contract, Criterion, RequiredCheck, Ticket, TicketState};
 use pico_aidv_run::coder::{CoderContext, CoderReport, TicketCoder};
 use pico_aidv_run::{CheckRun, MissionService, ServiceConfig, ServiceError};
 use pico_tools::git_ops::{GitWorkspace, GitWriteConfig};

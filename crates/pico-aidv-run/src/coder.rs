@@ -127,9 +127,9 @@ impl MissionService {
                 "mission {mission_id} without contract: cannot record evidences"
             ))
         })?;
-        let worktree_str = worktree_path.to_str().ok_or_else(|| {
-            ServiceError::Protocol("non-UTF-8 worktree path".to_string())
-        })?;
+        let worktree_str = worktree_path
+            .to_str()
+            .ok_or_else(|| ServiceError::Protocol("non-UTF-8 worktree path".to_string()))?;
 
         let mut next_seq = record.last_sequence + 1;
 
@@ -311,13 +311,8 @@ impl MissionService {
                     }
                 }
 
-                let id = unique_evidence_id(
-                    &mut used_ids,
-                    mission_id,
-                    ticket_id,
-                    &check.check_id,
-                    &sha,
-                );
+                let id =
+                    unique_evidence_id(&mut used_ids, mission_id, ticket_id, &check.check_id, &sha);
                 let evidence = build_evidence(
                     id.clone(),
                     mission_id,

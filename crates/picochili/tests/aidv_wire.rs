@@ -7,9 +7,7 @@
 use std::path::Path;
 
 use pico_gateway::telegram::{parse_command, Command};
-use picochili::aidv_mode::{
-    get_mode, get_phase_override, set_phase_override, AidvMode, AidvPhase,
-};
+use picochili::aidv_mode::{get_mode, get_phase_override, set_phase_override, AidvMode, AidvPhase};
 use picochili::aidv_telegram::{
     aidv_control_reply, aidv_text_command, parse_aidv_control, parse_aidv_flow, AidvControlAction,
     AIDV_MODEL_USAGE, AIDV_USAGE,
@@ -98,8 +96,14 @@ fn gateway_passes_raw_aidv_args_for_toggle_off_and_model() {
     assert_eq!(parse_aidv_flow("off"), None);
     assert_eq!(parse_aidv_flow("model"), None);
     // Without a control route, `off` / `model` would fall back to the short usage.
-    assert_eq!(aidv_text_command("off", Path::new("/nonexistent")), AIDV_USAGE);
-    assert_eq!(aidv_text_command("model", Path::new("/nonexistent")), AIDV_USAGE);
+    assert_eq!(
+        aidv_text_command("off", Path::new("/nonexistent")),
+        AIDV_USAGE
+    );
+    assert_eq!(
+        aidv_text_command("model", Path::new("/nonexistent")),
+        AIDV_USAGE
+    );
 }
 
 #[test]
@@ -135,7 +139,10 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
     assert!(again.contains("already active"), "{again}");
     assert_eq!(get_mode(&data_dir, OWNER, CHAT, REPO), AidvMode::Aidv);
     // Another conversation stays in Code mode.
-    assert_eq!(get_mode(&data_dir, OWNER, "other-chat", REPO), AidvMode::Code);
+    assert_eq!(
+        get_mode(&data_dir, OWNER, "other-chat", REPO),
+        AidvMode::Code
+    );
 
     // `/aidv model` without argument: the 4 phases, default per phase.
     let shown = aidv_control_reply(

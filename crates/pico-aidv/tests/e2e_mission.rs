@@ -25,13 +25,30 @@ fn contract() -> Contract {
         vec!["Ne pas changer le tri de la liste".into()],
         vec![],
         vec![
-            Criterion { id: "AC-01".into(), text: "droits vérifiés côté serveur".into() },
-            Criterion { id: "AC-02".into(), text: "CSV UTF-8 BOM point-virgule".into() },
-            Criterion { id: "AC-03".into(), text: "parcours de téléchargement complet".into() },
+            Criterion {
+                id: "AC-01".into(),
+                text: "droits vérifiés côté serveur".into(),
+            },
+            Criterion {
+                id: "AC-02".into(),
+                text: "CSV UTF-8 BOM point-virgule".into(),
+            },
+            Criterion {
+                id: "AC-03".into(),
+                text: "parcours de téléchargement complet".into(),
+            },
         ],
         vec![
-            RequiredCheck { id: "tests".into(), description: "suite du projet".into(), command: Some("cargo test".into()) },
-            RequiredCheck { id: "lint".into(), description: "qualité statique".into(), command: Some("cargo clippy".into()) },
+            RequiredCheck {
+                id: "tests".into(),
+                description: "suite du projet".into(),
+                command: Some("cargo test".into()),
+            },
+            RequiredCheck {
+                id: "lint".into(),
+                description: "qualité statique".into(),
+                command: Some("cargo clippy".into()),
+            },
         ],
     )
     .unwrap()
@@ -91,29 +108,77 @@ fn mission_complete_bout_en_bout() {
 
     // 1. Itemize gate: valid graph, deterministic order, first ticket ready.
     validate_graph(&[t1.clone(), t2.clone(), t3.clone()], &c).unwrap();
-    assert_eq!(topological_order(&[t1.clone(), t2.clone(), t3.clone()]).unwrap(), vec!["T01", "T02", "T03"]);
-    assert_eq!(ready_tickets(&[t1.clone(), t2.clone(), t3.clone()]), vec!["T01"]);
+    assert_eq!(
+        topological_order(&[t1.clone(), t2.clone(), t3.clone()]).unwrap(),
+        vec!["T01", "T02", "T03"]
+    );
+    assert_eq!(
+        ready_tickets(&[t1.clone(), t2.clone(), t3.clone()]),
+        vec!["T01"]
+    );
 
     // 2. Journal: unrolls the complete mission.
     let mut events: Vec<Event> = Vec::new();
     let push = |events: &mut Vec<Event>, mut event: Event| {
         event.sequence = pico_aidv::journal::next_sequence(events);
         event.id = event.sequence;
-        assert_eq!(append_event(events, event).unwrap(), AppendOutcome::Appended);
+        assert_eq!(
+            append_event(events, event).unwrap(),
+            AppendOutcome::Appended
+        );
     };
 
-    push(&mut events, ev(0, EventKind::MissionCreated {
-        repo: "hermespromox/picochili".into(),
-        owner: "H".into(),
-        mode: MissionMode::Aidv,
-        base_sha: SHA_BASE.into(),
-    }));
-    push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Itemize }));
-    push(&mut events, ev(0, EventKind::ContractRecorded { contract: c.clone() }));
-    push(&mut events, ev(0, EventKind::TicketUpserted { ticket: t1.clone() }));
-    push(&mut events, ev(0, EventKind::TicketUpserted { ticket: t2.clone() }));
-    push(&mut events, ev(0, EventKind::TicketUpserted { ticket: t3.clone() }));
-    push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Do }));
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::MissionCreated {
+                repo: "hermespromox/picochili".into(),
+                owner: "H".into(),
+                mode: MissionMode::Aidv,
+                base_sha: SHA_BASE.into(),
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::MissionTransitioned {
+                to: pico_aidv::MissionState::Itemize,
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::ContractRecorded {
+                contract: c.clone(),
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(0, EventKind::TicketUpserted { ticket: t1.clone() }),
+    );
+    push(
+        &mut events,
+        ev(0, EventKind::TicketUpserted { ticket: t2.clone() }),
+    );
+    push(
+        &mut events,
+        ev(0, EventKind::TicketUpserted { ticket: t3.clone() }),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::MissionTransitioned {
+                to: pico_aidv::MissionState::Do,
+            },
+        ),
+    );
 
     // Lifecycle of ticket T01 up to integration.
     let mut cur = t1.clone();
@@ -126,23 +191,74 @@ fn mission_complete_bout_en_bout() {
         TicketState::Integrated,
     ] {
         set_state(&mut cur, st);
-        push(&mut events, ev(0, EventKind::TicketUpserted { ticket: cur.clone() }));
+        push(
+            &mut events,
+            ev(
+                0,
+                EventKind::TicketUpserted {
+                    ticket: cur.clone(),
+                },
+            ),
+        );
     }
 
     // 3. Evidence on the current candidate (both required checks pass).
-    push(&mut events, ev(0, EventKind::EvidenceRecorded {
-        evidence: evidence("e1", "tests", &["AC-01", "AC-02"], SHA_CAND, CheckResult::Passed),
-    }));
-    push(&mut events, ev(0, EventKind::EvidenceRecorded {
-        evidence: evidence("e2", "lint", &["AC-02", "AC-03"], SHA_CAND, CheckResult::Passed),
-    }));
-    push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Verify }));
-    push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Verified }));
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::EvidenceRecorded {
+                evidence: evidence(
+                    "e1",
+                    "tests",
+                    &["AC-01", "AC-02"],
+                    SHA_CAND,
+                    CheckResult::Passed,
+                ),
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::EvidenceRecorded {
+                evidence: evidence(
+                    "e2",
+                    "lint",
+                    &["AC-02", "AC-03"],
+                    SHA_CAND,
+                    CheckResult::Passed,
+                ),
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::MissionTransitioned {
+                to: pico_aidv::MissionState::Verify,
+            },
+        ),
+    );
+    push(
+        &mut events,
+        ev(
+            0,
+            EventKind::MissionTransitioned {
+                to: pico_aidv::MissionState::Verified,
+            },
+        ),
+    );
 
     // 4. Deterministic replay.
     let rec = replay(&events).unwrap();
     let rec2 = replay(&events).unwrap();
-    assert_eq!(rec, rec2, "replaying the same journal twice yields the same state");
+    assert_eq!(
+        rec, rec2,
+        "replaying the same journal twice yields the same state"
+    );
     assert_eq!(rec.state, pico_aidv::MissionState::Verified);
     assert_eq!(rec.contract.as_ref().unwrap().revision, 1);
     assert_eq!(rec.tickets.len(), 3);
@@ -164,7 +280,10 @@ fn mission_complete_bout_en_bout() {
     //    invalidated, the mission can no longer be verified on the new SHA.
     let eval_nouveau = evaluate_mission(&c, &rec.evidences, "cand-999");
     assert_ne!(decide(&eval_nouveau), NextStep::Verified);
-    assert_eq!(eval_nouveau.criteria_uncovered, vec!["AC-01", "AC-02", "AC-03"]);
+    assert_eq!(
+        eval_nouveau.criteria_uncovered,
+        vec!["AC-01", "AC-02", "AC-03"]
+    );
     assert_eq!(eval_nouveau.missing_checks, vec!["lint", "tests"]);
 
     // 7. A failure on the current candidate → return to Do (not Blocked).
@@ -174,7 +293,10 @@ fn mission_complete_bout_en_bout() {
         "tests",
         &["AC-01"],
         SHA_CAND,
-        CheckResult::Failed { expected: "51 lignes".into(), observed: "50 lignes".into() },
+        CheckResult::Failed {
+            expected: "51 lignes".into(),
+            observed: "50 lignes".into(),
+        },
     ));
     let eval_echec = evaluate_mission(&c, &evs_avec_echec, SHA_CAND);
     assert_eq!(eval_echec.failed_checks, vec!["tests"]);
@@ -189,5 +311,8 @@ fn itemize_refuse_un_critere_oublie() {
     let t1 = ticket("T01", &[], &["AC-01"]);
     let t2 = ticket("T02", &["T01"], &["AC-02"]);
     let err = validate_graph(&[t1, t2], &c).unwrap_err();
-    assert_eq!(err, pico_aidv::graph::GraphError::UncoveredCriteria(vec!["AC-03".into()]));
+    assert_eq!(
+        err,
+        pico_aidv::graph::GraphError::UncoveredCriteria(vec!["AC-03".into()])
+    );
 }

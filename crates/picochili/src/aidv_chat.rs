@@ -149,8 +149,8 @@ pub fn detect_intent(text: &str) -> ChatIntent {
         "perfect",
     ];
     const REJECT_WORDS: &[&str] = &[
-        "non", "no", "rejette", "rejeter", "annule", "stop", "attends", "pas",
-        "reject", "rejected", "cancel", "wait", "abort", "nope", "revise",
+        "non", "no", "rejette", "rejeter", "annule", "stop", "attends", "pas", "reject",
+        "rejected", "cancel", "wait", "abort", "nope", "revise",
     ];
 
     let normalized = normalize_text(text);
@@ -224,21 +224,13 @@ fn write_current_map(
 ) -> Result<(), String> {
     let path = current_path(store_root);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "cannot create directory {}: {error}",
-                parent.display()
-            )
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create directory {}: {error}", parent.display()))?;
     }
     let bytes = serde_json::to_vec_pretty(map)
         .map_err(|error| format!("cannot encode current.json: {error}"))?;
-    pico_store::fsutil::atomic_write(&path, &bytes).map_err(|error| {
-        format!(
-            "cannot atomically write {}: {error}",
-            path.display()
-        )
-    })
+    pico_store::fsutil::atomic_write(&path, &bytes)
+        .map_err(|error| format!("cannot atomically write {}: {error}", path.display()))
 }
 
 /// Active mission for `(owner, chat)`: `None` if none / mission finished.
@@ -281,9 +273,7 @@ pub fn clear_current_mission(store_root: &Path, owner: &str, chat: &str) -> Resu
 /// Path of a mission draft (`<store_root>/drafts/<id>.json`), same
 /// convention as `aidv_flow`.
 fn draft_file(store_root: &Path, mission_id: &str) -> PathBuf {
-    store_root
-        .join("drafts")
-        .join(format!("{mission_id}.json"))
+    store_root.join("drafts").join(format!("{mission_id}.json"))
 }
 
 /// Type of the draft present for a mission: `None` if no file,
@@ -294,12 +284,8 @@ fn draft_kind(store_root: &Path, mission_id: &str) -> Result<Option<String>, Str
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "cannot read draft {}: {error}",
-            path.display()
-        )
-    })?;
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read draft {}: {error}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("unreadable draft for {mission_id}: {error}"))?;
     let kind = value
@@ -413,18 +399,13 @@ fn open_new_mission(
     let response = models
         .complete(AidvPhase::Ask, &prompt)
         .map_err(|error| format!("Ask model call failed: {error}"))?;
-    let questions = parse_questions(&response)
-        .map_err(|error| format!("invalid Ask response: {error}"))?;
+    let questions =
+        parse_questions(&response).map_err(|error| format!("invalid Ask response: {error}"))?;
 
     for question in &questions {
         service
             .ask_question(&mission_id, question)
-            .map_err(|error| {
-                format!(
-                    "cannot record question {}: {error}",
-                    question.id
-                )
-            })?;
+            .map_err(|error| format!("cannot record question {}: {error}", question.id))?;
     }
 
     set_current_mission(&opts.store_root, &opts.owner, &opts.chat, &mission_id)?;
