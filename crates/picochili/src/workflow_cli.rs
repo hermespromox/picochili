@@ -330,6 +330,7 @@ pub async fn run(
                 step_hooks: None,
                 agent_runs: None,
                 steering: None,
+                extra_system: None,
             };
             let result = execute_turn_streaming(
                 config,

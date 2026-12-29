@@ -99,6 +99,7 @@ impl ReadOnlyTurnRunner for DaemonTurnRunner {
                             agent_runs: None,
                             step_hooks: None,
                             steering: None,
+                            extra_system: None,
                         },
                         &mut on_event,
                     );

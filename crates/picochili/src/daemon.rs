@@ -620,73 +620,6 @@ fn aidv_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
     }
 }
 
-/// True if the conversation's free text must be intercepted by the natural
-/// AIDV conversation (mode `Aidv`) rather than by a direct turn.
-fn aidv_should_intercept_text(mode: crate::aidv_mode::AidvMode) -> bool {
-    mode == crate::aidv_mode::AidvMode::Aidv
-}
-
-/// Builds the AIDV conversation options for the daemon: store
-/// `<data_dir>/aidv`, daemon working repository, worktree root, conversation
-/// keys and timestamp provided by the caller.
-fn aidv_chat_options(
-    config: &Config,
-    data_dir: &Path,
-    owner: String,
-    chat: String,
-    now_epoch_secs: u64,
-) -> crate::aidv_chat::ChatOptions {
-    let store_root = data_dir.join("aidv");
-    let repo_root = aidv_repo_root(config);
-    let worktree_root = aidv_worktree_root(config, data_dir);
-    let repo_label = aidv_repo_label(&repo_root);
-    crate::aidv_chat::ChatOptions {
-        store_root,
-        repo_root,
-        worktree_root,
-        repo_label,
-        owner,
-        chat,
-        mission_prefix: "M".to_string(),
-        max_attempts: crate::aidv_flow::AIDV_MAX_ATTEMPTS,
-        require_gates: config.aidv.require_gates,
-        now_epoch_secs,
-    }
-}
-
-/// Runs a free-form text message in AIDV mode (`aidv_chat::handle_text`)
-/// outside the async runtime: the turn runner per-phase completions are
-/// synchronous. An error is returned as a readable `AIDV: ...` reply.
-async fn aidv_chat_reply(
-    config: Config,
-    paths: RuntimePaths,
-    data_dir: PathBuf,
-    owner: String,
-    chat: String,
-    text: String,
-) -> String {
-    match tokio::task::spawn_blocking(move || {
-        let opts = aidv_chat_options(&config, &data_dir, owner.clone(), chat.clone(), now_unix());
-        let repo_key = opts.repo_root.to_string_lossy().to_string();
-        let service = crate::aidv_flow::build_service(
-            &opts.store_root,
-            &opts.repo_root,
-            &opts.worktree_root,
-        )?;
-        let model = crate::aidv_phase_model::TurnRunnerPhaseModel::new(
-            config, paths, data_dir, owner, chat, repo_key,
-        )
-        .with_timeout(300);
-        crate::aidv_chat::handle_text(&service, &model, &opts, &text)
-    })
-    .await
-    {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(message)) => format!("AIDV: {message}"),
-        Err(error) => format!("AIDV: task interrupted ({error})"),
-    }
-}
-
 /// Runs `/feature <request>` outside the async runtime (the model runner is
 /// synchronous) and returns the text destined for the channel.
 async fn aidv_feature_reply(
@@ -975,30 +908,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let owner = self.broker.owner().to_string();
         let chat_id = self.chat_id;
         let outbox_tx = self.outbox_tx.clone();
-        // Keys identical to the `Command::Mode` arm: (owner, chat_key, repo).
-        let aidv_owner = self.owner.clone();
-        let chat_key = chat_id.to_string();
-        let aidv_data_dir = self.config.data_dir.clone();
-        let aidv_repo_key = aidv_repo_root(&self.config).to_string_lossy().to_string();
-        let aidv_mode =
-            crate::aidv_mode::get_mode(&aidv_data_dir, &aidv_owner, &chat_key, &aidv_repo_key);
-        let aidv_config = self.config.clone();
-        let aidv_paths = self.paths.clone();
         Box::pin(async move {
-            // AIDV mode: free text feeds the natural conversation
-            // instead of launching a direct turn.
-            if aidv_should_intercept_text(aidv_mode) {
-                let reply = aidv_chat_reply(
-                    aidv_config,
-                    aidv_paths,
-                    aidv_data_dir,
-                    aidv_owner,
-                    chat_key,
-                    prompt,
-                )
-                .await;
-                return Ok(vec![reply]);
-            }
             // Typed-text fallback: when a clarification is pending for this
             // session, route the owner's reply to it instead of starting a turn.
             if let Some(answer) =
@@ -2413,31 +2323,7 @@ impl ChatHandler for DaemonChatHandler {
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
-        // Keys identical to the `Command::Mode` arm of the chat handler: the current
-        // session serves as conversation key.
-        let chat_key = self.current_session();
-        let owner = self.owner.clone();
-        let data_dir = self.config.data_dir.clone();
-        let repo_key = aidv_repo_root(&self.config).to_string_lossy().to_string();
-        let aidv_mode = crate::aidv_mode::get_mode(&data_dir, &owner, &chat_key, &repo_key);
-        let aidv_config = self.config.clone();
-        let aidv_paths = self.paths.clone();
-        let aidv_text = text.to_string();
         Box::pin(async move {
-            // AIDV mode: free text feeds the natural conversation
-            // instead of launching a direct turn.
-            if aidv_should_intercept_text(aidv_mode) {
-                let reply = aidv_chat_reply(
-                    aidv_config,
-                    aidv_paths,
-                    data_dir,
-                    owner,
-                    chat_key,
-                    aidv_text,
-                )
-                .await;
-                return Ok(vec![reply]);
-            }
             match turn_tx.try_send(request) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -3717,8 +3603,24 @@ async fn run_turn_worker(
                 step_hooks: None,
                 agent_runs: None,
                 steering: None,
+                extra_system: None,
             }
         } else {
+            // AIDV mode never intercepts free text: the turn runs normally and
+            // its system prompt carries the AIDV reasoning protocol + status.
+            // Keys identical to the `Command::Mode` arms: (owner, chat_key, repo).
+            let owner = broker.owner().to_string();
+            let chat_key = telegram_chat
+                .map(|chat_id| chat_id.to_string())
+                .unwrap_or_else(|| {
+                    request
+                        .session
+                        .clone()
+                        .unwrap_or_else(|| "daemon".to_string())
+                });
+            let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
+            let extra_system =
+                crate::aidv_prompt::aidv_turn_context(&config, &owner, &chat_key, &repo_key);
             TurnExtras {
                 attachments: request.attachments.clone(),
                 mcp: if request.retry { None } else { mcp.clone() },
@@ -3728,6 +3630,7 @@ async fn run_turn_worker(
                 step_hooks: None,
                 agent_runs: Some(Arc::clone(&agent_runs)),
                 steering: Some(steering.clone()),
+                extra_system,
             }
         };
         if let Some(session) = &request.session {
@@ -7258,49 +7161,10 @@ successes_to_close = 4
     }
 
     #[tokio::test]
-    async fn aidv_on_text_intercepts_only_in_aidv_mode() {
+    async fn aidv_on_text_no_longer_intercepts_and_queues_like_code_mode() {
         let tmp = TempDir::new().unwrap();
         let config = test_config(tmp.path());
         let paths = RuntimePaths::from_config(&config);
-
-        // Pure helpers: routing and ChatOptions construction.
-        assert!(aidv_should_intercept_text(crate::aidv_mode::AidvMode::Aidv));
-        assert!(!aidv_should_intercept_text(
-            crate::aidv_mode::AidvMode::Code
-        ));
-
-        let opts = aidv_chat_options(
-            &config,
-            &paths.data_dir,
-            "alice".to_string(),
-            "chat-9".to_string(),
-            123_456,
-        );
-        assert_eq!(opts.store_root, paths.data_dir.join("aidv"));
-        assert_eq!(opts.repo_root, aidv_repo_root(&config));
-        assert_eq!(
-            opts.worktree_root,
-            aidv_worktree_root(&config, &paths.data_dir)
-        );
-        assert_eq!(opts.repo_root, config.workspace);
-        assert_eq!(opts.repo_label, aidv_repo_label(&config.workspace));
-        assert_eq!(opts.owner, "alice");
-        assert_eq!(opts.chat, "chat-9");
-        assert_eq!(opts.mission_prefix, "M");
-        assert_eq!(opts.max_attempts, crate::aidv_flow::AIDV_MAX_ATTEMPTS);
-        assert_eq!(opts.require_gates, config.aidv.require_gates);
-        assert_eq!(opts.now_epoch_secs, 123_456);
-
-        // configured worktree_root (relative → resolved under data_dir).
-        let mut custom = config.clone();
-        custom.aidv.worktree_root = Some("wt-custom".to_string());
-        let custom_opts =
-            aidv_chat_options(&custom, &paths.data_dir, "alice".into(), "chat-9".into(), 1);
-        assert_eq!(custom_opts.worktree_root, paths.data_dir.join("wt-custom"));
-        custom.aidv.worktree_root = Some(tmp.path().join("abs-wt").display().to_string());
-        let abs_opts =
-            aidv_chat_options(&custom, &paths.data_dir, "alice".into(), "chat-9".into(), 1);
-        assert_eq!(abs_opts.worktree_root, tmp.path().join("abs-wt"));
 
         // Telegram handler: in Code mode, the text goes to the normal queue.
         let (mut telegram, mut outbox_rx) = test_telegram_aidv_handler(&config, &paths);
@@ -7320,15 +7184,12 @@ successes_to_close = 4
                 assert!(text.contains("AIDV mode enabled"), "{text}");
             }
         }
-        // Free text is intercepted: AIDV reply, no turn queued.
-        // (The test workspace is not a git repository → immediate error without
-        // a real model call.)
+        // Free text is NOT intercepted in AIDV mode: it goes to the normal
+        // queue exactly like Code mode; the AIDV protocol is injected into the
+        // turn system prompt instead.
         let replies = telegram.on_text("bonjour").await.unwrap();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert!(replies[0].starts_with("AIDV:"), "{replies:?}");
-        assert_eq!(telegram.queue.lock().unwrap().len(), 1);
-        // The store may have been opened, but no mission is created (git failure
-        // before the Ask model call).
+        assert!(replies.is_empty(), "{replies:?}");
+        assert_eq!(telegram.queue.lock().unwrap().len(), 2);
         let mission_files = std::fs::read_dir(paths.data_dir.join("aidv").join("missions"))
             .map(|entries| entries.flatten().count())
             .unwrap_or(0);
@@ -7349,8 +7210,8 @@ successes_to_close = 4
         let replies = task.await.unwrap().unwrap();
         assert_eq!(replies, vec!["normal reply".to_string()]);
 
-        // Chat handler: in AIDV mode, the text is intercepted and no direct
-        // turn is sent to turn_tx.
+        // Chat handler: in AIDV mode, the text still goes to turn_tx (normal
+        // turn path); no interception happens.
         let (mut chat, mut turn_rx) = test_chat_aidv_handler("slack", &config, &paths);
         let activated = chat
             .on_command(Command::Aidv {
@@ -7364,10 +7225,18 @@ successes_to_close = 4
                 .is_some_and(|text| text.contains("AIDV mode enabled")),
             "{activated:?}"
         );
-        let replies = chat.on_text("bonjour AIDV").await.unwrap();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert!(replies[0].starts_with("AIDV:"), "{replies:?}");
-        assert!(turn_rx.try_recv().is_err(), "no direct turn in AIDV mode");
+        let task = tokio::spawn(async move { chat.on_text("bonjour AIDV").await });
+        let request = tokio::time::timeout(Duration::from_secs(5), turn_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.prompt, "bonjour AIDV");
+        let TurnNotify::ChatReply { reply } = request.notify else {
+            panic!("ChatReply response expected");
+        };
+        reply.send("normal reply".to_string()).unwrap();
+        let replies = task.await.unwrap().unwrap();
+        assert_eq!(replies, vec!["normal reply".to_string()]);
     }
 }
 

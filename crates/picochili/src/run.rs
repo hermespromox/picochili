@@ -289,6 +289,27 @@ fn history_from_complete(complete: &[CompleteTurn]) -> SessionHistory {
     SessionHistory { turns, sequences }
 }
 
+/// Appends `extra_system` (when non-empty) to the turn's system message,
+/// inserting a system message first when none exists.
+fn append_extra_system(messages: &mut Vec<Message>, extra_system: Option<&str>) {
+    let Some(extra) = extra_system
+        .map(str::trim)
+        .filter(|extra| !extra.is_empty())
+    else {
+        return;
+    };
+    match messages
+        .iter_mut()
+        .find(|message| message.role == Role::System)
+    {
+        Some(system) => {
+            system.content.push_str("\n\n");
+            system.content.push_str(extra);
+        }
+        None => messages.insert(0, Message::text(Role::System, extra.to_string())),
+    }
+}
+
 fn message_value(message: &Message) -> Value {
     let role = match message.role {
         Role::System => "system",
@@ -745,6 +766,7 @@ pub async fn execute_turn_with(
             agent_runs: None,
             step_hooks: None,
             steering: None,
+            extra_system: None,
         },
         &mut |_| {},
         None,
@@ -777,6 +799,9 @@ pub struct TurnExtras {
     /// Optional mid-turn steering buffer (owner `/steer`); appended at safe
     /// boundaries and never changes tool permissions.
     pub steering: Option<Arc<Mutex<Vec<String>>>>,
+    /// Optional extra system-prompt text appended to the turn's system message
+    /// (e.g. the AIDV reasoning protocol when AIDV mode is active).
+    pub extra_system: Option<String>,
 }
 
 impl TurnExtras {
@@ -790,6 +815,7 @@ impl TurnExtras {
             step_hooks: None,
             agent_runs: None,
             steering: None,
+            extra_system: None,
         }
     }
 }
@@ -958,6 +984,7 @@ async fn execute_turn_core(
         mut step_hooks,
         agent_runs,
         steering: _,
+        extra_system,
     } = extras;
     let session = match session {
         Some(id) => {
@@ -1053,6 +1080,7 @@ async fn execute_turn_core(
     let mut messages_ctx = context.to_messages();
     // `run_turn` appends the current user request itself.
     messages_ctx.pop();
+    append_extra_system(&mut messages_ctx, extra_system.as_deref());
     let messages: Vec<Value> = messages_ctx.iter().map(message_value).collect();
     let prior_len = messages.len();
 
@@ -1716,6 +1744,30 @@ storage_mib = 4
         let history = history_from_complete(std::slice::from_ref(&broken));
         assert_eq!(history.turns.len(), 1);
         assert!(!history.turns[0].completed);
+    }
+
+    #[test]
+    fn extra_system_appends_to_the_system_prompt_without_breaking_it() {
+        let mut messages = vec![
+            Message::text(Role::System, "base instructions"),
+            Message::text(Role::User, "hello"),
+        ];
+        append_extra_system(&mut messages, None);
+        append_extra_system(&mut messages, Some("   "));
+        assert_eq!(messages[0].content, "base instructions");
+
+        append_extra_system(&mut messages, Some("AIDV MODE IS ACTIVE"));
+        assert_eq!(
+            messages[0].content,
+            "base instructions\n\nAIDV MODE IS ACTIVE"
+        );
+        assert_eq!(messages[1].content, "hello");
+
+        let mut no_system = vec![Message::text(Role::User, "hello")];
+        append_extra_system(&mut no_system, Some("extra"));
+        assert_eq!(no_system.len(), 2);
+        assert_eq!(no_system[0].role, Role::System);
+        assert_eq!(no_system[0].content, "extra");
     }
 
     #[test]

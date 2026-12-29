@@ -922,6 +922,7 @@ pub fn dispatch(cli: &Cli) -> Result<Vec<String>, CliError> {
                 )),
                 step_hooks: None,
                 steering: None,
+                extra_system: None,
             };
             let result = runtime.block_on(crate::run::execute_turn_streaming(
                 &cfg,

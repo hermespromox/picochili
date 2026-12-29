@@ -15,6 +15,7 @@ pub mod aidv_cli;
 pub mod aidv_flow;
 pub mod aidv_mode;
 pub mod aidv_phase_model;
+pub mod aidv_prompt;
 pub mod aidv_telegram;
 pub mod approvals;
 pub mod attachments_cli;

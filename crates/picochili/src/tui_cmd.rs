@@ -188,6 +188,7 @@ impl ChatBackend for TuiBackend {
             agent_runs: Some(Arc::clone(&self.agent_runs)),
             step_hooks: None,
             steering: None,
+            extra_system: None,
         };
         let result = self.runtime.block_on(execute_turn_streaming(
             &self.config,
