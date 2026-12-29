@@ -120,7 +120,7 @@ fn init_repo(repo: &Path) {
 
 struct Env {
     repo: TempDir,
-    worktree: TempDir,
+    _worktree: TempDir,
     store: TempDir,
     service: MissionService,
     opts: ChatOptions,
@@ -148,7 +148,7 @@ impl Env {
         };
         Self {
             repo,
-            worktree,
+            _worktree: worktree,
             store,
             service,
             opts,

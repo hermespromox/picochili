@@ -363,7 +363,7 @@ fn repo_summary(repo_root: &Path) -> String {
 }
 
 /// First unanswered question in journal order.
-fn first_unanswered<'a>(record: &'a MissionRecord) -> Option<&'a AskQuestion> {
+fn first_unanswered(record: &MissionRecord) -> Option<&AskQuestion> {
     record.questions.iter().find(|question| {
         !record
             .answers

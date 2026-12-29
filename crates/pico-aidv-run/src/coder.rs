@@ -59,25 +59,26 @@ impl MissionService {
     /// 4. for each attempt (global ticket `attempt` counter incremented):
     ///    a. `TicketUpserted(Running, attempt+1, worktree, candidate_sha)`;
     ///    b. `coder.implement(&CoderContext{ attempt, feedback, ... })`: if `Err(e)`
-    ///       → `TicketUpserted(Blocked{reason: format!("coder: {e}")})`,
-    ///       return `TicketRunOutcome { passed: false, blocked: true, ... }`;
+    ///    → `TicketUpserted(Blocked{reason: format!("coder: {e}")})`,
+    ///    return `TicketRunOutcome { passed: false, blocked: true, ... }`;
     ///    c. commits the whole worktree (`GitWorkspace::new(worktree,
     ///       cfg).commit_all("aidv: <ticket_id> attempt N")`); if the tree is
-    ///       clean (nothing to commit), do not fail: continue;
+    ///    clean (nothing to commit), do not fail: continue;
     ///    d. candidate SHA = worktree `head_sha()`; for each `CheckRun`
-    ///       (in order) executes `run_isolated` and journals an `Evidence`
-    ///       (same schema as `run_ticket`: `Passed` if exit 0 without timeout,
-    ///       otherwise `Failed{expected:"exit 0", observed}`; `NotRun` +
-    ///       `Blocked` if isolation is unavailable → immediate return
-    ///       `blocked: true`);
+    ///    (in order) executes `run_isolated` and journals an `Evidence`
+    ///    (same schema as `run_ticket`: `Passed` if exit 0 without timeout,
+    ///    otherwise `Failed{expected:"exit 0", observed}`; `NotRun` +
+    ///    `Blocked` if isolation is unavailable → immediate return
+    ///    `blocked: true`);
     ///    e. `TicketUpserted(Checking, candidate_sha = sha)` then
-    ///       `TicketUpserted(Accepted)` if all pass → return
-    ///       `TicketRunOutcome { passed: true, ... }`;
-    ///       otherwise `TicketUpserted(Ready)` and:
+    ///    `TicketUpserted(Accepted)` if all pass → return
+    ///    `TicketRunOutcome { passed: true, ... }`;
+    ///    otherwise `TicketUpserted(Ready)` and:
     ///       - if attempts remain: `feedback` = deterministic summary of the
     ///         failures (one line per failed check: `"<check_id>: <observed>"`),
     ///         and next attempt;
     ///       - otherwise return `TicketRunOutcome { passed: false, blocked: false, ... }`.
+    ///
     /// `evidence_ids` contains the evidences of ALL attempts.
     #[allow(clippy::too_many_arguments)]
     pub fn run_ticket_with_coder(

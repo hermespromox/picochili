@@ -191,6 +191,7 @@ impl MissionService {
     ///   → `next_step` / `verified`; if isolation is unavailable →
     ///   `NotRun` evidences (the engine will decide `Blocked`);
     /// - `report_text` = `report::render_text(&self.report(mission_id, Some(&sha))?)`.
+    ///
     /// Without all tickets accepted: no call to `verify_mission`,
     /// `next_step: None`, `verified: false`, `report_text` of the current report
     /// (`self.report(mission_id, None)`).

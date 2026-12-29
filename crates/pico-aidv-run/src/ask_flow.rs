@@ -56,15 +56,13 @@ fn prevalidate_sequence(
     kinds: &[EventKind],
 ) -> Result<(), ServiceError> {
     let mut simulated = events.to_vec();
-    let mut sequence = start_sequence;
-    for kind in kinds {
+    for (sequence, kind) in (start_sequence..).zip(kinds) {
         simulated.push(candidate_event(mission_id, sequence, kind.clone()));
         replay(&simulated).map_err(|e| {
             ServiceError::Protocol(format!(
                 "event refused by replay for mission {mission_id}: {e:?}"
             ))
         })?;
-        sequence += 1;
     }
     Ok(())
 }

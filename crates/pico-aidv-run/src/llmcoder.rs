@@ -156,10 +156,8 @@ pub fn coder_prompt(ctx: &CoderContext, files: &[String]) -> String {
 fn fenced_block(text: &str) -> Option<String> {
     let first = text.find("```")?;
     let after = &text[first + 3..];
-    let body_start = match after.find('\n') {
-        Some(nl) => &after[nl + 1..],
-        None => return None,
-    };
+    let nl = after.find('\n')?;
+    let body_start = &after[nl + 1..];
     let end = body_start.rfind("```")?;
     let block = body_start[..end].trim();
     if block.is_empty() {
