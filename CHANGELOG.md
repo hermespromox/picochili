@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 — 2026-12-29
+
+- `picochili setup` no longer silently disables the terminal tool: the wizard
+  default now matches `Config::default()` (`tools.terminal.enabled = true`),
+  interactively (`[Y/n]`) and non-interactively (unset
+  `PICOCHILI_ENABLE_TERMINAL` -> enabled; explicit `0/false/no/off` ->
+  disabled). Web and SSH defaults stay off.
+- Tests cover both non-interactive paths.
+
 ## 0.4.1 — 2026-12-29
 
 - **AIDV is now an LLM reasoning mode, not a message interceptor**: free text in

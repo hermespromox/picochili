@@ -95,6 +95,15 @@ fn env_flag(env: &dyn Fn(&str) -> Option<String>, key: &str) -> bool {
     )
 }
 
+/// Like `env_flag` but an unset variable falls back to `default` instead of
+/// `false` (keeps non-interactive setup aligned with `Config::default()`).
+fn env_flag_or(env: &dyn Fn(&str) -> Option<String>, key: &str, default: bool) -> bool {
+    match env(key) {
+        Some(_) => env_flag(env, key),
+        None => default,
+    }
+}
+
 fn parse_bool(value: &str, default: bool) -> bool {
     match value.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" | "true" | "1" | "on" => true,
@@ -187,7 +196,7 @@ impl Wizard {
         default: bool,
     ) -> Result<bool, String> {
         if self.non_interactive {
-            return Ok(env_flag(env, env_key));
+            return Ok(env_flag_or(env, env_key, default));
         }
         let hint = if default { "Y/n" } else { "y/N" };
         let answer = io.read_line(&format!("{prompt} [{hint}]: "))?;
@@ -392,12 +401,14 @@ impl Wizard {
             "Enable web tools (fetch/search)?",
             false,
         )?;
+        // Default matches `Config::default()` (`tools.terminal.enabled = true`):
+        // the wizard must not silently write `enabled = false`.
         let terminal_enabled = self.ask_bool(
             io,
             env,
             "PICOCHILI_ENABLE_TERMINAL",
             "Enable sandboxed terminal tool?",
-            false,
+            true,
         )?;
         let ssh_enabled =
             self.ask_bool(io, env, "PICOCHILI_ENABLE_SSH", "Enable SSH tool?", false)?;
@@ -874,7 +885,9 @@ mod tests {
         let config = Config::load(&output).unwrap();
         assert_eq!(config.provider.preset.as_deref(), Some("openrouter"));
         assert!(config.tools.web.enabled);
-        assert!(!config.tools.terminal.enabled);
+        // terminal defaults to enabled (matches Config::default()) unless
+        // PICOCHILI_ENABLE_TERMINAL explicitly says otherwise.
+        assert!(config.tools.terminal.enabled);
         assert!(config.webui.enabled);
         assert_eq!(config.webui.title, "PicoChili");
         let secret_path = config.webui.secret_file.as_ref().unwrap();
@@ -946,5 +959,46 @@ mod tests {
             codex.provider.effective_base_url().unwrap(),
             DEFAULT_CODEX_BASE_URL
         );
+    }
+
+    #[test]
+    fn non_interactive_terminal_default_on_and_env_can_disable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base: std::collections::HashMap<String, String> = [
+            (
+                "PICOCHILI_DATA_DIR",
+                tmp.path().join("d").display().to_string(),
+            ),
+            (
+                "PICOCHILI_WORKSPACE",
+                tmp.path().join("w").display().to_string(),
+            ),
+            ("PICOCHILI_PRESET", "deepseek".to_string()),
+            ("PICOCHILI_MODEL", "deepseek-chat".to_string()),
+            ("PICOCHILI_API_KEY", "sk-env-key".to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+
+        // Unset PICOCHILI_ENABLE_TERMINAL -> terminal enabled (same as Config::default()).
+        let out_on = tmp.path().join("on.toml");
+        let lookup_on = |key: &str| base.get(key).cloned();
+        let mut io = scripted(&[]);
+        run_with(&mut io, out_on.clone(), true, true, &lookup_on).unwrap();
+        let on_cfg = Config::load(&out_on).unwrap();
+        assert!(on_cfg.tools.terminal.enabled, "terminal should default on");
+        assert!(on_cfg.tools.terminal.shell);
+
+        // Explicit PICOCHILI_ENABLE_TERMINAL=0 -> disabled.
+        let mut off = base.clone();
+        off.insert("PICOCHILI_ENABLE_TERMINAL".to_string(), "0".to_string());
+        let out_off = tmp.path().join("off.toml");
+        let lookup_off = |key: &str| off.get(key).cloned();
+        let mut io2 = scripted(&[]);
+        run_with(&mut io2, out_off.clone(), true, true, &lookup_off).unwrap();
+        let off_cfg = Config::load(&out_off).unwrap();
+        assert!(!off_cfg.tools.terminal.enabled);
+        assert!(!off_cfg.tools.terminal.shell);
     }
 }

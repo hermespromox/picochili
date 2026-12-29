@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "pico-agent"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "pico-aidv"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "pico-aidv-run"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pico-aidv",
  "pico-store",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "pico-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "pico-ext"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pico-wire",
  "serde",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "pico-gateway"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "pico-mcp"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pico-agent",
  "pico-wire",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "pico-store"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pico-aidv",
  "serde",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "pico-tools"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "flate2",
  "pico-agent",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "pico-tui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "pico-wire"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "hmac 0.12.1",
  "rcgen",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "picochili"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "pico-agent",
@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rcgen",
  "rustls",
