@@ -1,4 +1,4 @@
-//! Tests du contrat versionné AIDV (règles §3 A et §5).
+//! Tests for the versioned AIDV contract (rules §3 A and §5).
 
 use pico_aidv::contract::{
     new_contract, revise_contract, validate_contract, validate_criterion_id, ContractError,
@@ -37,7 +37,7 @@ fn base_contract() -> Contract {
         vec![criterion("AC-01", "51 lignes de données distinctes")],
         vec![check("qualite", "cargo test passe")],
     )
-    .expect("contrat de base valide")
+    .expect("valid base contract")
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn nouveau_contrat_nominal() {
         ],
         vec![check("qualite", "cargo test passe")],
     )
-    .expect("contrat valide");
+    .expect("valid contract");
 
     assert_eq!(c.mission_id, "M17");
     assert_eq!(c.revision, 1);
@@ -85,7 +85,7 @@ fn revise_remplace_le_contenu_et_incremente_la_revision() {
         vec![criterion("AC-07", "Nouveau critère")],
         vec![check("lints", "cargo clippy passe")],
     )
-    .expect("révision valide");
+    .expect("valid revision");
 
     assert_eq!(revise.revision, 2);
     assert_eq!(revise.mission_id, base.mission_id);
@@ -111,7 +111,7 @@ fn ascendance_des_revisions_deux_puis_trois() {
         vec![criterion("AC-01", "critère")],
         vec![check("qualite", "contrôle")],
     )
-    .expect("révision 2 valide");
+    .expect("valid revision 2");
     assert_eq!(rev2.revision, 2);
 
     let rev3 = revise_contract(
@@ -123,7 +123,7 @@ fn ascendance_des_revisions_deux_puis_trois() {
         vec![criterion("AC-02", "critère évolué")],
         vec![check("qualite", "contrôle")],
     )
-    .expect("révision 3 valide");
+    .expect("valid revision 3");
     assert_eq!(rev3.revision, 3);
     assert_eq!(rev3.mission_id, rev1.mission_id);
     assert_eq!(rev3.criteria[0].id, "AC-02");
@@ -209,12 +209,12 @@ fn critere_duplique_refuse() {
 #[test]
 fn identifiants_de_critere_invalides_refuses() {
     let invalides = [
-        ("AC-", "préfixe sans chiffre"),
-        ("ac-01", "préfixe minuscule"),
-        ("AC-01x", "suffixe non numérique"),
-        ("", "vide"),
-        ("AC 01", "espace au lieu du tiret"),
-        ("AC-０1", "chiffre non ASCII"),
+        ("AC-", "prefix without digits"),
+        ("ac-01", "lowercase prefix"),
+        ("AC-01x", "non-numeric suffix"),
+        ("", "empty"),
+        ("AC 01", "space instead of hyphen"),
+        ("AC-０1", "non-ASCII digit"),
     ];
     for (id, _cas) in invalides {
         let result = new_contract(
@@ -229,7 +229,7 @@ fn identifiants_de_critere_invalides_refuses() {
         assert_eq!(
             result,
             Err(ContractError::InvalidCriterionId(id.to_string())),
-            "identifiant attendu invalide: {id:?}"
+            "expected invalid identifier: {id:?}"
         );
     }
 }
@@ -312,7 +312,7 @@ fn validate_criterion_id_cas_valides_et_invalides() {
         assert_eq!(
             validate_criterion_id(valide),
             Ok(()),
-            "identifiant attendu valide: {valide:?}"
+            "expected valid identifier: {valide:?}"
         );
     }
     for invalide in [
@@ -333,7 +333,7 @@ fn validate_criterion_id_cas_valides_et_invalides() {
         assert_eq!(
             validate_criterion_id(invalide),
             Err(ContractError::InvalidCriterionId(invalide.to_string())),
-            "identifiant attendu invalide: {invalide:?}"
+            "expected invalid identifier: {invalide:?}"
         );
     }
 }
@@ -349,12 +349,12 @@ fn exclusions_vides_acceptees() {
         vec![criterion("AC-01", "critère")],
         vec![check("qualite", "contrôle")],
     );
-    let contrat = result.expect("les listes vides de décisions/exclusions/hypothèses sont acceptées");
+    let contrat = result.expect("empty decision/exclusion/assumption lists are accepted");
     assert!(contrat.exclusions.is_empty());
     assert!(contrat.decisions.is_empty());
     assert!(contrat.assumptions.is_empty());
 
-    // Les mêmes listes vides restent acceptées lors d'une révision.
+    // The same empty lists remain accepted on a revision.
     let revise = revise_contract(
         &contrat,
         "Objectif",
@@ -364,7 +364,7 @@ fn exclusions_vides_acceptees() {
         vec![criterion("AC-02", "critère")],
         vec![check("qualite", "contrôle")],
     )
-    .expect("révision avec exclusions vides acceptée");
+    .expect("revision with empty exclusions accepted");
     assert!(revise.exclusions.is_empty());
     assert_eq!(revise.revision, 2);
 }
@@ -383,7 +383,7 @@ fn mission_id_vide_refuse() {
     assert_eq!(
         result,
         Err(ContractError::MissionMismatch {
-            expected: "mission_id non vide".to_string(),
+            expected: "non-empty mission_id".to_string(),
             found: String::new(),
         })
     );
@@ -391,7 +391,7 @@ fn mission_id_vide_refuse() {
 
 #[test]
 fn priorite_des_erreurs_de_validation() {
-    // revision prioritaire sur goal vide.
+    // revision has priority over empty goal.
     let mut contrat = base_contract();
     contrat.revision = 0;
     contrat.goal = String::new();
@@ -400,19 +400,19 @@ fn priorite_des_erreurs_de_validation() {
         Err(ContractError::InvalidRevision(0))
     );
 
-    // goal prioritaire sur criteria vide.
+    // goal has priority over empty criteria.
     let mut contrat = base_contract();
     contrat.goal = "  ".to_string();
     contrat.criteria.clear();
     assert_eq!(validate_contract(&contrat), Err(ContractError::EmptyGoal));
 
-    // criteria vide prioritaire sur checks vide.
+    // empty criteria has priority over empty checks.
     let mut contrat = base_contract();
     contrat.criteria.clear();
     contrat.required_checks.clear();
     assert_eq!(validate_contract(&contrat), Err(ContractError::EmptyCriteria));
 
-    // format de critère prioritaire sur doublon.
+    // criterion format has priority over duplicate.
     let mut contrat = base_contract();
     contrat.criteria = vec![criterion("AC-", "a"), criterion("AC-", "b")];
     assert_eq!(

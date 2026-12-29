@@ -1,7 +1,7 @@
-//! Tests d'intégration du journal persistant des missions AIDV.
+//! Integration tests for the persistent AIDV mission journal.
 //!
-//! Toutes les écritures se font dans un `tempfile::tempdir()` ; aucun test ne
-//! touche au répertoire de stock réel du projet.
+//! All writes happen in a `tempfile::tempdir()`; no test
+//! touches the project's real storage directory.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -17,7 +17,7 @@ use pico_store::missions::{validate_mission_id, MissionStore, RepairReport};
 use pico_store::StoreError;
 use tempfile::tempdir;
 
-/// Contrat minimal valide pour une mission (révision 1).
+/// Minimal valid contract for a mission (revision 1).
 fn minimal_contract(mission_id: &str) -> Contract {
     new_contract(
         mission_id,
@@ -35,7 +35,7 @@ fn minimal_contract(mission_id: &str) -> Contract {
             command: None,
         }],
     )
-    .expect("contrat minimal valide")
+    .expect("minimal valid contract")
 }
 
 fn created(mission_id: &str) -> Event {
@@ -78,7 +78,7 @@ fn contract_recorded(mission_id: &str, sequence: u64) -> Event {
     }
 }
 
-/// Journal complet et valide : Ask → Itemize → contrat → Do → Verify → Verified.
+/// Complete valid journal: Ask → Itemize → contract → Do → Verify → Verified.
 fn complete_mission_events(mission_id: &str) -> Vec<Event> {
     vec![
         created(mission_id),
@@ -93,16 +93,16 @@ fn complete_mission_events(mission_id: &str) -> Vec<Event> {
 fn write_lines(path: &Path, events: &[Event]) {
     let mut content = String::new();
     for event in events {
-        content.push_str(&serde_json::to_string(event).expect("sérialisation"));
+        content.push_str(&serde_json::to_string(event).expect("serialization"));
         content.push('\n');
     }
-    fs::write(path, content).expect("écriture du journal");
+    fs::write(path, content).expect("journal write");
 }
 
 fn assert_corruption<T: std::fmt::Debug>(result: Result<T, StoreError>) {
     match result {
         Err(StoreError::Corruption(_)) => {}
-        other => panic!("attendu StoreError::Corruption, obtenu {other:?}"),
+        other => panic!("expected StoreError::Corruption, got {other:?}"),
     }
 }
 
@@ -115,7 +115,7 @@ fn validate_mission_id_accepte_les_identifiants_valides() {
         "ABCdef0123456789_-",
         &"a".repeat(64),
     ] {
-        assert!(validate_mission_id(id).is_ok(), "id valide refusé: {id:?}");
+        assert!(validate_mission_id(id).is_ok(), "valid id rejected: {id:?}");
     }
 }
 
@@ -136,7 +136,7 @@ fn validate_mission_id_refuse_les_identifiants_invalides() {
     ] {
         match validate_mission_id(id) {
             Err(StoreError::InvalidInput(_)) => {}
-            other => panic!("id invalide accepté ou mauvaise erreur: {id:?} -> {other:?}"),
+            other => panic!("invalid id accepted or wrong error: {id:?} -> {other:?}"),
         }
     }
 }
@@ -148,7 +148,7 @@ fn open_cree_le_repertoire_missions() {
     let store = MissionStore::open(&root).unwrap();
     assert_eq!(store.root(), root.as_path());
     assert!(root.join("missions").is_dir());
-    // Idempotent : réouvrir ne casse rien.
+    // Idempotent: reopening breaks nothing.
     let store2 = MissionStore::open(&root).unwrap();
     assert!(store2.root().join("missions").is_dir());
 }
@@ -172,7 +172,7 @@ fn mission_path_refuse_la_traversee_de_chemin() {
     for id in ["../x", "a/b", "..", ".", ""] {
         match store.mission_path(id) {
             Err(StoreError::InvalidInput(_)) => {}
-            other => panic!("chemin accepté pour {id:?}: {other:?}"),
+            other => panic!("path accepted for {id:?}: {other:?}"),
         }
     }
 }
@@ -203,8 +203,8 @@ fn append_operation_id_duplique_est_ignore_sans_modifier_le_fichier() {
     let path = store.mission_path("m1").unwrap();
     let size_before = fs::metadata(&path).unwrap().len();
 
-    // L'événement idempotent porte la séquence suivante mais le même
-    // operation_id : le moteur répond DuplicateIgnored sans rien écrire.
+    // The idempotent event carries the next sequence but the same
+    // operation_id: the engine replies DuplicateIgnored without writing anything.
     let mut second = transitioned("m1", 2, MissionState::Itemize);
     second.operation_id = Some("op-1".into());
     assert_eq!(store.append(second).unwrap(), AppendOutcome::DuplicateIgnored);
@@ -220,11 +220,11 @@ fn append_saut_de_sequence_renvoie_corruption() {
     let store = MissionStore::open(tmp.path()).unwrap();
     store.append(created("m1")).unwrap();
 
-    // Séquence 3 alors que la prochaine attendue est 2.
+    // Sequence 3 while the next expected one is 2.
     let skip = transitioned("m1", 3, MissionState::Itemize);
     assert_corruption(store.append(skip));
 
-    // Le journal n'a pas été modifié.
+    // The journal was not modified.
     assert_eq!(store.load("m1").unwrap().len(), 1);
 }
 
@@ -254,9 +254,9 @@ fn torn_tail_sans_newline_est_ignore_au_chargement() {
         file.sync_all().unwrap();
     }
 
-    // Le torn tail est ignoré : seul l'événement complet est chargé.
+    // The torn tail is ignored: only the complete event is loaded.
     assert_eq!(store.load("m1").unwrap(), vec![event]);
-    // Le rejeu fonctionne également sans le torn tail.
+    // Replay also works without the torn tail.
     assert_eq!(store.replay("m1").unwrap().id, "m1");
 }
 
@@ -288,7 +288,7 @@ fn repair_tronque_le_torn_tail_et_permet_le_rejeu() {
     assert_eq!(bytes.len(), clean_len as usize);
     assert_eq!(bytes.last().copied(), Some(b'\n'));
 
-    // Toutes les lignes restantes sont des événements valides.
+    // All remaining lines are valid events.
     let content = String::from_utf8(bytes).unwrap();
     assert_eq!(content.lines().count(), 6);
     for line in content.lines() {
@@ -331,7 +331,7 @@ fn repair_tronque_une_ligne_complete_invalide_en_fin() {
     let clean_len = fs::metadata(&path).unwrap().len();
     open_append(&path, b"pas du json\n");
 
-    // Au chargement, une ligne complète invalide est une corruption.
+    // On load, a complete invalid line is corruption.
     assert_corruption(store.load("m1"));
 
     let report = store.repair("m1").unwrap();
@@ -376,7 +376,7 @@ fn replay_mission_complete_aboutit_a_verified() {
     assert!(record.contract.is_some());
     assert_eq!(record.contract.as_ref().unwrap().revision, 1);
 
-    // Rejouer deux fois produit un record identique.
+    // Replaying twice produces an identical record.
     let again = store.replay("m1").unwrap();
     assert_eq!(record, again);
 }
@@ -394,7 +394,7 @@ fn replay_sequence_corrompue_renvoie_corruption() {
     let store = MissionStore::open(tmp.path()).unwrap();
     let path = store.mission_path("m1").unwrap();
 
-    // Édition manuelle : saut de séquence (1 puis 3).
+    // Manual edit: sequence gap (1 then 3).
     let mut events = vec![created("m1"), transitioned("m1", 2, MissionState::Itemize)];
     events[1].sequence = 5;
     events[1].id = 5;
@@ -409,7 +409,7 @@ fn replay_transition_illegale_renvoie_corruption() {
     let store = MissionStore::open(tmp.path()).unwrap();
     let path = store.mission_path("m1").unwrap();
 
-    // Ask → Do est illégal.
+    // Ask → Do is illegal.
     let events = vec![created("m1"), transitioned("m1", 2, MissionState::Do)];
     write_lines(&path, &events);
 
@@ -427,7 +427,7 @@ fn repair_sur_fichier_absent_renvoie_rapport_zero() {
             bytes_truncated: 0,
         }
     );
-    // Le répertoire de fichier n'a pas été créé pour autant.
+    // The file directory was not created either.
     assert!(!store.mission_path("absente").unwrap().exists());
 }
 
@@ -438,7 +438,7 @@ fn list_missions_est_triee_et_ignore_les_autres_fichiers() {
     for id in ["mission-b", "mission-a", "mission-c"] {
         store.append(created(id)).unwrap();
     }
-    // Fichiers parasites qui ne sont pas des journaux de mission.
+    // Stray files that are not mission journals.
     let dir = tmp.path().join("missions");
     fs::write(dir.join("notes.txt"), "pas une mission").unwrap();
     fs::write(dir.join("sans-extension"), "rien").unwrap();
@@ -458,8 +458,8 @@ fn list_missions_repertoire_absent_renvoie_vide() {
 
 #[test]
 fn reprise_apres_interruption_sur_disque() {
-    // Simulation : mission en cours, crash (torn tail), nouvelle ouverture du
-    // store, réparation puis reprise de l'écriture.
+    // Simulation: mission in progress, crash (torn tail), new store
+    // opening, repair then resumption of writes.
     let tmp = tempdir().unwrap();
     let mission_id = "reprise-1";
 
@@ -480,7 +480,7 @@ fn reprise_apres_interruption_sur_disque() {
     assert_eq!(report.events_kept, 3);
     assert!(report.bytes_truncated > 0);
 
-    // Reprise : le moteur accepte la suite exacte.
+    // Resumption: the engine accepts the exact continuation.
     assert_eq!(
         store.append(transitioned(mission_id, 4, MissionState::Do)).unwrap(),
         AppendOutcome::Appended
@@ -490,7 +490,7 @@ fn reprise_apres_interruption_sur_disque() {
     assert_eq!(record.last_sequence, 4);
     assert_eq!(record.evidences.len(), 0);
     assert_eq!(record.tickets.len(), 0);
-    // La phase pause reste cohérente avec le modèle importé.
+    // The paused phase remains consistent with the imported model.
     assert_eq!(MissionPhase::Do, record.state.phase());
 }
 

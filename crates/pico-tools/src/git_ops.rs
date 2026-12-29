@@ -1,10 +1,10 @@
-//! Opérations git d'écriture typées pour le protocole AIDV (spec §5 :
-//! « Ajouter les opérations Git d'écriture typées, worktrees »).
+//! Typed git write operations for the AIDV protocol (spec §5:
+//! "Add typed Git write operations, worktrees").
 //!
-//! Mêmes règles que `devtools.rs` : aucun shell, argv direct vers `git`,
-//! environnement vidé (PATH, HOME=root, GIT_TERMINAL_PROMPT=0,
-//! GIT_CONFIG_NOSYSTEM=1), timeout dur et sortie bornée. Aucune opération
-//! destructive (`reset --hard`, `clean -fd`, force-push) n'est exposée ici.
+//! Same rules as `devtools.rs`: no shell, argv directly to `git`,
+//! cleared environment (PATH, HOME=root, GIT_TERMINAL_PROMPT=0,
+//! GIT_CONFIG_NOSYSTEM=1), hard timeout and bounded output. No
+//! destructive operation (`reset --hard`, `clean -fd`, force-push) is exposed here.
 
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::terminal::TRUNCATION_MARKER;
 
-/// Configuration d'exécution git (timeout + bornage).
+/// Git execution configuration (timeout + bounding).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWriteConfig {
     pub timeout_secs: u64,
@@ -32,20 +32,20 @@ impl Default for GitWriteConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitOpError {
-    /// Binaire `git` introuvable ou inutilisable.
+    /// `git` binary missing or unusable.
     Unavailable,
-    /// Opération refusée avant exécution (nom de branche invalide, message
-    /// vide, chemin interdit…).
+    /// Operation refused before execution (invalid branch name, empty
+    /// message, forbidden path…).
     Refused(String),
-    /// Le répertoire n'est pas un dépôt git.
+    /// The directory is not a git repository.
     NotARepo(PathBuf),
-    /// `git` a retourné un code non nul.
+    /// `git` returned a non-zero code.
     Command {
         args: Vec<String>,
         exit_code: Option<i32>,
         stderr: String,
     },
-    /// Commande interrompue par le timeout.
+    /// Command interrupted by the timeout.
     Timeout(Vec<String>),
 }
 
@@ -56,67 +56,67 @@ impl std::fmt::Display for GitOpError {
 }
 impl std::error::Error for GitOpError {}
 
-/// Valide un nom de branche : non vide, ≤ 200 octets, ASCII
-/// `[A-Za-z0-9._/-]`, pas de `..`, pas de `//`, pas de début/fin par `/` ou
-/// `.`, pas de début par `-` (un nom accueilli en argument de git ne doit
-/// jamais être confondu avec une option).
+/// Validates a branch name: non-empty, ≤ 200 bytes, ASCII
+/// `[A-Za-z0-9._/-]`, no `..`, no `//`, no leading/trailing `/` or
+/// `.`, no leading `-` (a name accepted as a git argument must
+/// never be confused with an option).
 pub fn validate_branch_name(name: &str) -> Result<(), GitOpError> {
     let refuse = |message: &str| Err(GitOpError::Refused(message.to_string()));
     if name.is_empty() {
-        return refuse("nom de branche vide");
+        return refuse("empty branch name");
     }
     if name.len() > 200 {
-        return refuse("nom de branche trop long (200 octets maximum)");
+        return refuse("branch name too long (200 bytes maximum)");
     }
     if !name
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
     {
-        return refuse("nom de branche : caractères autorisés [A-Za-z0-9._/-] uniquement");
+        return refuse("branch name: allowed characters are [A-Za-z0-9._/-] only");
     }
     if name.contains("..") {
-        return refuse("nom de branche : séquence '..' interdite");
+        return refuse("branch name: '..' sequence is forbidden");
     }
     if name.contains("//") {
-        return refuse("nom de branche : séquence '//' interdite");
+        return refuse("branch name: '//' sequence is forbidden");
     }
     if name.starts_with('-') {
-        return refuse("nom de branche : ne peut pas commencer par '-'");
+        return refuse("branch name: cannot start with '-'");
     }
     if name.starts_with('/') || name.ends_with('/') {
-        return refuse("nom de branche : '/' en début ou en fin interdit");
+        return refuse("branch name: '/' at start or end is forbidden");
     }
     if name.starts_with('.') || name.ends_with('.') {
-        return refuse("nom de branche : '.' en début ou en fin interdit");
+        return refuse("branch name: '.' at start or end is forbidden");
     }
     if name == "HEAD" {
-        return refuse("nom de branche 'HEAD' réservé");
+        return refuse("branch name 'HEAD' is reserved");
     }
     Ok(())
 }
 
-/// Refuse un argument positionnel qui pourrait être confondu avec une option
-/// de `git` (vide ou commençant par `-`).
+/// Refuses a positional argument that could be confused with a `git`
+/// option (empty or starting with `-`).
 fn validate_arg_safe(label: &str, value: &str) -> Result<(), GitOpError> {
     if value.is_empty() {
-        return Err(GitOpError::Refused(format!("{label} vide")));
+        return Err(GitOpError::Refused(format!("{label} is empty")));
     }
     if value.starts_with('-') {
         return Err(GitOpError::Refused(format!(
-            "{label} : ne peut pas commencer par '-'"
+            "{label}: cannot start with '-'"
         )));
     }
     Ok(())
 }
 
-/// Sortie bornée d'une commande git réussie.
+/// Bounded output of a successful git command.
 struct GitOutput {
     stdout: String,
     #[allow(dead_code)]
     stderr: String,
 }
 
-/// Dépôt git piloté par des opérations typées, bornées à `root`.
+/// Git repository driven by typed operations, bounded to `root`.
 pub struct GitWorkspace {
     root: PathBuf,
     config: GitWriteConfig,
@@ -132,9 +132,9 @@ impl GitWorkspace {
         &self.root
     }
 
-    /// Exécute `git` en argv direct, sans shell, dans `root` avec un
-    /// environnement vidé. Toute sortie non nulle est convertie en erreur ;
-    /// le timeout tue uniquement l'enfant lancé ici.
+    /// Runs `git` as direct argv, no shell, in `root` with a
+    /// cleared environment. Any non-zero exit is converted to an error;
+    /// the timeout kills only the child spawned here.
     fn run_git(&self, args: &[String]) -> Result<GitOutput, GitOpError> {
         let mut command = Command::new("git");
         command
@@ -150,7 +150,7 @@ impl GitWorkspace {
             .stderr(Stdio::piped());
         let mut child = match command.spawn() {
             Ok(child) => child,
-            // Binaire absent ou inutilisable : jamais de panique.
+            // Binary missing or unusable: never panic.
             Err(_) => return Err(GitOpError::Unavailable),
         };
         let cap = self.config.max_output_bytes;
@@ -182,7 +182,7 @@ impl GitWorkspace {
                     return Err(GitOpError::Command {
                         args: args.to_vec(),
                         exit_code: None,
-                        stderr: format!("attente de git impossible : {err}"),
+                        stderr: format!("unable to wait for git: {err}"),
                     });
                 }
             }
@@ -210,13 +210,13 @@ impl GitWorkspace {
         Ok(GitOutput { stdout, stderr })
     }
 
-    /// Vrai si `root` est dans un dépôt git (`git rev-parse --git-dir` exit 0).
+    /// True if `root` is in a git repository (`git rev-parse --git-dir` exit 0).
     pub fn is_repo(&self) -> bool {
         let args = vec!["rev-parse".to_string(), "--git-dir".to_string()];
         self.run_git(&args).is_ok()
     }
 
-    /// SHA complet (40+ hex) de HEAD.
+    /// Full SHA (40+ hex) of HEAD.
     pub fn head_sha(&self) -> Result<String, GitOpError> {
         let args = vec!["rev-parse".to_string(), "HEAD".to_string()];
         match self.run_git(&args) {
@@ -228,7 +228,7 @@ impl GitWorkspace {
                     Err(GitOpError::Command {
                         args,
                         exit_code: Some(0),
-                        stderr: format!("sortie inattendue de rev-parse HEAD : {sha:?}"),
+                        stderr: format!("unexpected rev-parse HEAD output: {sha:?}"),
                     })
                 }
             }
@@ -239,7 +239,7 @@ impl GitWorkspace {
         }
     }
 
-    /// Nom de la branche courante, `None` si HEAD est détaché.
+    /// Name of the current branch, `None` if HEAD is detached.
     pub fn current_branch(&self) -> Result<Option<String>, GitOpError> {
         let args = vec![
             "symbolic-ref".to_string(),
@@ -256,13 +256,13 @@ impl GitWorkspace {
                     Some(name.to_string())
                 })
             }
-            // HEAD détaché : symbolic-ref sort en erreur, ce n'est pas un échec.
+            // Detached HEAD: symbolic-ref exits with an error, this is not a failure.
             Err(GitOpError::Command { .. }) => Ok(None),
             Err(other) => Err(other),
         }
     }
 
-    /// Vrai si `git status --porcelain` est vide (aucune modification).
+    /// True if `git status --porcelain` is empty (no modification).
     pub fn is_clean(&self) -> Result<bool, GitOpError> {
         let args = vec![
             "status".to_string(),
@@ -272,9 +272,9 @@ impl GitWorkspace {
         Ok(out.stdout.trim().is_empty())
     }
 
-    /// Crée une branche (`git switch -c <branch> [<start_point>]`).
-    /// Refuse un nom invalide (`Refused`) ; si la branche existe déjà, git
-    /// échoue → `Command`.
+    /// Creates a branch (`git switch -c <branch> [<start_point>]`).
+    /// Refuses an invalid name (`Refused`); if the branch already exists, git
+    /// fails → `Command`.
     pub fn create_branch(&self, branch: &str, start_point: Option<&str>) -> Result<(), GitOpError> {
         validate_branch_name(branch)?;
         let mut args = vec![
@@ -283,21 +283,21 @@ impl GitWorkspace {
             branch.to_string(),
         ];
         if let Some(start_point) = start_point {
-            validate_arg_safe("point de départ", start_point)?;
+            validate_arg_safe("start point", start_point)?;
             args.push(start_point.to_string());
         }
         self.run_git(&args).map(|_| ())
     }
 
-    /// `git add -A` puis `git commit -m <message>` dans `root`, retourne le
-    /// SHA de HEAD après commit. Refuse un message vide (`Refused`). S'il n'y
-    /// a rien à committer, git échoue → `Command`.
+    /// `git add -A` then `git commit -m <message>` in `root`, returns the
+    /// HEAD SHA after commit. Refuses an empty message (`Refused`). If there is
+    /// nothing to commit, git fails → `Command`.
     pub fn commit_all(&self, message: &str) -> Result<String, GitOpError> {
         let message = message.trim();
         if message.is_empty() {
-            return Err(GitOpError::Refused("message de commit vide".to_string()));
+            return Err(GitOpError::Refused("empty commit message".to_string()));
         }
-        // Ne jamais contourner les hooks avec --no-verify.
+        // Never bypass hooks with --no-verify.
         self.run_git(&["add".to_string(), "-A".to_string()])?;
         self.run_git(&[
             "commit".to_string(),
@@ -307,10 +307,10 @@ impl GitWorkspace {
         self.head_sha()
     }
 
-    /// Crée un worktree à `path` sur une nouvelle branche `branch` partant de
-    /// `base` (`git worktree add -b <branch> <path> <base>` ; si `base` est
-    /// `None`, depuis HEAD). Refuse un chemin déjà existant (`Refused`) et un
-    /// nom de branche invalide (`Refused`).
+    /// Creates a worktree at `path` on a new branch `branch` starting from
+    /// `base` (`git worktree add -b <branch> <path> <base>`; if `base` is
+    /// `None`, from HEAD). Refuses an already existing path (`Refused`) and an
+    /// invalid branch name (`Refused`).
     pub fn add_worktree(
         &self,
         path: &Path,
@@ -325,14 +325,14 @@ impl GitWorkspace {
         };
         if candidate.symlink_metadata().is_ok() {
             return Err(GitOpError::Refused(format!(
-                "chemin de worktree déjà existant : {}",
+                "worktree path already exists: {}",
                 candidate.display()
             )));
         }
         let path_str = path.to_str().ok_or_else(|| {
-            GitOpError::Refused("chemin de worktree non UTF-8".to_string())
+            GitOpError::Refused("worktree path is not UTF-8".to_string())
         })?;
-        validate_arg_safe("chemin de worktree", path_str)?;
+        validate_arg_safe("worktree path", path_str)?;
         let mut args = vec![
             "worktree".to_string(),
             "add".to_string(),
@@ -341,19 +341,19 @@ impl GitWorkspace {
             path_str.to_string(),
         ];
         if let Some(base) = base {
-            validate_arg_safe("base du worktree", base)?;
+            validate_arg_safe("worktree base", base)?;
             args.push(base.to_string());
         }
         self.run_git(&args).map(|_| ())
     }
 
-    /// Supprime un worktree (`git worktree remove <path>`, sans `--force` :
-    /// git refuse seul un worktree sale → `Command`).
+    /// Removes a worktree (`git worktree remove <path>`, without `--force`:
+    /// git itself refuses a dirty worktree → `Command`).
     pub fn remove_worktree(&self, path: &Path) -> Result<(), GitOpError> {
         let path_str = path.to_str().ok_or_else(|| {
-            GitOpError::Refused("chemin de worktree non UTF-8".to_string())
+            GitOpError::Refused("worktree path is not UTF-8".to_string())
         })?;
-        validate_arg_safe("chemin de worktree", path_str)?;
+        validate_arg_safe("worktree path", path_str)?;
         let args = vec![
             "worktree".to_string(),
             "remove".to_string(),
@@ -362,10 +362,10 @@ impl GitWorkspace {
         self.run_git(&args).map(|_| ())
     }
 
-    /// `git diff --stat <from>..<to>`, sortie texte bornée.
+    /// `git diff --stat <from>..<to>`, bounded text output.
     pub fn diff_stat(&self, from: &str, to: &str) -> Result<String, GitOpError> {
-        validate_arg_safe("référence de départ", from)?;
-        validate_arg_safe("référence d'arrivée", to)?;
+        validate_arg_safe("from reference", from)?;
+        validate_arg_safe("to reference", to)?;
         let args = vec![
             "diff".to_string(),
             "--stat".to_string(),
@@ -376,7 +376,7 @@ impl GitWorkspace {
     }
 }
 
-/// Lit un flux en ne conservant que `cap + 1` octets (sentinelle de troncature).
+/// Reads a stream keeping only `cap + 1` bytes (truncation sentinel).
 fn read_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
     let limit = cap.saturating_add(1);
     let mut buf = Vec::new();
@@ -397,7 +397,7 @@ fn read_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
     buf
 }
 
-/// Tronque au plafond et marque la sortie si elle a été coupée.
+/// Truncates to the cap and marks the output if it was cut.
 fn finalize_stream(bytes: Vec<u8>, cap: usize, truncated: &mut bool) -> String {
     if bytes.len() > cap {
         let mut cut = bytes;

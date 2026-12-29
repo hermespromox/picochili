@@ -1,13 +1,13 @@
-//! Machine à états AIDV : quelles transitions sont légales, quelles sont
-//! rejetées. Le moteur « rejette les transitions illégales » (spec §5).
+//! AIDV state machine: which transitions are legal, which are
+//! rejected. The engine "rejects illegal transitions" (spec §5).
 
 use crate::model::{MissionMode, MissionPhase, MissionState, TicketState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransitionError {
-    /// Transition non prévue par le protocole.
+    /// Transition not allowed by the protocol.
     Illegal { from: String, to: String },
-    /// État terminal : plus aucune sortie.
+    /// Terminal state: no further exit.
     Terminal { from: String },
 }
 
@@ -15,9 +15,9 @@ impl std::fmt::Display for TransitionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TransitionError::Illegal { from, to } => {
-                write!(f, "transition illégale: {from} -> {to}")
+                write!(f, "illegal transition: {from} -> {to}")
             }
-            TransitionError::Terminal { from } => write!(f, "état terminal: {from}"),
+            TransitionError::Terminal { from } => write!(f, "terminal state: {from}"),
         }
     }
 }
@@ -25,7 +25,7 @@ impl std::fmt::Display for TransitionError {
 impl std::error::Error for TransitionError {}
 
 impl MissionState {
-    /// Phase courante (pour Paused/Blocked/Cancelled : la phase conservée).
+    /// Current phase (for Paused/Blocked/Cancelled: the preserved phase).
     pub fn phase(&self) -> MissionPhase {
         match self {
             MissionState::Ask => MissionPhase::Ask,
@@ -42,7 +42,7 @@ impl MissionState {
         matches!(self, MissionState::Verified | MissionState::Cancelled(_))
     }
 
-    /// En cours d'exécution (et non suspendu, bloqué, annulé ou terminé).
+    /// Currently executing (not paused, blocked, cancelled or finished).
     pub fn is_active(&self) -> bool {
         matches!(
             self,
@@ -60,20 +60,20 @@ impl TicketState {
     }
 }
 
-/// Le mode Code est-il soumis à l'invariant Ask → Itemize ? Non : aucune
-/// création automatique de ticket (spec §1).
+/// Is Code mode subject to the Ask → Itemize invariant? No: no
+/// automatic ticket creation (spec §1).
 pub fn mode_requires_contract(mode: MissionMode) -> bool {
     matches!(mode, MissionMode::Aidv)
 }
 
-/// Une écriture dans le dépôt n'est possible qu'en phase Do active.
-/// Ask est en lecture seule ; Verify est en lecture seule ; tout état non-actif
-/// (pause, blocage, annulation, terminé) interdit les écritures.
+/// A write in the repository is only possible in an active Do phase.
+/// Ask is read-only; Verify is read-only; any inactive state
+/// (paused, blocked, cancelled, finished) forbids writes.
 pub fn writes_allowed(state: &MissionState) -> bool {
     matches!(state, MissionState::Do)
 }
 
-/// Vérifie une transition de mission. Retourne `Ok(())` si elle est légale.
+/// Checks a mission transition. Returns `Ok(())` if it is legal.
 pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Result<(), TransitionError> {
     if from == to {
         return Err(TransitionError::Illegal {
@@ -145,7 +145,7 @@ pub fn check_mission_transition(from: &MissionState, to: &MissionState) -> Resul
     }
 }
 
-/// État actif correspondant à une phase de reprise.
+/// Active state corresponding to a resume phase.
 fn phase_state(p: MissionPhase) -> MissionState {
     match p {
         MissionPhase::Ask => MissionState::Ask,
@@ -156,7 +156,7 @@ fn phase_state(p: MissionPhase) -> MissionState {
     }
 }
 
-/// Vérifie une transition de ticket.
+/// Checks a ticket transition.
 pub fn check_ticket_transition(from: &TicketState, to: &TicketState) -> Result<(), TransitionError> {
     if from == to {
         return Err(TransitionError::Illegal {
@@ -246,9 +246,9 @@ mod tests {
         let paused = MissionState::Paused(MissionPhase::Do);
         assert!(check_mission_transition(&MissionState::Do, &paused).is_ok());
         assert!(check_mission_transition(&paused, &MissionState::Do).is_ok());
-        // Reprendre dans la mauvaise phase est illégal.
+        // Resuming in the wrong phase is illegal.
         assert!(check_mission_transition(&paused, &MissionState::Itemize).is_err());
-        // Pause pendant un état déjà suspendu : illégal.
+        // Pausing while already suspended: illegal.
         assert!(check_mission_transition(&paused, &paused).is_err());
     }
 
@@ -279,9 +279,9 @@ mod tests {
         assert!(check_ticket_transition(&TicketState::Running, &TicketState::Checking).is_ok());
         assert!(check_ticket_transition(&TicketState::Checking, &TicketState::Accepted).is_ok());
         assert!(check_ticket_transition(&TicketState::Accepted, &TicketState::Integrated).is_ok());
-        // Échec de vérification : retour à Ready.
+        // Verification failure: back to Ready.
         assert!(check_ticket_transition(&TicketState::Checking, &TicketState::Ready).is_ok());
-        // Échec d'intégration : retour à Ready (recette §7).
+        // Integration failure: back to Ready (§7 acceptance).
         assert!(check_ticket_transition(&TicketState::Accepted, &TicketState::Ready).is_ok());
     }
 

@@ -1,7 +1,7 @@
-//! Tests d'intégration de `pico_tools::git_ops`.
+//! Integration tests for `pico_tools::git_ops`.
 //!
-//! Chaque test travaille dans un `tempfile::tempdir()` : le dépôt de travail
-//! réel n'est jamais touché.
+//! Each test works in a `tempfile::tempdir()`: the real working repository
+//! is never touched.
 
 use std::fs;
 use std::path::Path;
@@ -9,23 +9,23 @@ use std::process::Command;
 
 use pico_tools::git_ops::{validate_branch_name, GitOpError, GitWorkspace, GitWriteConfig};
 
-/// Initialise un dépôt de test isolé avec une branche `main`, une identité
-/// locale et un commit initial contenant `README.md`.
+/// Initializes an isolated test repository with a `main` branch, a local
+/// identity and an initial commit containing `README.md`.
 fn git_init(dir: &Path) {
     let run = |args: &[&str]| {
         let output = Command::new("git")
             .arg("-C")
             .arg(dir)
             .args(args)
-            // Isole les tests de la configuration globale de la machine.
+            // Isolates tests from the machine's global configuration.
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
-            .expect("git exécutable");
+            .expect("git executable");
         assert!(
             output.status.success(),
-            "git {:?} a échoué : {}",
+            "git {:?} failed: {}",
             args,
             String::from_utf8_lossy(&output.stderr)
         );
@@ -58,7 +58,7 @@ fn validate_branch_name_accepts_valid_names() {
     ] {
         assert!(
             validate_branch_name(name).is_ok(),
-            "nom valide refusé : {name}"
+            "valid name rejected: {name}"
         );
     }
 }
@@ -88,10 +88,10 @@ fn validate_branch_name_rejects_invalid_names() {
     for name in invalid {
         match validate_branch_name(name) {
             Err(GitOpError::Refused(_)) => {}
-            other => panic!("nom invalide {name:?} accepté : {other:?}"),
+            other => panic!("invalid name {name:?} accepted: {other:?}"),
         }
     }
-    // Limite de 200 octets : 200 accepté, 201 refusé.
+    // 200-byte limit: 200 accepted, 201 rejected.
     assert!(validate_branch_name(&"a".repeat(200)).is_ok());
     assert!(matches!(
         validate_branch_name(&"a".repeat(201)),
@@ -116,7 +116,7 @@ fn head_sha_is_hex_and_changes_after_commit() {
     let ws = workspace(repo.path());
 
     let before = ws.head_sha().unwrap();
-    assert!(is_full_sha(&before), "SHA inattendu : {before}");
+    assert!(is_full_sha(&before), "unexpected SHA: {before}");
 
     fs::write(repo.path().join("new.txt"), "nouveau\n").unwrap();
     let after = ws.commit_all("ajout new.txt").unwrap();
@@ -164,7 +164,7 @@ fn create_branch_fails_when_branch_exists() {
     let err = ws.create_branch("feature/x", None).unwrap_err();
     assert!(
         matches!(err, GitOpError::Command { .. }),
-        "erreur attendue Command, obtenu {err:?}"
+        "expected Command error, got {err:?}"
     );
 }
 
@@ -186,7 +186,7 @@ fn create_branch_from_explicit_start_point() {
         Some("depuis-base".to_string())
     );
     assert_eq!(ws.head_sha().unwrap(), base);
-    // Le checkout de la nouvelle branche ne contient pas le commit exclu.
+    // The new branch checkout does not contain the excluded commit.
     assert!(!repo.path().join("seconde.txt").exists());
 }
 
@@ -219,10 +219,10 @@ fn commit_all_refuses_empty_or_blank_message() {
     for message in ["", "   ", "\n\t"] {
         match ws.commit_all(message) {
             Err(GitOpError::Refused(_)) => {}
-            other => panic!("message {message:?} non refusé : {other:?}"),
+            other => panic!("message {message:?} not rejected: {other:?}"),
         }
     }
-    // Rien n'a été commité.
+    // Nothing was committed.
     assert!(!ws.is_clean().unwrap());
 }
 
@@ -235,7 +235,7 @@ fn commit_all_fails_when_nothing_to_commit() {
     let err = ws.commit_all("vide").unwrap_err();
     assert!(
         matches!(err, GitOpError::Command { .. }),
-        "erreur attendue Command, obtenu {err:?}"
+        "expected Command error, got {err:?}"
     );
 }
 
@@ -285,7 +285,7 @@ fn add_worktree_refuses_existing_path() {
     fs::create_dir(&existing).unwrap();
     match ws.add_worktree(&existing, "feature/existe", None) {
         Err(GitOpError::Refused(_)) => {}
-        other => panic!("chemin existant non refusé : {other:?}"),
+        other => panic!("existing path not rejected: {other:?}"),
     }
 }
 
@@ -300,7 +300,7 @@ fn add_worktree_refuses_invalid_branch() {
     for branch in ["", "bad..branch", "-option", "HEAD", "a//b"] {
         match ws.add_worktree(&wt, branch, None) {
             Err(GitOpError::Refused(_)) => {}
-            other => panic!("branche {branch:?} non refusée : {other:?}"),
+            other => panic!("branch {branch:?} not rejected: {other:?}"),
         }
     }
     assert!(!wt.exists());
@@ -329,6 +329,6 @@ fn head_sha_outside_repository_is_not_a_repo() {
 
     match ws.head_sha() {
         Err(GitOpError::NotARepo(path)) => assert_eq!(path, ws.root()),
-        other => panic!("erreur attendue NotARepo, obtenu {other:?}"),
+        other => panic!("expected NotARepo error, got {other:?}"),
     }
 }

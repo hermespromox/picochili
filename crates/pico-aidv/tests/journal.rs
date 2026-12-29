@@ -1,4 +1,4 @@
-//! Tests d'intégration du journal d'événements AIDV.
+//! Integration tests for the AIDV event journal.
 
 use pico_aidv::journal::{
     append_event, next_sequence, replay, AppendError, AppendOutcome, ReplayError,
@@ -93,8 +93,8 @@ fn preuve(id: &str, revision: u32, ticket_id: Option<&str>) -> Evidence {
     }
 }
 
-/// Journal nominal complet :
-/// Ask → Itemize → contrat rev1 → tickets → Do → preuve → Verify → Verified.
+/// Complete nominal journal:
+/// Ask → Itemize → contract rev1 → tickets → Do → evidence → Verify → Verified.
 fn journal_nominal() -> Vec<Event> {
     let mut ticket_ouvert = ticket("T01", TicketState::Open);
     ticket_ouvert.external_ref = Some("issue#41".to_string());
@@ -122,7 +122,7 @@ fn journal_nominal() -> Vec<Event> {
 #[test]
 fn mission_nominale_complete_rejoue_correctement() {
     let events = journal_nominal();
-    let rec = replay(&events).expect("le journal nominal doit être valide");
+    let rec = replay(&events).expect("the nominal journal must be valid");
 
     assert_eq!(rec.id, MISSION);
     assert_eq!(rec.repo, "picohermes");
@@ -145,11 +145,11 @@ fn mission_nominale_complete_rejoue_correctement() {
 #[test]
 fn rejouer_deux_fois_produit_le_meme_record() {
     let events = journal_nominal();
-    let rec1 = replay(&events).expect("premier rejeu");
-    let rec2 = replay(&events).expect("second rejeu");
+    let rec1 = replay(&events).expect("first replay");
+    let rec2 = replay(&events).expect("second replay");
     assert_eq!(rec1, rec2);
 
-    // Même propriété après ajout d'un événement d'effet externe.
+    // Same property after adding an external-effect event.
     let mut events_apres = events.clone();
     let outcome = append_event(
         &mut events_apres,
@@ -163,10 +163,10 @@ fn rejouer_deux_fois_produit_le_meme_record() {
             "op-10",
         ),
     )
-    .expect("append valide");
+    .expect("valid append");
     assert_eq!(outcome, AppendOutcome::Appended);
-    let rec_a = replay(&events_apres).expect("rejeu après append");
-    let rec_b = replay(&events_apres).expect("second rejeu après append");
+    let rec_a = replay(&events_apres).expect("replay after append");
+    let rec_b = replay(&events_apres).expect("second replay after append");
     assert_eq!(rec_a, rec_b);
     assert_eq!(rec_a.last_sequence, 10);
     assert_eq!(rec_a.applied_ops, vec!["op-10".to_string()]);
@@ -180,7 +180,7 @@ fn replay_journal_vide_renvoie_empty_journal() {
 #[test]
 fn trou_de_sequence_detecte() {
     let mut events = journal_nominal();
-    events[2].sequence = 4; // séquence 3 absente
+    events[2].sequence = 4; // sequence 3 missing
     assert_eq!(
         replay(&events),
         Err(ReplayError::SequenceOutOfOrder {
@@ -209,7 +209,7 @@ fn premiere_transition_illegale_refusee() {
         evt(1, creation()),
         evt(2, transition(MissionState::Verified)),
     ];
-    let err = replay(&events).expect_err("Ask → Verified doit être illégal");
+    let err = replay(&events).expect_err("Ask → Verified must be illegal");
     assert_eq!(
         err,
         ReplayError::IllegalTransition(TransitionError::Illegal {
@@ -222,14 +222,14 @@ fn premiere_transition_illegale_refusee() {
 #[test]
 fn mission_created_en_position_deux_est_refuse() {
     let events = vec![evt(1, creation()), evt(2, creation())];
-    let err = replay(&events).expect_err("MissionCreated hors position 1");
+    let err = replay(&events).expect_err("MissionCreated outside position 1");
     assert!(matches!(err, ReplayError::Protocol(_)));
 }
 
 #[test]
 fn premier_evenement_non_creation_est_refuse() {
     let events = vec![evt(1, transition(MissionState::Itemize))];
-    let err = replay(&events).expect_err("le premier événement doit créer la mission");
+    let err = replay(&events).expect_err("the first event must create the mission");
     assert!(matches!(err, ReplayError::Protocol(_)));
 }
 
@@ -281,8 +281,8 @@ fn contrat_rev1_puis_rev2_est_accepte() {
             contract: contrat(MISSION, 2),
         }),
     ];
-    let rec = replay(&events).expect("rev1 puis rev2 est valide");
-    let contract = rec.contract.expect("contrat présent");
+    let rec = replay(&events).expect("rev1 then rev2 is valid");
+    let contract = rec.contract.expect("contract present");
     assert_eq!(contract.revision, 2);
     assert_eq!(contract.goal, "objectif rev2");
 }
@@ -332,7 +332,7 @@ fn preuve_sans_contrat_refusee() {
             evidence: preuve("E1", 1, None),
         }),
     ];
-    let err = replay(&events).expect_err("preuve sans contrat");
+    let err = replay(&events).expect_err("evidence without contract");
     assert!(matches!(err, ReplayError::Protocol(_)));
 }
 
@@ -384,7 +384,7 @@ fn ticket_planned_vers_open_accepte() {
             ticket: ticket("T01", TicketState::Open),
         }),
     ];
-    let rec = replay(&events).expect("Planned → Open est légal");
+    let rec = replay(&events).expect("Planned → Open is legal");
     assert_eq!(rec.tickets.len(), 1);
     assert_eq!(rec.tickets[0].state, TicketState::Open);
 }
@@ -400,7 +400,7 @@ fn ticket_planned_vers_running_refuse() {
             ticket: ticket("T01", TicketState::Running),
         }),
     ];
-    let err = replay(&events).expect_err("Planned → Running est illégal");
+    let err = replay(&events).expect_err("Planned → Running is illegal");
     assert!(matches!(
         err,
         ReplayError::IllegalTransition(TransitionError::Illegal { .. })
@@ -491,7 +491,7 @@ fn append_operation_id_duplique_ignore_sans_mutation() {
     assert_eq!(events, avant);
     assert_eq!(events.len(), 2);
 
-    // Un nouvel operation_id avec la bonne séquence est accepté.
+    // A new operation_id with the correct sequence is accepted.
     let resultat = append_event(
         &mut events,
         avec_op(
@@ -549,7 +549,7 @@ fn replay_doublon_operation_id_externe_est_ignore() {
             "op-confirme",
         ),
     ];
-    let rec = replay(&events).expect("le doublon doit être ignoré");
+    let rec = replay(&events).expect("the duplicate must be ignored");
     assert_eq!(
         rec.applied_ops,
         vec!["op-confirme".to_string(), "op-issue".to_string()]
@@ -559,8 +559,8 @@ fn replay_doublon_operation_id_externe_est_ignore() {
 
 #[test]
 fn replay_doublon_operation_id_ticket_est_ignore() {
-    // Le second événement porte le même operation_id et une transition qui
-    // serait illégale s'il était appliqué : il doit être ignoré.
+    // The second event carries the same operation_id and a transition that
+    // would be illegal if applied: it must be ignored.
     let events = vec![
         evt(1, creation()),
         avec_op(
@@ -582,7 +582,7 @@ fn replay_doublon_operation_id_ticket_est_ignore() {
             "op-upsert",
         ),
     ];
-    let rec = replay(&events).expect("le second événement doit être ignoré");
+    let rec = replay(&events).expect("the second event must be ignored");
     assert_eq!(rec.tickets.len(), 1);
     assert_eq!(rec.tickets[0].state, TicketState::Planned);
     assert_eq!(rec.applied_ops, vec!["op-upsert".to_string()]);

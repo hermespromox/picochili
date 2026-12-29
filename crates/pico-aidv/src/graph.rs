@@ -1,18 +1,18 @@
-//! Validation du graphe de tickets (phase Itemize, barrière avant Do) et
-//! calcul de l'ordre d'exécution.
+//! Ticket graph validation (Itemize phase, gate before Do) and
+//! execution order computation.
 //!
-//! Règles de la spec (§3 Itemize « Barrière avant Do ») :
-//! - graphe sans cycle ;
-//! - toutes les dépendances doivent désigner des tickets existants ;
-//! - pas de ticket en double (id unique) ;
-//! - chaque critère AC-XX du contrat est couvert par au moins un ticket ;
-//! - chaque `criteria_ids` d'un ticket doit exister dans le contrat.
+//! Spec rules (§3 Itemize "Gate before Do"):
+//! - acyclic graph;
+//! - all dependencies must refer to existing tickets;
+//! - no duplicate ticket (unique id);
+//! - every AC-XX criterion of the contract is covered by at least one ticket;
+//! - every `criteria_ids` of a ticket must exist in the contract.
 //!
-//! Toutes les fonctions sont pures et déterministes : pour un même entrant,
-//! elles retournent le même résultat, dans le même ordre (tri par id en
-//! départage). Les erreurs sont elles aussi canoniques : quand plusieurs
-//! violations coexistent, la plus prioritaire est choisie selon un ordre
-//! indépendant de l'ordre d'entrée des tickets.
+//! All functions are pure and deterministic: for the same input,
+//! they return the same result, in the same order (id sort as
+//! tie-breaker). Errors are also canonical: when several violations
+//! coexist, the highest-priority one is chosen according to an order
+//! independent of the ticket input order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +24,7 @@ pub enum GraphError {
     UnknownDependency { ticket: TicketId, dependency: TicketId },
     Cycle(Vec<TicketId>),
     UnknownCriterion { ticket: TicketId, criterion: CriteriaId },
-    /// Critères du contrat qu'aucun ticket ne couvre (ticket soumis au contrat).
+    /// Contract criteria that no ticket covers (ticket subject to the contract).
     UncoveredCriteria(Vec<CriteriaId>),
 }
 
@@ -35,7 +35,7 @@ impl std::fmt::Display for GraphError {
 }
 impl std::error::Error for GraphError {}
 
-/// Premier id de ticket dupliqué (le plus petit lexicographiquement).
+/// First duplicated ticket id (lexicographically smallest).
 fn duplicate_ticket_id(tickets: &[Ticket]) -> Option<TicketId> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for ticket in tickets {
@@ -47,7 +47,7 @@ fn duplicate_ticket_id(tickets: &[Ticket]) -> Option<TicketId> {
         .map(|(id, _)| id.to_string())
 }
 
-/// Première dépendance inconnue, triée par (id de ticket, id de dépendance).
+/// First unknown dependency, sorted by (ticket id, dependency id).
 fn first_unknown_dependency(
     tickets: &[Ticket],
     existing: &BTreeSet<&str>,
@@ -65,11 +65,11 @@ fn first_unknown_dependency(
     None
 }
 
-/// Ensemble trié des tickets appartenant à au moins un cycle.
+/// Sorted set of tickets belonging to at least one cycle.
 ///
-/// Un nœud est cyclique s'il peut se rejoindre lui-même en suivant au moins
-/// une arête de dépendance. Seuls les nœuds réellement dans un cycle sont
-/// rapportés : un ticket qui dépend d'un cycle sans en faire partie est exclu.
+/// A node is cyclic if it can reach itself by following at least
+/// one dependency edge. Only nodes actually in a cycle are
+/// reported: a ticket that depends on a cycle without being part of it is excluded.
 fn cyclic_ticket_ids(tickets: &[Ticket]) -> Vec<TicketId> {
     let ids: BTreeSet<&str> = tickets.iter().map(|t| t.id.as_str()).collect();
     let mut adjacency: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -105,13 +105,13 @@ fn cyclic_ticket_ids(tickets: &[Ticket]) -> Vec<TicketId> {
     cyclic.into_iter().map(str::to_string).collect()
 }
 
-/// Valide uniquement les dépendances : doublons, dépendances inconnues,
-/// cycles. Ne regarde pas le contrat.
+/// Validates dependencies only: duplicates, unknown dependencies,
+/// cycles. Does not look at the contract.
 ///
-/// Priorité des erreurs (canonique, indépendante de l'ordre d'entrée) :
-/// 1. `DuplicateTicket(id)` pour le plus petit id dupliqué ;
-/// 2. `UnknownDependency` pour le plus petit couple (ticket, dépendance) ;
-/// 3. `Cycle(ids)` avec la liste triée des tickets participant à un cycle.
+/// Error priority (canonical, independent of input order):
+/// 1. `DuplicateTicket(id)` for the smallest duplicated id;
+/// 2. `UnknownDependency` for the smallest (ticket, dependency) pair;
+/// 3. `Cycle(ids)` with the sorted list of tickets participating in a cycle.
 pub fn validate_dependencies(tickets: &[Ticket]) -> Result<(), GraphError> {
     if let Some(id) = duplicate_ticket_id(tickets) {
         return Err(GraphError::DuplicateTicket(id));
@@ -130,13 +130,13 @@ pub fn validate_dependencies(tickets: &[Ticket]) -> Result<(), GraphError> {
     Ok(())
 }
 
-/// Barrière complète d'Itemize : dépendances valides + couverture des critères.
+/// Full Itemize gate: valid dependencies + criteria coverage.
 ///
-/// Priorité des erreurs : d'abord les erreurs de dépendances de
-/// [`validate_dependencies`] (doublon, puis dépendance inconnue, puis cycle),
-/// ensuite `UnknownCriterion` pour le plus petit couple (ticket, critère
-/// inconnu), enfin `UncoveredCriteria` avec la liste triée des critères du
-/// contrat qu'aucun ticket ne couvre.
+/// Error priority: first the dependency errors from
+/// [`validate_dependencies`] (duplicate, then unknown dependency, then cycle),
+/// then `UnknownCriterion` for the smallest (ticket, unknown criterion) pair,
+/// finally `UncoveredCriteria` with the sorted list of contract criteria
+/// that no ticket covers.
 pub fn validate_graph(tickets: &[Ticket], contract: &Contract) -> Result<(), GraphError> {
     validate_dependencies(tickets)?;
 
@@ -164,13 +164,13 @@ pub fn validate_graph(tickets: &[Ticket], contract: &Contract) -> Result<(), Gra
     Ok(())
 }
 
-/// Tri topologique déterministe par Kahn sur des tickets d'ids uniques.
+/// Deterministic Kahn topological sort on tickets with unique ids.
 ///
-/// `break_cycles` à `true` produit un ordre total déterministe même en
-/// présence d'un cycle ou de dépendances inconnues (les nœuds bloqués sont
-/// émis par id croissant une fois les nœuds disponibles épuisés). Utilisé
-/// pour l'ordonnancement de [`ready_tickets`], qui ne doit jamais paniquer sur
-/// un graphe invalide.
+/// `break_cycles` at `true` produces a deterministic total order even in
+/// the presence of a cycle or unknown dependencies (blocked nodes are
+/// emitted by increasing id once available nodes are exhausted). Used
+/// for ordering [`ready_tickets`], which must never panic on
+/// an invalid graph.
 fn kahn_order_unique(
     unique: &BTreeMap<&str, &Ticket>,
     break_cycles: bool,
@@ -234,12 +234,12 @@ fn kahn_order_unique(
     order
 }
 
-/// Ordre d'exécution topologique déterministe (dépendances avant dépendants).
-/// Retourne `GraphError::Cycle` si le graphe en contient un.
+/// Deterministic topological execution order (dependencies before dependents).
+/// Returns `GraphError::Cycle` if the graph contains one.
 ///
-/// `validate_dependencies` est appliquée d'abord : un doublon ou une
-/// dépendance inconnue retourne l'erreur correspondante. À chaque étape, le
-/// nœud disponible dont l'id est le plus petit est émis (tri par id).
+/// `validate_dependencies` is applied first: a duplicate or an
+/// unknown dependency returns the corresponding error. At each step, the
+/// available node with the smallest id is emitted (id sort).
 pub fn topological_order(tickets: &[Ticket]) -> Result<Vec<TicketId>, GraphError> {
     validate_dependencies(tickets)?;
     let unique: BTreeMap<&str, &Ticket> =
@@ -252,13 +252,13 @@ pub fn topological_order(tickets: &[Ticket]) -> Result<Vec<TicketId>, GraphError
     Ok(order)
 }
 
-/// Tickets exécutables maintenant : état `Planned` ou `Open`, et toutes les
-/// dépendances dans l'état `Integrated`. Retour trié par ordre topologique
-/// puis par id.
+/// Tickets executable now: state `Planned` or `Open`, and all
+/// dependencies in state `Integrated`. Returned sorted by topological order
+/// then by id.
 ///
-/// Une dépendance inconnue rend le ticket non prêt. Les tickets en doublon
-/// sont considérés une seule fois (première occurrence retenue) ; la fonction
-/// ne panique jamais, même sur un graphe invalide ou cyclique.
+/// An unknown dependency makes the ticket not ready. Duplicate tickets
+/// are considered only once (first occurrence kept); the function
+/// never panics, even on an invalid or cyclic graph.
 pub fn ready_tickets(tickets: &[Ticket]) -> Vec<TicketId> {
     let mut unique: BTreeMap<&str, &Ticket> = BTreeMap::new();
     for ticket in tickets {
@@ -296,7 +296,7 @@ pub fn ready_tickets(tickets: &[Ticket]) -> Vec<TicketId> {
     candidates.into_iter().map(str::to_string).collect()
 }
 
-/// Critères du contrat qu'aucun ticket ne couvre (liste triée d'identifiants).
+/// Contract criteria that no ticket covers (sorted list of identifiers).
 pub fn uncovered_criteria(tickets: &[Ticket], contract: &Contract) -> Vec<CriteriaId> {
     let covered: BTreeSet<&str> = tickets
         .iter()

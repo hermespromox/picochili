@@ -1,17 +1,16 @@
-//! Moteur déterministe du protocole AIDV (Ask → Itemize → Do → Verify).
+//! Deterministic AIDV protocol engine (Ask → Itemize → Do → Verify).
 //!
-//! Cette crate ne fait AUCUN appel réseau, ne lit pas d'horloge et ne parle à
-//! aucun modèle : elle ne contient que des contrats de données, des transitions
-//! d'états vérifiables et les décisions associées. Tout le reste (canaux,
-//! sous-agents, exécution) vit dans les autres crates du workspace et appelle
-//! ce moteur.
+//! This crate makes NO network calls, does not read a clock and does not talk
+//! to any model: it only contains data contracts, verifiable state transitions
+//! and the associated decisions. Everything else (channels, sub-agents,
+//! execution) lives in the other crates of the workspace and calls this engine.
 //!
-//! Invariants centraux (spec RFC PicoChili AIDV v1.0) :
-//! - aucune écriture projet tant que le contrat n'est pas répondu (Ask) ;
-//! - l'Itemize n'est franchi qu'avec un graphe valide et chaque critère couvert ;
-//! - une preuve est liée à (révision de contrat, SHA du candidat, check) ;
-//! - toute modification du candidat invalide les preuves finales ;
-//! - le journal est la source de vérité : le rejouer donne le même état.
+//! Core invariants (PicoChili AIDV RFC spec v1.0):
+//! - no project write until the contract has been answered (Ask);
+//! - Itemize is only crossed with a valid graph and every criterion covered;
+//! - evidence is tied to (contract revision, candidate SHA, check);
+//! - any candidate modification invalidates final evidence;
+//! - the journal is the source of truth: replaying it yields the same state.
 
 #![forbid(unsafe_code)]
 

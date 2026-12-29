@@ -1,11 +1,11 @@
-//! Exécuteur isolé des commandes de dépôt (spec §5 « Permissions et
-//! isolation ») : réseau coupé, système de fichiers en lecture seule sauf le
-//! worktree, environnement vidé, timeout + sortie bornée, et **fail-closed** :
-//! si l'isolation n'est pas disponible, le lancement est refusé
+//! Isolated executor for repository commands (spec §5 "Permissions and
+//! isolation"): network cut, read-only filesystem except the
+//! worktree, cleared environment, timeout + bounded output, and **fail-closed**:
+//! if isolation is unavailable, launch is refused
 //! (`SandboxError::Unavailable`).
 //!
-//! Backend v1 : bubblewrap (`bwrap`). La sonde et l'exécution partagent le
-//! même chemin : mêmes briques `--ro-bind / /`, `--bind workdir workdir`,
+//! v1 backend: bubblewrap (`bwrap`). Probe and execution share the
+//! same path: same flags `--ro-bind / /`, `--bind workdir workdir`,
 //! `--unshare-net`, `--unshare-pid`, `--clearenv`, `--die-with-parent`.
 
 use std::env;
@@ -20,14 +20,14 @@ use std::time::{Duration, Instant};
 
 use crate::terminal::TRUNCATION_MARKER;
 
-/// Timeout court de la sonde d'isolation.
+/// Short timeout for the isolation probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Taille maximale de la sortie conservée par la sonde (diagnostic).
+/// Maximum output size kept by the probe (diagnostic).
 const PROBE_OUTPUT_CAP: usize = 4 * 1024;
-/// Chemins usuels de `bwrap` si `PATH` ne le contient pas.
+/// Usual `bwrap` paths if `PATH` does not contain it.
 const BWRAP_FALLBACK_PATHS: [&str; 2] = ["/usr/bin/bwrap", "/bin/bwrap"];
 
-/// Configuration d'exécution isolée.
+/// Isolated execution configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxConfig {
     pub timeout_secs: u64,
@@ -43,14 +43,14 @@ impl Default for SandboxConfig {
     }
 }
 
-/// Résultat de la sonde d'isolation.
+/// Isolation probe result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxProbe {
     pub available: bool,
     pub detail: String,
 }
 
-/// Sortie bornée d'une commande isolée.
+/// Bounded output of an isolated command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxOutput {
     pub exit_code: Option<i32>,
@@ -62,11 +62,11 @@ pub struct SandboxOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxError {
-    /// Isolation indisponible → l'opération doit être bloquée (fail closed).
+    /// Isolation unavailable → the operation must be blocked (fail closed).
     Unavailable(String),
-    /// Workdir inexistant ou non répertoire.
+    /// Workdir missing or not a directory.
     InvalidWorkdir(String),
-    /// Impossible de lancer le backend.
+    /// Unable to launch the backend.
     Spawn(String),
 }
 
@@ -77,13 +77,13 @@ impl std::fmt::Display for SandboxError {
 }
 impl std::error::Error for SandboxError {}
 
-/// Sonde : `bwrap` doit exister ET réussir un lancement trivial
+/// Probe: `bwrap` must exist AND succeed at a trivial launch
 /// (`--ro-bind / / --dev /dev --proc /proc --unshare-net --clearenv` + `/bin/true`).
 pub fn probe_sandbox() -> SandboxProbe {
     probe_internal().0
 }
 
-/// Cherche `bwrap` dans le `PATH` du processus puis aux emplacements usuels.
+/// Looks for `bwrap` in the process `PATH` then in the usual locations.
 fn find_bwrap() -> Option<PathBuf> {
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
@@ -109,14 +109,14 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Sonde interne qui retourne aussi le chemin du binaire `bwrap` trouvé,
-/// afin que l'exécution utilise exactement le backend testé.
+/// Internal probe that also returns the path of the found `bwrap` binary,
+/// so execution uses exactly the tested backend.
 fn probe_internal() -> (SandboxProbe, Option<PathBuf>) {
     let Some(bwrap) = find_bwrap() else {
         return (
             SandboxProbe {
                 available: false,
-                detail: "bwrap introuvable (PATH, /usr/bin/bwrap, /bin/bwrap)".to_string(),
+                detail: "bwrap not found (PATH, /usr/bin/bwrap, /bin/bwrap)".to_string(),
             },
             None,
         );
@@ -142,19 +142,19 @@ fn probe_internal() -> (SandboxProbe, Option<PathBuf>) {
         Ok(raw) if !raw.timed_out && raw.exit_code == Some(0) => (
             SandboxProbe {
                 available: true,
-                detail: format!("bwrap opérationnel ({})", bwrap.display()),
+                detail: format!("bwrap operational ({})", bwrap.display()),
             },
             Some(bwrap),
         ),
         Ok(raw) => {
             let detail = if raw.timed_out {
-                format!("sonde bwrap expirée après {}s", PROBE_TIMEOUT.as_secs())
+                format!("bwrap probe timed out after {}s", PROBE_TIMEOUT.as_secs())
             } else {
                 let stderr = raw.stderr.trim();
                 if stderr.is_empty() {
-                    format!("sonde bwrap échouée (code {:?})", raw.exit_code)
+                    format!("bwrap probe failed (code {:?})", raw.exit_code)
                 } else {
-                    format!("sonde bwrap échouée (code {:?}) : {stderr}", raw.exit_code)
+                    format!("bwrap probe failed (code {:?}): {stderr}", raw.exit_code)
                 }
             };
             (
@@ -168,41 +168,41 @@ fn probe_internal() -> (SandboxProbe, Option<PathBuf>) {
         Err(err) => (
             SandboxProbe {
                 available: false,
-                detail: format!("lancement de bwrap impossible : {err}"),
+                detail: format!("unable to launch bwrap: {err}"),
             },
             None,
         ),
     }
 }
 
-/// Lance `argv` dans `workdir` sous isolation bubblewrap :
-/// - racine en lecture seule (`--ro-bind / /`), `workdir` en lecture-écriture
+/// Runs `argv` in `workdir` under bubblewrap isolation:
+/// - read-only root (`--ro-bind / /`), read-write `workdir`
 ///   (`--bind <workdir> <workdir>`), `--dev /dev --proc /proc`,
-///   `--unshare-net`, `--unshare-pid`, `--die-with-parent` ;
-/// - `--clearenv` puis seuls PATH=/usr/bin:/bin, HOME=<workdir> et
-///   `extra_env` sont posés (`--setenv k v`) ;
-/// - `--chdir <workdir>` puis `-- <argv...>` ; aucun shell ;
-/// - timeout dur (kill du bwrap ; ses enfants meurent avec lui) et stdout /
-///   stderr bornés à `max_output_bytes`.
-/// Si la sonde échoue : `SandboxError::Unavailable`.
+///   `--unshare-net`, `--unshare-pid`, `--die-with-parent`;
+/// - `--clearenv` then only PATH=/usr/bin:/bin, HOME=<workdir> and
+///   `extra_env` are set (`--setenv k v`);
+/// - `--chdir <workdir>` then `-- <argv...>`; no shell;
+/// - hard timeout (kill bwrap; its children die with it) and stdout /
+///   stderr bounded to `max_output_bytes`.
+/// If the probe fails: `SandboxError::Unavailable`.
 pub fn run_isolated(
     workdir: &Path,
     argv: &[String],
     extra_env: &[(String, String)],
     config: &SandboxConfig,
 ) -> Result<SandboxOutput, SandboxError> {
-    // (a) argv exploitable : programme non vide.
+    // (a) usable argv: non-empty program.
     let Some(program) = argv.first() else {
         return Err(SandboxError::Spawn(
-            "argv vide : aucun programme à exécuter".to_string(),
+            "empty argv: no program to execute".to_string(),
         ));
     };
     if program.is_empty() {
         return Err(SandboxError::Spawn(
-            "argv[0] vide : programme manquant".to_string(),
+            "empty argv[0]: missing program".to_string(),
         ));
     }
-    // (b) workdir existant et répertoire.
+    // (b) workdir exists and is a directory.
     let meta = fs::metadata(workdir).map_err(|err| {
         SandboxError::InvalidWorkdir(format!(
             "workdir inaccessible ({}): {err}",
@@ -211,18 +211,18 @@ pub fn run_isolated(
     })?;
     if !meta.is_dir() {
         return Err(SandboxError::InvalidWorkdir(format!(
-            "workdir n'est pas un répertoire : {}",
+            "workdir is not a directory: {}",
             workdir.display()
         )));
     }
-    // (c) fail-closed : sans isolation vérifiée, on refuse de lancer.
+    // (c) fail-closed: without verified isolation, we refuse to launch.
     let (probe, bwrap_path) = probe_internal();
     if !probe.available {
         return Err(SandboxError::Unavailable(probe.detail));
     }
     let bwrap = bwrap_path.ok_or_else(|| SandboxError::Unavailable(probe.detail))?;
 
-    // (d) construction de l'argv bubblewrap (aucun shell, args littéraux).
+    // (d) bubblewrap argv construction (no shell, literal args).
     let workdir_os = workdir.as_os_str().to_os_string();
     let mut args: Vec<OsString> = vec![
         OsString::from("--ro-bind"),
@@ -236,8 +236,8 @@ pub fn run_isolated(
         workdir_os.clone(),
         workdir_os.clone(),
         OsString::from("--unshare-net"),
-        // Namespace PID : nécessaire pour que `--die-with-parent` termine
-        // réellement le processus sandboxé quand bwrap est tué au deadline.
+        // PID namespace: needed so `--die-with-parent` actually terminates
+        // the sandboxed process when bwrap is killed at the deadline.
         OsString::from("--unshare-pid"),
         OsString::from("--die-with-parent"),
         OsString::from("--clearenv"),
@@ -260,7 +260,7 @@ pub fn run_isolated(
         args.push(OsString::from(arg));
     }
 
-    // (e) spawn + lecture bornée + deadline dur.
+    // (e) spawn + bounded read + hard deadline.
     let mut command = Command::new(&bwrap);
     command.args(&args);
     let raw = spawn_bounded(
@@ -270,7 +270,7 @@ pub fn run_isolated(
     )
     .map_err(SandboxError::Spawn)?;
 
-    // (f) résultat borné et décodé lossy.
+    // (f) bounded and lossy-decoded result.
     Ok(SandboxOutput {
         exit_code: raw.exit_code,
         stdout: raw.stdout,
@@ -288,10 +288,10 @@ struct RawOutput {
     truncated: bool,
 }
 
-/// Duplicata du motif `devtools::run_owned` : lance `command` sans shell,
-/// stdin nul, stdout/stderr pipés et lus dans des threads bornés, puis tue
-/// uniquement l'enfant au deadline. Retourne `Err(String)` si le spawn échoue
-/// ou si l'attente échoue.
+/// Duplicate of the `devtools::run_owned` pattern: launches `command` with no shell,
+/// null stdin, piped stdout/stderr read in bounded threads, then kills
+/// only the child at the deadline. Returns `Err(String)` if spawn fails
+/// or if waiting fails.
 fn spawn_bounded(mut command: Command, timeout: Duration, cap: usize) -> Result<RawOutput, String> {
     command
         .stdin(Stdio::null())
@@ -299,7 +299,7 @@ fn spawn_bounded(mut command: Command, timeout: Duration, cap: usize) -> Result<
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|err| format!("spawn de bwrap impossible : {err}"))?;
+        .map_err(|err| format!("unable to spawn bwrap: {err}"))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_handle = stdout_pipe.map(|pipe| thread::spawn(move || read_bounded(pipe, cap)));
@@ -320,7 +320,7 @@ fn spawn_bounded(mut command: Command, timeout: Duration, cap: usize) -> Result<
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("attente de bwrap impossible : {err}"));
+                return Err(format!("unable to wait for bwrap: {err}"));
             }
         }
     };

@@ -1,4 +1,4 @@
-//! Tests d'intégration du module `verify` (recette §7).
+//! Integration tests for the `verify` module (§7 acceptance).
 
 use pico_aidv::model::{
     CheckResult, Contract, Criterion, Evidence, RequiredCheck,
@@ -105,7 +105,7 @@ fn tous_criteres_couverts_et_checks_passed_au_sha_courant_verified() {
 #[test]
 fn preuve_d_un_autre_sha_est_ignoree_et_mission_ne_passe_pas_au_vert() {
     let c = contrat();
-    // Preuves vertes mais portant sur l'ancien candidat.
+    // Green evidence but targeting the old candidate.
     let evs = preuves_vertes(SHA_ANCIEN);
     let eval = evaluate_mission(&c, &evs, SHA_COURANT);
     assert!(eval.criteria_covered.is_empty());
@@ -113,7 +113,7 @@ fn preuve_d_un_autre_sha_est_ignoree_et_mission_ne_passe_pas_au_vert() {
     assert_eq!(eval.missing_checks, vec!["lint", "tests"]);
     assert!(eval.failed_checks.is_empty());
     assert_ne!(decide(&eval), NextStep::Verified);
-    // Contrôles obligatoires sans preuve Passed courante → Blocked.
+    // Required checks without current Passed evidence → Blocked.
     assert!(matches!(decide(&eval), NextStep::Blocked { .. }));
 }
 
@@ -140,38 +140,38 @@ fn check_obligatoire_notrun_bloque_jamais_verified() {
     ];
     let eval = evaluate_mission(&c, &evs, SHA_COURANT);
     assert_eq!(eval.not_run_checks, vec!["lint"]);
-    // "lint" a une preuve (NotRun) : il n'est plus "missing", il est "not_run".
+    // "lint" has evidence (NotRun): it is no longer "missing", it is "not_run".
     assert!(eval.missing_checks.is_empty());
     assert_eq!(eval.criteria_covered, vec!["AC-01", "AC-02", "AC-03"]);
     let step = decide(&eval);
     match step {
         NextStep::Blocked { reason } => {
             assert!(!reason.is_empty());
-            assert!(reason.contains("lint"), "raison doit mentionner lint: {reason}");
+            assert!(reason.contains("lint"), "reason must mention lint: {reason}");
         }
-        autre => panic!("attendu Blocked, obtenu {autre:?}"),
+        autre => panic!("expected Blocked, got {autre:?}"),
     }
 }
 
 #[test]
 fn check_obligatoire_sans_preuve_bloque() {
     let c = contrat();
-    // Seul "tests" est prouvé ; "lint" n'a aucune preuve.
+    // Only "tests" is proven; "lint" has no evidence.
     let evs = vec![passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02", "AC-03"])];
     let eval = evaluate_mission(&c, &evs, SHA_COURANT);
     assert_eq!(eval.missing_checks, vec!["lint"]);
     assert!(eval.criteria_uncovered.is_empty());
     match decide(&eval) {
         NextStep::Blocked { reason } => assert!(reason.contains("lint")),
-        autre => panic!("attendu Blocked, obtenu {autre:?}"),
+        autre => panic!("expected Blocked, got {autre:?}"),
     }
 }
 
 #[test]
 fn preuve_failed_renvoie_en_do_meme_si_criteres_couverts_ailleurs() {
     let c = contrat();
-    // "lint" a une preuve Passed et une preuve Failed : tous critères couverts
-    // et tous checks Passed quelque part, mais échec à corriger.
+    // "lint" has a Passed evidence and a Failed evidence: all criteria covered
+    // and all checks Passed somewhere, but a failure to fix.
     let evs = vec![
         passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02", "AC-03"]),
         passe("e2", SHA_COURANT, "lint", &["AC-03"]),
@@ -186,7 +186,7 @@ fn preuve_failed_renvoie_en_do_meme_si_criteres_couverts_ailleurs() {
             assert!(!reason.is_empty());
             assert!(reason.contains("lint"));
         }
-        autre => panic!("attendu ReturnToDo, obtenu {autre:?}"),
+        autre => panic!("expected ReturnToDo, got {autre:?}"),
     }
 }
 
@@ -194,7 +194,7 @@ fn preuve_failed_renvoie_en_do_meme_si_criteres_couverts_ailleurs() {
 fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
     let c = contrat();
 
-    // 1. Blocked prime sur Failed et Uncovered.
+    // 1. Blocked takes priority over Failed and Uncovered.
     let eval_blocked = evaluate_mission(
         &c,
         &[echec("e1", SHA_COURANT, "tests", &["AC-01"])],
@@ -204,7 +204,7 @@ fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
     assert!(!eval_blocked.criteria_uncovered.is_empty());
     assert!(matches!(decide(&eval_blocked), NextStep::Blocked { .. }));
 
-    // 2. Failed prime sur Uncovered (checks complets par ailleurs).
+    // 2. Failed takes priority over Uncovered (checks complete elsewhere).
     let eval_failed = evaluate_mission(
         &c,
         &[
@@ -219,7 +219,7 @@ fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
     assert_eq!(eval_failed.criteria_uncovered, vec!["AC-03"]);
     assert!(matches!(decide(&eval_failed), NextStep::ReturnToDo { .. }));
 
-    // 3. Uncovered sans Failed et sans check manquant.
+    // 3. Uncovered without Failed and without missing check.
     let eval_uncovered = evaluate_mission(
         &c,
         &[
@@ -233,7 +233,7 @@ fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
     assert_eq!(eval_uncovered.criteria_uncovered, vec!["AC-03"]);
     assert!(matches!(decide(&eval_uncovered), NextStep::ReturnToDo { .. }));
 
-    // 4. Tout est couvert et réussi → Verified.
+    // 4. Everything is covered and successful → Verified.
     let eval_ok = evaluate_mission(&c, &preuves_vertes(SHA_COURANT), SHA_COURANT);
     assert_eq!(decide(&eval_ok), NextStep::Verified);
 }
@@ -241,8 +241,8 @@ fn ordre_de_priorite_blocked_puis_failed_puis_uncovered_puis_verified() {
 #[test]
 fn critere_couvert_seulement_par_preuve_failed_est_uncovered_et_failed() {
     let c = contrat();
-    // AC-03 n'apparaît que dans une preuve Failed ; "lint" a aussi une Passed
-    // pour ne pas déclencher Blocked via missing_checks.
+    // AC-03 appears only in a Failed evidence; "lint" also has a Passed one
+    // so as not to trigger Blocked via missing_checks.
     let evs = vec![
         passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02"]),
         passe("e2", SHA_COURANT, "lint", &["AC-01"]),
@@ -255,7 +255,7 @@ fn critere_couvert_seulement_par_preuve_failed_est_uncovered_et_failed() {
     assert!(eval.missing_checks.is_empty());
     match decide(&eval) {
         NextStep::ReturnToDo { reason } => assert!(reason.contains("lint")),
-        autre => panic!("attendu ReturnToDo, obtenu {autre:?}"),
+        autre => panic!("expected ReturnToDo, got {autre:?}"),
     }
 }
 
@@ -271,7 +271,7 @@ fn preuve_d_ancienne_revision_de_contrat_est_ignoree() {
     assert_eq!(eval.missing_checks, vec!["lint", "tests"]);
     assert_ne!(decide(&eval), NextStep::Verified);
 
-    // Une preuve de mission différente est également ignorée.
+    // Evidence from a different mission is also ignored.
     let mut evs_mission = preuves_vertes(SHA_COURANT);
     for ev in &mut evs_mission {
         ev.mission_id = "m-autre".to_string();
@@ -285,7 +285,7 @@ fn preuve_d_ancienne_revision_de_contrat_est_ignoree() {
 fn listes_triees_et_sans_doublons() {
     let c = contrat();
     let evs = vec![
-        // Doublons de critères et de checks dans les preuves.
+        // Duplicate criteria and checks in the evidence.
         passe("e1", SHA_COURANT, "tests", &["AC-03", "AC-01", "AC-01"]),
         passe("e2", SHA_COURANT, "tests", &["AC-01"]),
         echec("e3", SHA_COURANT, "lint", &["AC-02"]),
@@ -297,7 +297,7 @@ fn listes_triees_et_sans_doublons() {
     assert_eq!(eval.criteria_covered, vec!["AC-01", "AC-03"]);
     assert_eq!(eval.criteria_uncovered, vec!["AC-02"]);
     assert_eq!(eval.failed_checks, vec!["lint"]);
-    // "lint" (Failed) et "fmt" (NotRun) ont des preuves : missing = vide.
+    // "lint" (Failed) and "fmt" (NotRun) have evidence: missing = empty.
     assert!(eval.missing_checks.is_empty());
     assert_eq!(eval.not_run_checks, vec!["fmt"]);
     for v in [
@@ -309,7 +309,7 @@ fn listes_triees_et_sans_doublons() {
         let mut trie = v.clone();
         trie.sort();
         trie.dedup();
-        assert_eq!(v, &trie, "liste non triée ou avec doublons: {v:?}");
+        assert_eq!(v, &trie, "unsorted list or with duplicates: {v:?}");
     }
 }
 
@@ -382,7 +382,7 @@ fn validate_evidence_chaque_erreur_et_son_ordre() {
         Err(EvidenceError::UnknownCheck("inconnu".to_string()))
     );
 
-    // Ordre de priorité : les champs vides priment sur mission/révision/SHA.
+    // Priority order: empty fields take precedence over mission/revision/SHA.
     let mut ev = valide.clone();
     ev.id = "".to_string();
     ev.mission_id = "m-autre".to_string();
@@ -391,7 +391,7 @@ fn validate_evidence_chaque_erreur_et_son_ordre() {
     ev.check_id = "inconnu".to_string();
     assert_eq!(validate_evidence(&ev, &c, SHA_COURANT), Err(EvidenceError::EmptyId));
 
-    // Puis mission avant révision, révision avant SHA, inconnus après SHA.
+    // Then mission before revision, revision before SHA, unknowns after SHA.
     let mut ev = valide.clone();
     ev.mission_id = "m-autre".to_string();
     ev.contract_revision = 1;
@@ -453,20 +453,20 @@ fn decide_ne_renvoie_jamais_return_to_itemize_ni_return_to_ask() {
         let step = decide(&eval);
         assert!(
             !matches!(step, NextStep::ReturnToItemize { .. } | NextStep::ReturnToAsk { .. }),
-            "decide ne doit jamais renvoyer Itemize/Ask, obtenu {step:?}"
+            "decide must never return Itemize/Ask, got {step:?}"
         );
         if let NextStep::Blocked { reason } | NextStep::ReturnToDo { reason } = &step {
-            assert!(!reason.is_empty(), "raison vide pour {step:?}");
+            assert!(!reason.is_empty(), "empty reason for {step:?}");
         }
     }
 }
 
 #[test]
 fn check_failed_sans_passed_renvoie_en_do_pas_en_blocage() {
-    // Régression de sémantique : un check obligatoire dont la SEULE preuve
-    // courante est Failed ne doit pas être classé "missing" (sinon decide
-    // retournerait Blocked au lieu de ReturnToDo, contraire à "Échec de
-    // code → renvoyer en Do").
+    // Semantic regression: a required check whose ONLY current evidence
+    // is Failed must not be classified "missing" (otherwise decide
+    // would return Blocked instead of ReturnToDo, contrary to "Code failure
+    // → return to Do").
     let c = contrat();
     let evs = vec![
         passe("e1", SHA_COURANT, "tests", &["AC-01", "AC-02", "AC-03"]),
@@ -477,6 +477,6 @@ fn check_failed_sans_passed_renvoie_en_do_pas_en_blocage() {
     assert!(eval.missing_checks.is_empty());
     match decide(&eval) {
         NextStep::ReturnToDo { reason } => assert!(reason.contains("lint")),
-        autre => panic!("attendu ReturnToDo, obtenu {autre:?}"),
+        autre => panic!("expected ReturnToDo, got {autre:?}"),
     }
 }

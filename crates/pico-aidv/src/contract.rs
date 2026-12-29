@@ -1,15 +1,15 @@
-//! Contrat versionné produit par Ask (§3 A : objectif, décisions,
-//! hypothèses, exclusions, critères observables AC-XX, contrôles obligatoires).
+//! Versioned contract produced by Ask (§3 A: goal, decisions, assumptions,
+//! exclusions, observable criteria AC-XX, required checks).
 //!
-//! Règles :
-//! - `goal` non vide ;
-//! - au moins un critère et au moins un contrôle obligatoire ;
-//! - identifiants de critère uniques, au format `AC-` suivi d'au moins un
-//!   chiffre (ex. `AC-01`) ;
-//! - identifiants de contrôle uniques et non vides ;
-//! - identifiants de décision uniques ;
-//! - `revision` >= 1 ; toute révision est strictement croissante (gérée à la
-//!   construction/révision, jamais de retour arrière).
+//! Rules:
+//! - non-empty `goal`;
+//! - at least one criterion and at least one required check;
+//! - unique criterion identifiers, formatted as `AC-` followed by at least one
+//!   digit (e.g. `AC-01`);
+//! - unique and non-empty check identifiers;
+//! - unique decision identifiers;
+//! - `revision` >= 1; every revision strictly increases (handled at
+//!   construction/revision, never backwards).
 
 use crate::model::{Contract, Criterion, Decision, RequiredCheck};
 
@@ -33,21 +33,21 @@ impl std::fmt::Display for ContractError {
 }
 impl std::error::Error for ContractError {}
 
-/// Valide un contrat complet (rev ≥ 1 comprise).
+/// Validates a complete contract (rev ≥ 1 included).
 ///
-/// Ordre de priorité des vérifications (déterministe) :
-/// 1. `revision >= 1` → `InvalidRevision` ;
-/// 2. `mission_id` non vide (après `trim`) → `MissionMismatch` (seule variante
-///    dédiée à la mission dans `ContractError`) ;
-/// 3. `goal` non vide (après `trim`) → `EmptyGoal` ;
-/// 4. `criteria` non vide → `EmptyCriteria` ;
-/// 5. pour chaque critère, dans l'ordre : format `AC-` + chiffres ASCII →
-///    `InvalidCriterionId`, puis unicité de l'identifiant →
-///    `DuplicateCriterionId` ;
-/// 6. `required_checks` non vide → `EmptyChecks` ;
-/// 7. pour chaque contrôle, dans l'ordre : identifiant non vide et unique →
-///    `DuplicateCheckId` ;
-/// 8. pour chaque décision, dans l'ordre : identifiant unique →
+/// Check priority order (deterministic):
+/// 1. `revision >= 1` → `InvalidRevision`;
+/// 2. non-empty `mission_id` (after `trim`) → `MissionMismatch` (the only
+///    mission-specific variant in `ContractError`);
+/// 3. non-empty `goal` (after `trim`) → `EmptyGoal`;
+/// 4. non-empty `criteria` → `EmptyCriteria`;
+/// 5. for each criterion, in order: `AC-` + ASCII digits format →
+///    `InvalidCriterionId`, then identifier uniqueness →
+///    `DuplicateCriterionId`;
+/// 6. non-empty `required_checks` → `EmptyChecks`;
+/// 7. for each check, in order: non-empty and unique identifier →
+///    `DuplicateCheckId`;
+/// 8. for each decision, in order: unique identifier →
 ///    `DuplicateDecisionId`.
 pub fn validate_contract(contract: &Contract) -> Result<(), ContractError> {
     if contract.revision < 1 {
@@ -55,7 +55,7 @@ pub fn validate_contract(contract: &Contract) -> Result<(), ContractError> {
     }
     if contract.mission_id.trim().is_empty() {
         return Err(ContractError::MissionMismatch {
-            expected: "mission_id non vide".to_string(),
+            expected: "non-empty mission_id".to_string(),
             found: contract.mission_id.clone(),
         });
     }
@@ -93,12 +93,11 @@ pub fn validate_contract(contract: &Contract) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// Valide la forme d'un identifiant de critère : `AC-` + chiffres uniquement.
+/// Validates the shape of a criterion identifier: `AC-` + digits only.
 ///
-/// Le préfixe est strictement `AC-` (majuscules, tiret ASCII) et la suite doit
-/// comporter au moins un chiffre ASCII (`0`..=`9`). Tout autre caractère
-/// (lettre, espace, tiret supplémentaire, chiffre non ASCII comme `０`) est
-/// refusé.
+/// The prefix is strictly `AC-` (uppercase, ASCII hyphen) and the remainder
+/// must contain at least one ASCII digit (`0`..=`9`). Any other character
+/// (letter, space, extra hyphen, non-ASCII digit such as `０`) is rejected.
 pub fn validate_criterion_id(id: &str) -> Result<(), ContractError> {
     match id.strip_prefix("AC-") {
         Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => Ok(()),
@@ -106,10 +105,10 @@ pub fn validate_criterion_id(id: &str) -> Result<(), ContractError> {
     }
 }
 
-/// Construit la révision 1 d'un contrat (état initial d'Ask).
+/// Builds revision 1 of a contract (Ask's initial state).
 ///
-/// Le contenu fourni est conservé tel quel (aucune normalisation) puis validé
-/// avec `validate_contract`.
+/// The supplied content is kept as-is (no normalization) then validated with
+/// `validate_contract`.
 pub fn new_contract(
     mission_id: &str,
     goal: &str,
@@ -133,14 +132,14 @@ pub fn new_contract(
     Ok(contract)
 }
 
-/// Produit la révision suivante du contrat (revision + 1), en remplaçant
-/// intégralement le contenu fourni. Erreur si mission_id diffère ou si la
-/// révision amorcée n'est pas `base.revision + 1` (paramètre optionnel : la
-/// fonction doit simplement retourner revision = base.revision + 1 après
-/// validation du nouveau contenu).
+/// Produces the next contract revision (revision + 1), completely replacing
+/// the supplied content. Error if mission_id differs or if the started
+/// revision is not `base.revision + 1` (optional parameter: the function
+/// must simply return revision = base.revision + 1 after validating the new
+/// content).
 ///
-/// Ici le `mission_id` est repris de `base` (aucune possibilité de divergence),
-/// et le dépassement de `u32::MAX` est refusé sans panique via
+/// Here `mission_id` is taken from `base` (no possibility of divergence),
+/// and overflowing `u32::MAX` is rejected without panic via
 /// `checked_add` (`InvalidRevision`).
 pub fn revise_contract(
     base: &Contract,

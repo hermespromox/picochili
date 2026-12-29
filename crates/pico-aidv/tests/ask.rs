@@ -1,4 +1,4 @@
-//! Tests d'intégration des événements Ask (questions / réponses) du journal AIDV.
+//! Integration tests for Ask events (questions / answers) in the AIDV journal.
 
 use pico_aidv::journal::{replay, ReplayError};
 use pico_aidv::model::{
@@ -49,7 +49,7 @@ fn answer(question_id: &str, texte: &str) -> EventKind {
     }
 }
 
-/// Journal Ask nominal : 2 questions, 2 réponses, puis sortie de phase.
+/// Nominal Ask journal: 2 questions, 2 answers, then phase exit.
 fn journal_ask_nominal() -> Vec<Event> {
     vec![
         evt(1, creation()),
@@ -62,11 +62,11 @@ fn journal_ask_nominal() -> Vec<Event> {
     ]
 }
 
-// (a) Cas nominal : questions et réponses présentes dans l'ordre, état correct.
+// (a) Nominal case: questions and answers present in order, correct state.
 #[test]
 fn ask_nominal_rejoue_questions_et_reponses_dans_l_ordre() {
     let events = journal_ask_nominal();
-    let rec = replay(&events).expect("le journal Ask nominal doit être valide");
+    let rec = replay(&events).expect("nominal Ask journal must be valid");
 
     assert_eq!(
         rec.questions,
@@ -99,7 +99,7 @@ fn ask_nominal_rejoue_questions_et_reponses_dans_l_ordre() {
     assert_eq!(rec.last_sequence, 7);
 }
 
-// (b) Doublon d'identifiant de question → erreur.
+// (b) Duplicate question identifier → error.
 #[test]
 fn doublon_d_identifiant_de_question_refuse() {
     let events = vec![
@@ -113,7 +113,7 @@ fn doublon_d_identifiant_de_question_refuse() {
     );
 }
 
-// (c) Question avec id ou texte vides → erreur.
+// (c) Question with empty id or text → error.
 #[test]
 fn question_avec_id_ou_texte_vides_refusee() {
     let id_vide = vec![evt(1, creation()), evt(2, question("", "Texte"))];
@@ -135,7 +135,7 @@ fn question_avec_id_ou_texte_vides_refusee() {
     );
 }
 
-// Réponse vide → erreur (même règle de trim que le texte des questions).
+// Empty answer → error (same trim rule as question text).
 #[test]
 fn reponse_vide_refusee() {
     let events = vec![
@@ -149,7 +149,7 @@ fn reponse_vide_refusee() {
     );
 }
 
-// (d) Réponse à une question inconnue → erreur.
+// (d) Answer to an unknown question → error.
 #[test]
 fn reponse_a_question_inconnue_refusee() {
     let events = vec![
@@ -163,7 +163,7 @@ fn reponse_a_question_inconnue_refusee() {
     );
 }
 
-// (e) Double réponse à la même question → erreur.
+// (e) Double answer to the same question → error.
 #[test]
 fn double_reponse_a_la_meme_question_refusee() {
     let events = vec![
@@ -178,7 +178,7 @@ fn double_reponse_a_la_meme_question_refusee() {
     );
 }
 
-// (f) Question ou réponse hors phase Ask (après passage Itemize/Do) → erreur.
+// (f) Question or answer outside the Ask phase (after moving to Itemize/Do) → error.
 #[test]
 fn question_hors_phase_ask_refusee() {
     let apres_itemize = vec![
@@ -237,23 +237,23 @@ fn reponse_hors_phase_ask_refusee() {
     );
 }
 
-// (g) Déterminisme : le même journal produit le même record.
+// (g) Determinism: the same journal produces the same record.
 #[test]
 fn rejouer_le_meme_journal_ask_produit_le_meme_record() {
     let events = journal_ask_nominal();
-    let rec1 = replay(&events).expect("premier rejeu");
-    let rec2 = replay(&events).expect("second rejeu");
+    let rec1 = replay(&events).expect("first replay");
+    let rec2 = replay(&events).expect("second replay");
     assert_eq!(rec1, rec2);
 
-    let rec3 = replay(&events.clone()).expect("rejeu sur copie");
+    let rec3 = replay(&events.clone()).expect("replay on copy");
     assert_eq!(rec1, rec3);
 }
 
-// (h) Séquence contiguë et MissionCreated en position 1.
+// (h) Contiguous sequence and MissionCreated at position 1.
 #[test]
 fn sequence_contigue_exigee_pour_les_evenements_ask() {
     let mut events = journal_ask_nominal();
-    // Saut de séquence : l'événement 3 devient 4.
+    // Sequence gap: event 3 becomes 4.
     events[2].sequence = 4;
     assert_eq!(
         replay(&events),
@@ -267,7 +267,7 @@ fn sequence_contigue_exigee_pour_les_evenements_ask() {
 #[test]
 fn mission_created_doit_etre_en_position_1() {
     let premier_ask = vec![evt(1, question("Q1", "Question sans mission"))];
-    let err = replay(&premier_ask).expect_err("le premier événement doit être MissionCreated");
+    let err = replay(&premier_ask).expect_err("the first event must be MissionCreated");
     assert!(matches!(err, ReplayError::Protocol(_)));
 
     let mission_created_en_position_2 = vec![evt(1, creation()), evt(2, creation())];

@@ -1,5 +1,5 @@
-//! Modèle de données du moteur AIDV — miroir du §5 « Modèle de données minimal »
-//! de la RFC, avec les champs nécessaires aux invariants de recette §7.
+//! Data model of the AIDV engine — mirrors §5 "Minimal data model"
+//! of the RFC, with the fields needed for the §7 acceptance invariants.
 
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +9,9 @@ pub type CriteriaId = String;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MissionMode {
-    /// Travail direct, aucune création automatique de ticket.
+    /// Direct work, no automatic ticket creation.
     Code,
-    /// Cycle complet Ask → Itemize → Do → Verify.
+    /// Full Ask → Itemize → Do → Verify cycle.
     Aidv,
 }
 
@@ -24,9 +24,9 @@ pub enum MissionPhase {
     Verified,
 }
 
-/// État global d'une mission. Les variantes Paused / Blocked / Cancelled sont
-/// des états explicites conformément au §4 de la RFC ; Paused et Cancelled
-/// conservent la phase au moment de la transition.
+/// Overall mission state. The Paused / Blocked / Cancelled variants are
+/// explicit states per §4 of the RFC; Paused and Cancelled keep the phase
+/// at the time of the transition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MissionState {
     Ask,
@@ -34,11 +34,11 @@ pub enum MissionState {
     Do,
     Verify,
     Verified,
-    /// Pause : la phase à reprendre est conservée.
+    /// Paused: the phase to resume is preserved.
     Paused(MissionPhase),
-    /// Bloqué : raison obligatoire (contrôle indisponible, permission, budget…).
+    /// Blocked: mandatory reason (check unavailable, permission, budget…).
     Blocked { phase: MissionPhase, reason: String },
-    /// Annulation : conserve la phase d'origine, ne redémarre jamais.
+    /// Cancelled: keeps the original phase, never restarts.
     Cancelled(MissionPhase),
 }
 
@@ -51,12 +51,12 @@ pub enum TicketState {
     Checking,
     Accepted,
     Integrated,
-    /// Bloqué : diagnostic / raison obligatoire.
+    /// Blocked: diagnostic / mandatory reason.
     Blocked { reason: String },
     Cancelled,
 }
 
-/// Critère d'acceptation du contrat, identifiant stable et versionné (AC-01…).
+/// Contract acceptance criterion, stable and versioned identifier (AC-01…).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Criterion {
     pub id: CriteriaId,
@@ -76,8 +76,8 @@ pub struct RequiredCheck {
     pub command: Option<String>,
 }
 
-/// Contrat versionné produit par Ask. `revision` croît strictement ; une
-/// révision nouvelle ne réécrit jamais l'historique des preuves.
+/// Versioned contract produced by Ask. `revision` strictly increases; a new
+/// revision never rewrites the evidence history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contract {
     pub mission_id: MissionId,
@@ -90,13 +90,13 @@ pub struct Contract {
     pub required_checks: Vec<RequiredCheck>,
 }
 
-/// Ticket d'une mission.
+/// Ticket of a mission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: TicketId,
     pub mission_id: MissionId,
     pub title: String,
-    /// Référence distante confirmée (GitHub issue, etc.) ; None = ticket local.
+    /// Confirmed remote reference (GitHub issue, etc.); None = local ticket.
     pub external_ref: Option<String>,
     pub depends_on: Vec<TicketId>,
     pub criteria_ids: Vec<CriteriaId>,
@@ -113,7 +113,7 @@ pub enum CheckResult {
     NotRun { reason: String },
 }
 
-/// Preuve rattachée à un critère ou à la mission entière.
+/// Evidence attached to a criterion or to the whole mission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub id: String,
@@ -125,18 +125,18 @@ pub struct Evidence {
     pub criteria_ids: Vec<CriteriaId>,
     pub result: CheckResult,
     pub artifact_ref: String,
-    /// Horodatage ISO 8601 (fourni par l'appelant, jamais lu d'une horloge ici).
+    /// ISO 8601 timestamp (provided by the caller, never read from a clock here).
     pub timestamp: String,
 }
 
-/// Question posée par l'agent pendant la phase Ask.
+/// Question asked by the agent during the Ask phase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskQuestion {
     pub id: String,
     pub text: String,
 }
 
-/// Réponse de l'utilisateur à une question Ask.
+/// User answer to an Ask question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskAnswer {
     pub question_id: String,
@@ -151,8 +151,8 @@ pub enum Actor {
     Engine,
 }
 
-/// Événements du journal. Chaque effet externe est précédé d'un événement
-/// d'intention portant un `operation_id` stable (idempotence / réconciliation).
+/// Journal events. Each external effect is preceded by an intent event
+/// carrying a stable `operation_id` (idempotence / reconciliation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     MissionCreated {
@@ -164,11 +164,11 @@ pub enum EventKind {
     MissionTransitioned {
         to: MissionState,
     },
-    /// Question posée par l'agent pendant la phase Ask.
+    /// Question asked by the agent during the Ask phase.
     AskQuestionAsked {
         question: AskQuestion,
     },
-    /// Réponse de l'utilisateur à une question Ask.
+    /// User answer to an Ask question.
     AskAnswerRecorded {
         answer: AskAnswer,
     },
@@ -199,11 +199,11 @@ pub struct Event {
     pub sequence: u64,
     pub actor: Actor,
     pub kind: EventKind,
-    /// Identifiant stable d'opération pour les effets idempotents.
+    /// Stable operation identifier for idempotent effects.
     pub operation_id: Option<String>,
 }
 
-/// Vue reconstruite d'une mission à partir du journal (replay).
+/// Mission view rebuilt from the journal (replay).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionRecord {
     pub id: MissionId,
@@ -216,12 +216,12 @@ pub struct MissionRecord {
     pub contract: Option<Contract>,
     pub tickets: Vec<Ticket>,
     pub evidences: Vec<Evidence>,
-    /// Questions posées pendant la phase Ask, dans l'ordre du journal.
+    /// Questions asked during the Ask phase, in journal order.
     pub questions: Vec<AskQuestion>,
-    /// Réponses de l'utilisateur aux questions Ask, dans l'ordre du journal.
+    /// User answers to Ask questions, in journal order.
     pub answers: Vec<AskAnswer>,
-    /// operation_id déjà appliqués (déduplication idempotente).
+    /// operation_ids already applied (idempotent deduplication).
     pub applied_ops: Vec<String>,
-    /// Dernier `sequence` appliqué.
+    /// Last `sequence` applied.
     pub last_sequence: u64,
 }

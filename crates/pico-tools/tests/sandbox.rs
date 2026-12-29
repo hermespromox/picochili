@@ -1,4 +1,4 @@
-//! Tests réels de l'exécuteur isolé (`bwrap`, fail-closed).
+//! Real tests of the isolated executor (`bwrap`, fail-closed).
 
 use std::fs;
 use std::path::Path;
@@ -6,23 +6,23 @@ use std::time::{Duration, Instant};
 
 use pico_tools::sandbox::{probe_sandbox, run_isolated, SandboxConfig, SandboxError};
 
-/// Vérifie la sonde puis, si `bwrap` est indisponible, contrôle que
-/// `run_isolated` refuse bien de s'exécuter (`Unavailable`, fail-closed) et
-/// signale au test appelant de sauter le cas réel.
+/// Checks the probe then, if `bwrap` is unavailable, verifies that
+/// `run_isolated` refuses to run (`Unavailable`, fail-closed) and
+/// signals the calling test to skip the real case.
 fn sandbox_ready(workdir: &Path) -> bool {
     let probe = probe_sandbox();
     if !probe.available {
-        eprintln!("bwrap indisponible, test sauté ({})", probe.detail);
+        eprintln!("bwrap unavailable, skipped test ({})", probe.detail);
         let err = run_isolated(
             workdir,
             &["sh".to_string(), "-c".to_string(), "echo hello".to_string()],
             &[],
             &SandboxConfig::default(),
         )
-        .expect_err("doit être refusé fail-closed quand bwrap est indisponible");
+        .expect_err("must be refused fail-closed when bwrap is unavailable");
         assert!(
             matches!(err, SandboxError::Unavailable(_)),
-            "attendu Unavailable, obtenu {err:?}"
+            "expected Unavailable, got {err:?}"
         );
         return false;
     }
@@ -48,9 +48,9 @@ fn probe_returns_available_or_fail_closed() {
             &[],
             &SandboxConfig::default(),
         )
-        .expect_err("fail-closed attendu");
+        .expect_err("fail-closed expected");
         assert!(matches!(err, SandboxError::Unavailable(_)));
-        eprintln!("bwrap indisponible, test sauté ({})", probe.detail);
+        eprintln!("bwrap unavailable, skipped test ({})", probe.detail);
     } else {
         assert!(!probe.detail.is_empty());
     }
@@ -141,7 +141,7 @@ fn write_inside_workdir_is_allowed() {
     )
     .expect("run_isolated");
     assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
-    let written = fs::read_to_string(dir.path().join("out.txt")).expect("out.txt écrit");
+    let written = fs::read_to_string(dir.path().join("out.txt")).expect("out.txt written");
     assert_eq!(written.trim(), "data");
 }
 
@@ -152,7 +152,7 @@ fn write_outside_workdir_is_denied() {
         return;
     }
     let target = Path::new("/root/bwrap_ro_test");
-    assert!(!target.exists(), "le fichier témoin ne doit pas préexister");
+    assert!(!target.exists(), "the witness file must not pre-exist");
     let out = run_isolated(
         dir.path(),
         &sh("touch /root/bwrap_ro_test"),
@@ -160,10 +160,10 @@ fn write_outside_workdir_is_denied() {
         &SandboxConfig::default(),
     )
     .expect("run_isolated");
-    assert_ne!(out.exit_code, Some(0), "écriture hors workdir doit échouer");
+    assert_ne!(out.exit_code, Some(0), "write outside workdir must fail");
     assert!(
         !target.exists(),
-        "le fichier témoin ne doit pas avoir été créé dans le vrai /root"
+        "the witness file must not have been created in the real /root"
     );
 }
 
@@ -173,10 +173,10 @@ fn network_is_unshared() {
     if !sandbox_ready(dir.path()) {
         return;
     }
-    // Méthode la plus déterministe : une connexion TCP vers 1.1.1.1:80 dans un
-    // netns sans interface échoue immédiatement (ENETUNREACH, code 1) sans
-    // dépendre de la résolution DNS ; les octets du littéral sont construits
-    // par chr() pour éviter l'imbrication des guillemets shell/python.
+    // Most deterministic method: a TCP connection to 1.1.1.1:80 in a
+    // netns without interfaces fails immediately (ENETUNREACH, code 1) without
+    // depending on DNS resolution; the literal bytes are built
+    // with chr() to avoid nesting shell/python quotes.
     let script = r#"python3 -c "import socket;s=socket.socket();s.settimeout(2);s.connect((chr(49)+chr(46)+chr(49)+chr(46)+chr(49)+chr(46)+chr(49),80))""#;
     let out = run_isolated(
         dir.path(),
@@ -191,7 +191,7 @@ fn network_is_unshared() {
     assert_ne!(
         out.exit_code,
         Some(0),
-        "la connexion réseau doit échouer ; stdout={:?} stderr={:?}",
+        "the network connection must fail; stdout={:?} stderr={:?}",
         out.stdout,
         out.stderr
     );
@@ -215,10 +215,10 @@ fn timeout_kills_process() {
     )
     .expect("run_isolated");
     let elapsed = started.elapsed();
-    assert!(out.timed_out, "le timeout doit être signalé");
+    assert!(out.timed_out, "the timeout must be signaled");
     assert!(
         elapsed < Duration::from_secs(4),
-        "la durée réelle doit rester proche du timeout : {elapsed:?}"
+        "actual duration must stay close to the timeout: {elapsed:?}"
     );
 }
 
@@ -227,19 +227,19 @@ fn invalid_workdir_is_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("does-not-exist");
     let err = run_isolated(&missing, &sh("echo hello"), &[], &SandboxConfig::default())
-        .expect_err("workdir inexistant doit être refusé");
+        .expect_err("missing workdir must be rejected");
     assert!(
         matches!(err, SandboxError::InvalidWorkdir(_)),
-        "obtenu {err:?}"
+        "got {err:?}"
     );
 
     let file = dir.path().join("fichier.txt");
-    fs::write(&file, b"pas un dossier").expect("écriture fichier");
+    fs::write(&file, b"pas un dossier").expect("file write");
     let err = run_isolated(&file, &sh("echo hello"), &[], &SandboxConfig::default())
-        .expect_err("fichier au lieu d'un répertoire doit être refusé");
+        .expect_err("file instead of a directory must be rejected");
     assert!(
         matches!(err, SandboxError::InvalidWorkdir(_)),
-        "obtenu {err:?}"
+        "got {err:?}"
     );
 }
 
@@ -247,12 +247,12 @@ fn invalid_workdir_is_rejected() {
 fn empty_argv_is_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let err = run_isolated(dir.path(), &[], &[], &SandboxConfig::default())
-        .expect_err("argv vide doit être refusé");
-    assert!(matches!(err, SandboxError::Spawn(_)), "obtenu {err:?}");
+        .expect_err("empty argv must be rejected");
+    assert!(matches!(err, SandboxError::Spawn(_)), "got {err:?}");
 
     let err = run_isolated(dir.path(), &[String::new()], &[], &SandboxConfig::default())
-        .expect_err("argv[0] vide doit être refusé");
-    assert!(matches!(err, SandboxError::Spawn(_)), "obtenu {err:?}");
+        .expect_err("empty argv[0] must be rejected");
+    assert!(matches!(err, SandboxError::Spawn(_)), "got {err:?}");
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn output_is_bounded() {
     )
     .expect("run_isolated");
     assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
-    assert!(out.truncated, "la sortie doit être marquée tronquée");
+    assert!(out.truncated, "output must be marked truncated");
     assert!(
         out.stdout.starts_with("aaaaaaaaaa"),
         "stdout: {:?}",
@@ -280,7 +280,7 @@ fn output_is_bounded() {
     );
     assert!(
         out.stdout.len() < 512,
-        "la sortie doit rester bornée, longueur {}",
+        "output must stay bounded, length {}",
         out.stdout.len()
     );
 }

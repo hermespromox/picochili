@@ -1,4 +1,4 @@
-//! Tests d'intégration du graphe de tickets (phase Itemize).
+//! Integration tests for the ticket graph (Itemize phase).
 
 use pico_aidv::graph::{
     ready_tickets, topological_order, uncovered_criteria, validate_dependencies, validate_graph,
@@ -8,7 +8,7 @@ use pico_aidv::model::{Contract, Criterion, Ticket, TicketState};
 
 const MISSION: &str = "M17";
 
-/// Construit un ticket avec des valeurs par défaut déterministes.
+/// Builds a ticket with deterministic default values.
 fn ticket(id: &str, depends_on: &[&str], criteria_ids: &[&str], state: TicketState) -> Ticket {
     Ticket {
         id: id.to_string(),
@@ -24,7 +24,7 @@ fn ticket(id: &str, depends_on: &[&str], criteria_ids: &[&str], state: TicketSta
     }
 }
 
-/// Construit un contrat simple à partir d'une liste d'ids de critères.
+/// Builds a simple contract from a list of criterion ids.
 fn contract(criteria_ids: &[&str]) -> Contract {
     Contract {
         mission_id: MISSION.to_string(),
@@ -49,12 +49,12 @@ fn ids(values: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Graphe nominal et ordre topologique
+// Nominal graph and topological order
 // ---------------------------------------------------------------------------
 
 #[test]
 fn nominal_graph_three_chain_plus_two_independents_is_valid() {
-    // T02 dépend de T01, T03 dépend de T02 ; T04 et T05 sont indépendants.
+    // T02 depends on T01, T03 depends on T02; T04 and T05 are independent.
     let tickets = vec![
         ticket("T01", &[], &["AC-01"], TicketState::Open),
         ticket("T02", &["T01"], &["AC-02"], TicketState::Planned),
@@ -106,7 +106,7 @@ fn topological_order_is_stable_with_shuffled_input() {
 
 #[test]
 fn topological_order_tie_break_by_id() {
-    // Trois racines indépendantes, entrées dans le désordre : sortie triée.
+    // Three independent roots, input out of order: sorted output.
     let tickets = vec![
         ticket("T03", &[], &[], TicketState::Planned),
         ticket("T01", &[], &[], TicketState::Planned),
@@ -167,7 +167,7 @@ fn cycle_of_three_nodes_is_rejected_sorted() {
 
 #[test]
 fn cycle_report_excludes_dependent_outside_cycle() {
-    // A <-> B forme un cycle ; D dépend de A sans être dans le cycle.
+    // A <-> B forms a cycle; D depends on A without being in the cycle.
     let tickets = vec![
         ticket("A", &["B"], &[], TicketState::Planned),
         ticket("B", &["A"], &[], TicketState::Planned),
@@ -193,7 +193,7 @@ fn self_dependency_is_a_cycle() {
 }
 
 // ---------------------------------------------------------------------------
-// Doublons et dépendances inconnues
+// Duplicates and unknown dependencies
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -235,7 +235,7 @@ fn unknown_dependency_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// Critères
+// Criteria
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -277,8 +277,8 @@ fn uncovered_criteria_deduplicates_contract_entries() {
 
 #[test]
 fn graph_error_priority_is_documented_and_enforced() {
-    // Doublon + dépendance inconnue + critère inconnu + critère non couvert :
-    // le doublon passe en premier.
+    // Duplicate + unknown dependency + unknown criterion + uncovered criterion:
+    // duplicate comes first.
     let tickets = vec![
         ticket("T01", &["T99"], &["AC-99"], TicketState::Open),
         ticket("T01", &[], &[], TicketState::Open),
@@ -289,7 +289,7 @@ fn graph_error_priority_is_documented_and_enforced() {
         Err(GraphError::DuplicateTicket("T01".to_string()))
     );
 
-    // Dépendance inconnue avant toute erreur de critère.
+    // Unknown dependency before any criterion error.
     let tickets = vec![ticket("T01", &["T99"], &["AC-99"], TicketState::Open)];
     assert_eq!(
         validate_graph(&tickets, &contract),
@@ -299,7 +299,7 @@ fn graph_error_priority_is_documented_and_enforced() {
         })
     );
 
-    // Cycle avant toute erreur de critère.
+    // Cycle before any criterion error.
     let tickets = vec![
         ticket("T01", &["T02"], &["AC-99"], TicketState::Open),
         ticket("T02", &["T01"], &[], TicketState::Open),
@@ -309,7 +309,7 @@ fn graph_error_priority_is_documented_and_enforced() {
         Err(GraphError::Cycle(ids(&["T01", "T02"])))
     );
 
-    // Critère inconnu avant critère non couvert.
+    // Unknown criterion before uncovered criterion.
     let tickets = vec![ticket("T01", &[], &["AC-99"], TicketState::Open)];
     assert_eq!(
         validate_graph(&tickets, &contract),
@@ -319,7 +319,7 @@ fn graph_error_priority_is_documented_and_enforced() {
         })
     );
 
-    // Critère non couvert en dernier.
+    // Uncovered criterion last.
     let tickets = vec![ticket("T01", &[], &["AC-01"], TicketState::Open)];
     assert_eq!(
         validate_graph(&tickets, &contract),
@@ -334,7 +334,7 @@ fn graph_error_priority_is_documented_and_enforced() {
 #[test]
 fn ready_tickets_empty_when_dependency_not_integrated() {
     let tickets = vec![
-        // T01 est en cours (non prêt) ; ses dépendants ne sont pas prêts.
+        // T01 is in progress (not ready); its dependents are not ready.
         ticket("T01", &[], &[], TicketState::Running),
         ticket("T02", &["T01"], &[], TicketState::Open),
         ticket("T03", &["T01"], &[], TicketState::Ready),
@@ -376,16 +376,16 @@ fn ready_tickets_unknown_dependency_is_not_ready() {
 
 #[test]
 fn ready_tickets_sorted_by_topological_order_then_id() {
-    // T04 (dépend de T01 intégré) et T02 (racine) sont prêts, T05 aussi ;
-    // l'ordre topologique Kahn (T01, T02, T04, T05) place T02 avant T04/T05.
+    // T04 (depends on integrated T01) and T02 (root) are ready, T05 too;
+    // Kahn topological order (T01, T02, T04, T05) places T02 before T04/T05.
     let tickets = vec![
         ticket("T01", &[], &[], TicketState::Integrated),
         ticket("T05", &["T01"], &[], TicketState::Open),
         ticket("T02", &[], &[], TicketState::Planned),
         ticket("T04", &["T01"], &[], TicketState::Planned),
     ];
-    // Racines dispo : T01 (traité), T02. Puis T04/T05 (dépendants de T01).
-    // Ordre topologique Kahn : T01, T02, T04, T05 -> candidats T02, T04, T05.
+    // Available roots: T01 (processed), T02. Then T04/T05 (dependents of T01).
+    // Kahn topological order: T01, T02, T04, T05 -> candidates T02, T04, T05.
     assert_eq!(ready_tickets(&tickets), ids(&["T02", "T04", "T05"]));
 }
 
@@ -407,6 +407,6 @@ fn ready_tickets_does_not_panic_on_cyclic_graph() {
         ticket("T02", &["T01"], &[], TicketState::Planned),
         ticket("T03", &[], &[], TicketState::Open),
     ];
-    // T03 est isolé et prêt ; le cycle n'empêche pas la fonction de répondre.
+    // T03 is isolated and ready; the cycle does not prevent the function from returning.
     assert_eq!(ready_tickets(&tickets), ids(&["T03"]));
 }

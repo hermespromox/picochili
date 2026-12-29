@@ -1,5 +1,5 @@
-//! Test de bout en bout du moteur AIDV : enchaîne contrat → graphe → journal
-//! → évaluation → décision, et rejoue les scénarios de recette §7 de la RFC.
+//! End-to-end test of the AIDV engine: chains contract → graph → journal
+//! → evaluation → decision, and replays the §7 acceptance scenarios of the RFC.
 
 use pico_aidv::contract::new_contract;
 use pico_aidv::graph::{ready_tickets, topological_order, validate_graph};
@@ -89,12 +89,12 @@ fn mission_complete_bout_en_bout() {
     let t2 = ticket("T02", &["T01"], &["AC-02"]);
     let t3 = ticket("T03", &["T02"], &["AC-03"]);
 
-    // 1. Barrière Itemize : graphe valide, ordre déterministe, premier ticket prêt.
+    // 1. Itemize gate: valid graph, deterministic order, first ticket ready.
     validate_graph(&[t1.clone(), t2.clone(), t3.clone()], &c).unwrap();
     assert_eq!(topological_order(&[t1.clone(), t2.clone(), t3.clone()]).unwrap(), vec!["T01", "T02", "T03"]);
     assert_eq!(ready_tickets(&[t1.clone(), t2.clone(), t3.clone()]), vec!["T01"]);
 
-    // 2. Journal : déroule la mission complète.
+    // 2. Journal: unrolls the complete mission.
     let mut events: Vec<Event> = Vec::new();
     let push = |events: &mut Vec<Event>, mut event: Event| {
         event.sequence = pico_aidv::journal::next_sequence(events);
@@ -115,7 +115,7 @@ fn mission_complete_bout_en_bout() {
     push(&mut events, ev(0, EventKind::TicketUpserted { ticket: t3.clone() }));
     push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Do }));
 
-    // Cycle de vie du ticket T01 jusqu'à l'intégration.
+    // Lifecycle of ticket T01 up to integration.
     let mut cur = t1.clone();
     for st in [
         TicketState::Open,
@@ -129,7 +129,7 @@ fn mission_complete_bout_en_bout() {
         push(&mut events, ev(0, EventKind::TicketUpserted { ticket: cur.clone() }));
     }
 
-    // 3. Preuves sur le candidat courant (les 2 checks obligatoires passent).
+    // 3. Evidence on the current candidate (both required checks pass).
     push(&mut events, ev(0, EventKind::EvidenceRecorded {
         evidence: evidence("e1", "tests", &["AC-01", "AC-02"], SHA_CAND, CheckResult::Passed),
     }));
@@ -139,20 +139,20 @@ fn mission_complete_bout_en_bout() {
     push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Verify }));
     push(&mut events, ev(0, EventKind::MissionTransitioned { to: pico_aidv::MissionState::Verified }));
 
-    // 4. Replay déterministe.
+    // 4. Deterministic replay.
     let rec = replay(&events).unwrap();
     let rec2 = replay(&events).unwrap();
-    assert_eq!(rec, rec2, "rejouer deux fois le même journal donne le même état");
+    assert_eq!(rec, rec2, "replaying the same journal twice yields the same state");
     assert_eq!(rec.state, pico_aidv::MissionState::Verified);
     assert_eq!(rec.contract.as_ref().unwrap().revision, 1);
     assert_eq!(rec.tickets.len(), 3);
     assert_eq!(rec.evidences.len(), 2);
     assert_eq!(rec.last_sequence, events.len() as u64);
 
-    // T01 intégré → T02 devient prêt, T03 attend encore.
+    // T01 integrated → T02 becomes ready, T03 still waits.
     assert_eq!(ready_tickets(&rec.tickets), vec!["T02"]);
 
-    // 5. Évaluation : tout est couvert et vert sur le candidat.
+    // 5. Evaluation: everything is covered and green on the candidate.
     let eval = evaluate_mission(&c, &rec.evidences, SHA_CAND);
     assert_eq!(eval.criteria_covered, vec!["AC-01", "AC-02", "AC-03"]);
     assert!(eval.criteria_uncovered.is_empty());
@@ -160,14 +160,14 @@ fn mission_complete_bout_en_bout() {
     assert!(eval.missing_checks.is_empty());
     assert_eq!(decide(&eval), NextStep::Verified);
 
-    // 6. Recette §7 : « Le candidat change après ses tests » → preuves
-    //    invalidées, la mission ne peut plus être vérifiée sur le nouveau SHA.
+    // 6. §7 acceptance: "The candidate changes after its tests" → evidence
+    //    invalidated, the mission can no longer be verified on the new SHA.
     let eval_nouveau = evaluate_mission(&c, &rec.evidences, "cand-999");
     assert_ne!(decide(&eval_nouveau), NextStep::Verified);
     assert_eq!(eval_nouveau.criteria_uncovered, vec!["AC-01", "AC-02", "AC-03"]);
     assert_eq!(eval_nouveau.missing_checks, vec!["lint", "tests"]);
 
-    // 7. Un échec sur le candidat courant → retour en Do (pas Bloqué).
+    // 7. A failure on the current candidate → return to Do (not Blocked).
     let mut evs_avec_echec = rec.evidences.clone();
     evs_avec_echec.push(evidence(
         "e3",
@@ -185,7 +185,7 @@ fn mission_complete_bout_en_bout() {
 #[test]
 fn itemize_refuse_un_critere_oublie() {
     let c = contract();
-    // T03 (AC-03) oublié → le graphe est incomplet, la barrière bloque.
+    // T03 (AC-03) forgotten → the graph is incomplete, the gate blocks.
     let t1 = ticket("T01", &[], &["AC-01"]);
     let t2 = ticket("T02", &["T01"], &["AC-02"]);
     let err = validate_graph(&[t1, t2], &c).unwrap_err();

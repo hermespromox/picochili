@@ -1,16 +1,16 @@
-//! Journal d'événements : source de vérité rejouable d'une mission AIDV.
+//! Event journal: replayable source of truth for an AIDV mission.
 //!
-//! Propriétés attendues (§4 « Reprise » et §6 « Rejouer le même journal
-//! produit le même état sans doubler une action ») :
-//! - une seule écriture ordonnée par mission ; `sequence` strictement
-//!   croissante et contiguë à partir de 1 ;
-//! - `operation_id` idempotent : réappliquer une opération déjà vue ne change
-//!   rien et n'ajoute pas d'événement (`DuplicateIgnored`) ;
-//! - `replay` reconstruit la `MissionRecord` sans effet de bord, rejetant
-//!   séquence manquante, transition illégale, preuve périmée, contrat hors
-//!   ordre ;
-//! - rejouer deux fois la même liste (ou la même liste après append) doit
-//!   produire des `MissionRecord` strictement égaux.
+//! Expected properties (§4 "Resume" and §6 "Replaying the same journal
+//! yields the same state without doubling an action"):
+//! - a single ordered write per mission; `sequence` strictly
+//!   increasing and contiguous starting at 1;
+//! - idempotent `operation_id`: reapplying an already-seen operation changes
+//!   nothing and adds no event (`DuplicateIgnored`);
+//! - `replay` rebuilds the `MissionRecord` without side effects, rejecting
+//!   missing sequence, illegal transition, stale evidence, out-of-order
+//!   contract;
+//! - replaying the same list twice (or the same list after append) must
+//!   produce strictly equal `MissionRecord`s.
 
 use crate::contract::ContractError;
 use crate::model::{Event, EventKind, MissionPhase, MissionRecord, MissionState};
@@ -22,35 +22,35 @@ pub enum ReplayError {
     MissionMismatch { expected: String, found: String },
     SequenceOutOfOrder { expected: u64, found: u64 },
     IllegalTransition(TransitionError),
-    /// La première preuve d'un contrat doit être la révision 1, et chaque
-    /// révision enregistrée doit être exactement la précédente + 1.
+    /// The first contract recorded must be revision 1, and each
+    /// recorded revision must be exactly the previous one + 1.
     ContractRevisionOutOfOrder { expected: u32, found: u32 },
     ContractMissionMismatch { expected: String, found: String },
     InvalidContract(ContractError),
-    /// Une preuve doit porter sur la révision de contrat courante au moment
-    /// où elle est journalisée.
+    /// Evidence must target the current contract revision at the moment
+    /// it is journaled.
     StaleEvidence { revision: u32, expected: u32 },
     TicketMissionMismatch { expected: String, found: String },
-    /// Un ticket inconnu dans l'état du journal.
+    /// An unknown ticket in the journal state.
     UnknownTicket(String),
-    /// Preuve rattachée à un ticket qui n'existe pas encore dans le journal.
+    /// Evidence attached to a ticket that does not yet exist in the journal.
     UnknownTicketForEvidence(String),
-    /// Événement hors séquence attendue par le protocole (ex. MissionCreated
-    /// autre qu'en position 1, ou laisse le journal sans mission).
+    /// Event outside the sequence expected by the protocol (e.g. MissionCreated
+    /// other than at position 1, or leaving the journal without a mission).
     Protocol(String),
-    /// Question ou réponse Ask enregistrée hors de la phase Ask.
+    /// Ask question or answer recorded outside the Ask phase.
     AskOutsidePhase { phase: String },
-    /// Identifiant de question Ask vide.
+    /// Empty Ask question identifier.
     EmptyQuestionId,
-    /// Texte de question Ask vide (après suppression des espaces).
+    /// Empty Ask question text (after stripping whitespace).
     EmptyQuestionText(String),
-    /// Deux questions Ask partagent le même identifiant.
+    /// Two Ask questions share the same identifier.
     DuplicateQuestionId(String),
-    /// Réponse à une question Ask inconnue.
+    /// Answer to an unknown Ask question.
     UnknownQuestion(String),
-    /// Deuxième réponse à une question Ask déjà répondue.
+    /// Second answer to an already answered Ask question.
     DuplicateAnswer(String),
-    /// Réponse Ask vide (après suppression des espaces).
+    /// Empty Ask answer (after stripping whitespace).
     EmptyAnswer(String),
 }
 
@@ -70,11 +70,11 @@ pub enum AppendError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppendOutcome {
     Appended,
-    /// L'`operation_id` a déjà été appliqué : rien n'est ajouté.
+    /// The `operation_id` has already been applied: nothing is added.
     DuplicateIgnored,
 }
 
-/// Prochain numéro de séquence pour un journal (1 si vide).
+/// Next sequence number for a journal (1 if empty).
 pub fn next_sequence(events: &[Event]) -> u64 {
     match events.last() {
         Some(dernier) => dernier.sequence + 1,
@@ -82,11 +82,11 @@ pub fn next_sequence(events: &[Event]) -> u64 {
     }
 }
 
-/// Ajoute un événement au journal après validation de la séquence et
-/// déduplication par `operation_id`. Ne modifie pas `events` en cas d'erreur
-/// ou de `DuplicateIgnored`.
+/// Appends an event to the journal after sequence validation and
+/// deduplication by `operation_id`. Does not modify `events` on error
+/// or on `DuplicateIgnored`.
 pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutcome, AppendError> {
-    // Cohérence de mission avec le premier événement du journal.
+    // Mission consistency with the journal's first event.
     if let Some(premier) = events.first() {
         if event.mission_id != premier.mission_id {
             return Err(AppendError::MissionMismatch {
@@ -96,7 +96,7 @@ pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutco
         }
     }
 
-    // La séquence doit être exactement la suivante.
+    // The sequence must be exactly the next one.
     let attendue = next_sequence(events);
     if event.sequence != attendue {
         return Err(AppendError::SequenceOutOfOrder {
@@ -105,8 +105,8 @@ pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutco
         });
     }
 
-    // Idempotence : un operation_id déjà présent dans le journal ne produit
-    // aucun nouvel événement.
+    // Idempotence: an operation_id already present in the journal produces
+    // no new event.
     if let Some(op) = event.operation_id.as_deref() {
         if events
             .iter()
@@ -120,16 +120,16 @@ pub fn append_event(events: &mut Vec<Event>, event: Event) -> Result<AppendOutco
     Ok(AppendOutcome::Appended)
 }
 
-/// Reconstruit l'état d'une mission à partir du journal.
+/// Rebuilds a mission's state from the journal.
 ///
-/// Validation locale du contrat : `contract.rs` n'est pas appelé ici (la
-/// validation complète vit dans le module `contract`), seul le rattachement
-/// à la mission et la progression stricte des révisions sont contrôlés.
+/// Local contract validation: `contract.rs` is not called here (full
+/// validation lives in the `contract` module); only attachment to the
+/// mission and strict revision progression are checked.
 pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
     let premier = events.first().ok_or(ReplayError::EmptyJournal)?;
     let mission_id = premier.mission_id.clone();
 
-    // Homogénéité de mission et séquences contiguës 1..n.
+    // Mission homogeneity and contiguous sequences 1..n.
     for (index, event) in events.iter().enumerate() {
         if event.mission_id != mission_id {
             return Err(ReplayError::MissionMismatch {
@@ -146,7 +146,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
         }
     }
 
-    // L'événement 1 doit être la création de la mission.
+    // Event 1 must be the mission creation.
     let (repo, owner, mode, base_sha) = match &premier.kind {
         EventKind::MissionCreated {
             repo,
@@ -156,7 +156,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
         } => (repo.clone(), owner.clone(), *mode, base_sha.clone()),
         _ => {
             return Err(ReplayError::Protocol(
-                "le premier événement doit être MissionCreated".into(),
+                "the first event must be MissionCreated".into(),
             ));
         }
     };
@@ -183,15 +183,15 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
     }
 
     for event in events.iter().skip(1) {
-        // MissionCreated n'est légal qu'en position 1.
+        // MissionCreated is only legal at position 1.
         if matches!(event.kind, EventKind::MissionCreated { .. }) {
             return Err(ReplayError::Protocol(
-                "MissionCreated ne peut apparaître qu'en position 1".into(),
+                "MissionCreated can only appear at position 1".into(),
             ));
         }
 
-        // Idempotence : tout événement dont l'operation_id a déjà été appliqué
-        // est ignoré (sa séquence reste consommée dans le journal).
+        // Idempotence: any event whose operation_id was already applied
+        // is ignored (its sequence remains consumed in the journal).
         if let Some(op) = event.operation_id.as_deref() {
             if rec.applied_ops.iter().any(|o| o == op) {
                 continue;
@@ -200,9 +200,9 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
 
         match &event.kind {
             EventKind::MissionCreated { .. } => {
-                // Déjà rejeté ci-dessus ; conservé pour l'exhaustivité du match.
+                // Already rejected above; kept for match exhaustiveness.
                 return Err(ReplayError::Protocol(
-                    "MissionCreated ne peut apparaître qu'en position 1".into(),
+                    "MissionCreated can only appear at position 1".into(),
                 ));
             }
             EventKind::MissionTransitioned { to } => {
@@ -273,8 +273,8 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                 }
                 match rec.tickets.iter_mut().find(|t| t.id == ticket.id) {
                     Some(existant) => {
-                        // Même état : simple remplacement des métadonnées.
-                        // État différent : la transition doit être légale.
+                        // Same state: simple metadata replacement.
+                        // Different state: the transition must be legal.
                         if existant.state != ticket.state {
                             check_ticket_transition(&existant.state, &ticket.state)
                                 .map_err(ReplayError::IllegalTransition)?;
@@ -282,7 +282,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                         *existant = ticket.clone();
                     }
                     None => {
-                        // Nouveau ticket : son état initial est accepté tel quel.
+                        // New ticket: its initial state is accepted as-is.
                         rec.tickets.push(ticket.clone());
                     }
                 }
@@ -298,7 +298,7 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
                     Some(contract) => contract.revision,
                     None => {
                         return Err(ReplayError::Protocol(
-                            "preuve enregistrée sans contrat préalable".into(),
+                            "evidence recorded without a prior contract".into(),
                         ));
                     }
                 };
@@ -320,12 +320,12 @@ pub fn replay(events: &[Event]) -> Result<MissionRecord, ReplayError> {
             EventKind::ExternalEffectIntended { .. }
             | EventKind::ExternalEffectConfirmed { .. }
             | EventKind::ExternalEffectFailed { .. } => {
-                // Effet externe : aucun champ du record à modifier ici ; seul
-                // l'operation_id est mémorisé ci-dessous.
+                // External effect: no record field to modify here; only
+                // the operation_id is remembered below.
             }
         }
 
-        // Mémorise l'opération appliquée pour l'idempotence du rejeu.
+        // Remembers the applied operation for replay idempotence.
         if let Some(op) = &event.operation_id {
             if !rec.applied_ops.contains(op) {
                 rec.applied_ops.push(op.clone());

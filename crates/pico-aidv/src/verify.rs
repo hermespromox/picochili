@@ -1,6 +1,6 @@
-//! Vérification : validité des preuves vs contrat/SHA courant, évaluation
-//! d'une mission, table de décision déterministe (§3 V « Décision déterministe »
-//! et §7 recette).
+//! Verification: evidence validity vs current contract/SHA, mission
+//! evaluation, deterministic decision table (§3 V "Deterministic decision"
+//! and §7 acceptance).
 
 use std::collections::BTreeSet;
 
@@ -26,19 +26,19 @@ impl std::fmt::Display for EvidenceError {
 }
 impl std::error::Error for EvidenceError {}
 
-/// Valide une preuve contre le contrat et le SHA du candidat courant.
+/// Validates evidence against the contract and the current candidate SHA.
 ///
-/// Ordre de détection documenté (déterministe, première erreur renvoyée) :
-/// 1. `EmptyId` (identifiant vide ou blanc) ;
-/// 2. `EmptySha` (SHA vide ou blanc) ;
-/// 3. `EmptyArtifactRef` (référence d'artefact vide ou blanche) ;
-/// 4. `EmptyCriteria` (aucun critère référencé) ;
-/// 5. `MissionMismatch` (mission de la preuve ≠ mission du contrat) ;
-/// 6. `StaleRevision` (révision de contrat ≠ révision du contrat) ;
-/// 7. `StaleSha` (SHA de la preuve ≠ SHA courant) ;
-/// 8. `UnknownCriterion` (premier critère inconnu du contrat, dans l'ordre de
-///    `criteria_ids`) ;
-/// 9. `UnknownCheck` (check_id absent des `required_checks` du contrat).
+/// Documented detection order (deterministic, first error returned):
+/// 1. `EmptyId` (empty or blank identifier);
+/// 2. `EmptySha` (empty or blank SHA);
+/// 3. `EmptyArtifactRef` (empty or blank artifact reference);
+/// 4. `EmptyCriteria` (no referenced criterion);
+/// 5. `MissionMismatch` (evidence mission ≠ contract mission);
+/// 6. `StaleRevision` (evidence contract revision ≠ contract revision);
+/// 7. `StaleSha` (evidence SHA ≠ current SHA);
+/// 8. `UnknownCriterion` (first criterion unknown to the contract, in
+///    `criteria_ids` order);
+/// 9. `UnknownCheck` (check_id absent from the contract's `required_checks`).
 pub fn validate_evidence(
     ev: &Evidence,
     contract: &Contract,
@@ -85,37 +85,37 @@ pub fn validate_evidence(
     Ok(())
 }
 
-/// Vrai si la preuve porte sur (mission, révision de contrat, SHA) courants.
-/// Sert à invalider les preuves d'un ancien candidat sans les jeter du journal.
+/// True if the evidence targets the current (mission, contract revision, SHA).
+/// Used to invalidate old-candidate evidence without discarding it from the journal.
 pub fn evidence_is_current(ev: &Evidence, contract: &Contract, current_sha: &str) -> bool {
     ev.mission_id == contract.mission_id
         && ev.contract_revision == contract.revision
         && ev.sha == current_sha
 }
 
-/// Résultat de l'évaluation de la mission sur le candidat courant. Tous les
-/// vecteurs sont triés et sans doublons.
+/// Result of the mission evaluation on the current candidate. All
+/// vectors are sorted and deduplicated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evaluation {
     pub candidate_sha: String,
     pub contract_revision: u32,
-    /// Critères du contrat couverts par au moins une preuve Passed courante.
+    /// Contract criteria covered by at least one current Passed evidence.
     pub criteria_covered: Vec<CriteriaId>,
-    /// Critères du contrat sans preuve Passed courante.
+    /// Contract criteria without current Passed evidence.
     pub criteria_uncovered: Vec<CriteriaId>,
-    /// check_id ayant au moins une preuve Failed courante.
+    /// check_ids having at least one current Failed evidence.
     pub failed_checks: Vec<String>,
-    /// required_checks du contrat n'ayant AUCUNE preuve courante (ni Passed,
-    /// ni Failed, ni NotRun). Un check Failed n'est donc PAS missing : il
-    /// renvoie en Do (échec de code), pas en Blocage.
+    /// Contract required_checks having NO current evidence (neither Passed,
+    /// nor Failed, nor NotRun). A Failed check is therefore NOT missing: it
+    /// returns to Do (code failure), not to Blocked.
     pub missing_checks: Vec<String>,
-    /// check_id ayant une preuve NotRun courante (contrôle indisponible).
+    /// check_ids having a current NotRun evidence (check unavailable).
     pub not_run_checks: Vec<String>,
 }
 
-/// La décision que le moteur peut déduire de l'évaluation seule. Les retours
-/// ReturnToItemize / ReturnToAsk sont des décisions d'orchestration/planner
-/// (pas déductibles des preuves) ; `decide` ne les produit pas.
+/// The decision the engine can infer from the evaluation alone. The
+/// ReturnToItemize / ReturnToAsk outcomes are orchestration/planner decisions
+/// (not inferable from evidence); `decide` never produces them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextStep {
     ReturnToDo { reason: String },
@@ -125,10 +125,10 @@ pub enum NextStep {
     Verified,
 }
 
-/// Évalue une mission : seules les preuves *courantes* (même mission, même
-/// révision de contrat, même SHA) comptent. Une preuve d'un ancien SHA ou
-/// d'une ancienne révision est ignorée (elle ne fait pas échouer, elle ne
-/// compte pas).
+/// Evaluates a mission: only *current* evidence (same mission, same
+/// contract revision, same SHA) counts. Evidence from an old SHA or
+/// an old revision is ignored (it does not cause failure, it simply does not
+/// count).
 pub fn evaluate_mission(
     contract: &Contract,
     evidences: &[Evidence],
@@ -191,36 +191,36 @@ pub fn evaluate_mission(
     }
 }
 
-/// Table de décision déterministe (spec §3 V), ordre de priorité strict :
-/// 1. contrôle obligatoire manquant ou non exécuté (NotRun) → Blocked ;
-/// 2. sinon au moins une preuve Failed courante → ReturnToDo ;
-/// 3. sinon au moins un critère non couvert → ReturnToDo ;
-/// 4. sinon → Verified.
+/// Deterministic decision table (spec §3 V), strict priority order:
+/// 1. missing or not-run (NotRun) required check → Blocked;
+/// 2. otherwise at least one current Failed evidence → ReturnToDo;
+/// 3. otherwise at least one uncovered criterion → ReturnToDo;
+/// 4. otherwise → Verified.
 ///
-/// Ne produit jamais ReturnToItemize ni ReturnToAsk.
+/// Never produces ReturnToItemize nor ReturnToAsk.
 pub fn decide(evaluation: &Evaluation) -> NextStep {
     if !evaluation.missing_checks.is_empty() || !evaluation.not_run_checks.is_empty() {
         let mut detail = Vec::new();
         if !evaluation.missing_checks.is_empty() {
             detail.push(format!(
-                "contrôles obligatoires sans preuve Passed: {}",
+                "required checks without Passed evidence: {}",
                 evaluation.missing_checks.join(", ")
             ));
         }
         if !evaluation.not_run_checks.is_empty() {
             detail.push(format!(
-                "contrôles non exécutés (NotRun): {}",
+                "checks not run (NotRun): {}",
                 evaluation.not_run_checks.join(", ")
             ));
         }
         return NextStep::Blocked {
-            reason: detail.join(" ; "),
+            reason: detail.join("; "),
         };
     }
     if !evaluation.failed_checks.is_empty() {
         return NextStep::ReturnToDo {
             reason: format!(
-                "preuve(s) Failed sur le candidat courant: {}",
+                "Failed evidence on the current candidate: {}",
                 evaluation.failed_checks.join(", ")
             ),
         };
@@ -228,7 +228,7 @@ pub fn decide(evaluation: &Evaluation) -> NextStep {
     if !evaluation.criteria_uncovered.is_empty() {
         return NextStep::ReturnToDo {
             reason: format!(
-                "critère(s) non couvert(s) par une preuve Passed courante: {}",
+                "criterion/criteria not covered by current Passed evidence: {}",
                 evaluation.criteria_uncovered.join(", ")
             ),
         };
