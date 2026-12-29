@@ -256,7 +256,7 @@ mod tests {
     fn blocked_resumes_only_its_phase() {
         let blocked = MissionState::Blocked {
             phase: MissionPhase::Verify,
-            reason: "contrôle indisponible".into(),
+            reason: "check unavailable".into(),
         };
         assert!(check_mission_transition(&MissionState::Verify, &blocked).is_ok());
         assert!(check_mission_transition(&blocked, &MissionState::Verify).is_ok());
