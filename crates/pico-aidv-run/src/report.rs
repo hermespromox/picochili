@@ -1,26 +1,26 @@
-//! Rapport de mission AIDV (spec §4 « Rapport final ») : vue dérivée, en
-//! lecture seule, construite depuis le `MissionRecord` (le journal rejoué).
+//! AIDV mission report (spec §4 "Final report"): derived view, read-only,
+//! built from the `MissionRecord` (the replayed journal).
 //!
-//! Le rapport distingue l'état technique (vérifié/…) de la livraison
-//! (publié/fusionné/déployé) : en v1 la livraison s'arrête à la branche locale
-//! vérifiée, donc `DeliveryState` ne produit que `None` ou `LocalBranchVerified`
-//! tant que rien d'autre n'est journalisé.
+//! The report distinguishes the technical state (verified/...) from the delivery
+//! (published/merged/deployed): in v1 delivery stops at the verified local
+//! branch, so `DeliveryState` only produces `None` or `LocalBranchVerified`
+//! as long as nothing else is journaled.
 
 use pico_aidv::model::{MissionRecord, MissionState};
 use pico_aidv::verify::{decide, evaluate_mission, Evaluation, NextStep};
 
-/// État de livraison, distinct de l'état technique de la mission.
+/// Delivery state, distinct from the technical state of the mission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryState {
-    /// Pas encore vérifié : rien n'est livrable.
+    /// Not verified yet: nothing is deliverable.
     None,
-    /// Branche locale vérifiée (mission `Verified`), pas de publication.
+    /// Verified local branch (mission `Verified`), no publication.
     LocalBranchVerified,
-    /// Publié (branche poussée ou PR ouverte) — jamais produit par `build_report`.
+    /// Published (branch pushed or PR opened) — never produced by `build_report`.
     Published,
-    /// Fusionné — jamais produit par `build_report`.
+    /// Merged — never produced by `build_report`.
     Merged,
-    /// Déployé — jamais produit par `build_report`.
+    /// Deployed — never produced by `build_report`.
     Deployed,
 }
 
@@ -33,7 +33,7 @@ pub struct TicketSummary {
     pub criteria_ids: Vec<String>,
 }
 
-/// Rapport d'une mission à un instant donné.
+/// Report of a mission at a given point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissionReport {
     pub mission_id: String,
@@ -51,31 +51,31 @@ pub struct MissionReport {
     pub delivery: DeliveryState,
 }
 
-/// Construit le rapport d'un `MissionRecord`.
-/// - `state` / `phase` : rendus lisibles (format Debug des enums suffit) ;
-/// - `contract_revision` : `record.contract.as_ref().map(|c| c.revision)` ;
-/// - SHA candidat : `candidate_sha` s'il est fourni, sinon
-///   `record.candidate_sha`, sinon le SHA de la dernière preuve
-///   (`record.evidences.last().map(|e| e.sha)`) ;
-/// - si contrat ET SHA candidat présents : `evaluate_mission` puis `decide`
-///   → `evaluation` / `decision` ; sinon tous deux `None` ;
-/// - `delivery` : `LocalBranchVerified` si `record.state == MissionState::Verified`,
-///   sinon `None` ;
-/// - `tickets` : un `TicketSummary` par ticket, dans l'ordre du journal.
+/// Builds the report of a `MissionRecord`.
+/// - `state` / `phase`: readable renderings (Debug format of the enums suffices);
+/// - `contract_revision`: `record.contract.as_ref().map(|c| c.revision)`;
+/// - Candidate SHA: `candidate_sha` if provided, otherwise
+///   `record.candidate_sha`, otherwise the SHA of the last evidence
+///   (`record.evidences.last().map(|e| e.sha)`);
+/// - if contract AND candidate SHA are present: `evaluate_mission` then `decide`
+///   → `evaluation` / `decision`; otherwise both `None`;
+/// - `delivery`: `LocalBranchVerified` if `record.state == MissionState::Verified`,
+///   otherwise `None`;
+/// - `tickets`: one `TicketSummary` per ticket, in journal order.
 pub fn build_report(record: &MissionRecord, candidate_sha: Option<&str>) -> MissionReport {
-    // Vue lisible de l'état technique : Debug de l'état et de sa phase.
+    // Readable view of the technical state: Debug of the state and its phase.
     let state = format!("{:?}", record.state);
     let phase = format!("{:?}", record.state.phase());
     let contract_revision = record.contract.as_ref().map(|c| c.revision);
 
-    // SHA candidat : paramètre explicite prioritaire, puis champ du record,
-    // enfin la dernière preuve enregistrée dans le journal.
+    // Candidate SHA: explicit parameter has priority, then the record field,
+    // then the last evidence recorded in the journal.
     let sha = candidate_sha
         .map(|s| s.to_string())
         .or_else(|| record.candidate_sha.clone())
         .or_else(|| record.evidences.last().map(|e| e.sha.clone()));
 
-    // Évaluation et décision seulement si un contrat ET un SHA existent.
+    // Evaluation and decision only if a contract AND a SHA exist.
     let (evaluation, decision) = match (record.contract.as_ref(), sha.as_deref()) {
         (Some(contract), Some(sha)) => {
             let evaluation = evaluate_mission(contract, &record.evidences, sha);
@@ -85,14 +85,14 @@ pub fn build_report(record: &MissionRecord, candidate_sha: Option<&str>) -> Miss
         _ => (None, None),
     };
 
-    // La livraison v1 s'arrête à la branche locale vérifiée.
+    // v1 delivery stops at the verified local branch.
     let delivery = if record.state == MissionState::Verified {
         DeliveryState::LocalBranchVerified
     } else {
         DeliveryState::None
     };
 
-    // Un résumé par ticket, dans l'ordre du journal (sans tri).
+    // One summary per ticket, in journal order (no sorting).
     let tickets = record
         .tickets
         .iter()
@@ -122,7 +122,7 @@ pub fn build_report(record: &MissionRecord, candidate_sha: Option<&str>) -> Miss
     }
 }
 
-/// Joint une liste d'identifiants, ou « - » si elle est vide.
+/// Joins a list of identifiers, or "-" if it is empty.
 fn join_ids(items: &[String]) -> String {
     if items.is_empty() {
         "-".to_string()
@@ -131,35 +131,35 @@ fn join_ids(items: &[String]) -> String {
     }
 }
 
-/// Rend le rapport en texte déterministe (une entrée = une ligne ou bloc),
-/// obligatoirement : id de mission, état + phase, dépôt, révision du contrat,
-/// lignes de tickets (id, état, tentative), critères couverts / non couverts,
-/// décision si présente, état de livraison et nombre de preuves.
+/// Renders the report as deterministic text (one entry = one line or block),
+/// always including: mission id, state + phase, repository, contract revision,
+/// ticket lines (id, state, attempt), covered / uncovered criteria,
+/// decision if present, delivery state and number of evidences.
 pub fn render_text(report: &MissionReport) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("Mission: {}", report.mission_id));
-    lines.push(format!("État: {} (phase {})", report.state, report.phase));
-    lines.push(format!("Dépôt: {} (owner: {})", report.repo, report.owner));
+    lines.push(format!("State: {} (phase {})", report.state, report.phase));
+    lines.push(format!("Repo: {} (owner: {})", report.repo, report.owner));
     lines.push(format!(
-        "Contrat: révision {}",
+        "Contract: revision {}",
         report
             .contract_revision
             .map(|r| r.to_string())
             .unwrap_or_else(|| "-".to_string())
     ));
-    lines.push(format!("SHA de base: {}", report.base_sha));
+    lines.push(format!("Base SHA: {}", report.base_sha));
     lines.push(format!(
-        "SHA candidat: {}",
+        "Candidate SHA: {}",
         report.candidate_sha.as_deref().unwrap_or("-")
     ));
 
     lines.push(format!("Tickets ({}):", report.tickets.len()));
     if report.tickets.is_empty() {
-        lines.push("  - aucun ticket".to_string());
+        lines.push("  - no ticket".to_string());
     }
     for ticket in &report.tickets {
         lines.push(format!(
-            "  - {}: état {}, tentative {} (critères: {} ; dépend de: {})",
+            "  - {}: state {}, attempt {} (criteria: {}; depends on: {})",
             ticket.id,
             ticket.state,
             ticket.attempt,
@@ -170,48 +170,48 @@ pub fn render_text(report: &MissionReport) -> String {
 
     match &report.evaluation {
         Some(evaluation) => {
-            lines.push("Évaluation:".to_string());
+            lines.push("Evaluation:".to_string());
             lines.push(format!(
-                "  Critères couverts: {}",
+                "  Criteria covered: {}",
                 join_ids(&evaluation.criteria_covered)
             ));
             lines.push(format!(
-                "  Critères non couverts: {}",
+                "  Criteria uncovered: {}",
                 join_ids(&evaluation.criteria_uncovered)
             ));
-            // Contrôles en anomalie : imprimés seulement s'ils existent.
+            // Anomalous checks: printed only if they exist.
             if !evaluation.failed_checks.is_empty() {
                 lines.push(format!(
-                    "  Contrôles échoués: {}",
+                    "  Failed checks: {}",
                     evaluation.failed_checks.join(", ")
                 ));
             }
             if !evaluation.missing_checks.is_empty() {
                 lines.push(format!(
-                    "  Contrôles manquants: {}",
+                    "  Missing checks: {}",
                     evaluation.missing_checks.join(", ")
                 ));
             }
             if !evaluation.not_run_checks.is_empty() {
                 lines.push(format!(
-                    "  Contrôles non exécutés: {}",
+                    "  Not-run checks: {}",
                     evaluation.not_run_checks.join(", ")
                 ));
             }
         }
         None => {
-            lines.push("Évaluation: indisponible".to_string());
-            lines.push("  Critères couverts: -".to_string());
-            lines.push("  Critères non couverts: -".to_string());
+            lines.push("Evaluation: unavailable".to_string());
+            lines.push("  Criteria covered: -".to_string());
+            lines.push("  Criteria uncovered: -".to_string());
         }
     }
 
     match &report.decision {
-        Some(decision) => lines.push(format!("Décision: {decision:?}")),
-        None => lines.push("Décision: -".to_string()),
+        Some(decision) => lines.push(format!("Decision: {decision:?}")),
+        None => lines.push("Decision: -".to_string()),
     }
-    lines.push(format!("Livraison: {:?}", report.delivery));
-    lines.push(format!("Preuves: {}", report.evidence_count));
+    lines.push(format!("Delivery: {:?}", report.delivery));
+    lines.push(format!("Evidences: {}", report.evidence_count));
 
     let mut rendered = lines.join("\n");
     rendered.push('\n');

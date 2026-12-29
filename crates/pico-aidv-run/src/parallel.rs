@@ -1,7 +1,7 @@
-//! Do **parallèle** par vagues : tous les tickets prêts à un instant donné
-//! (dépendances `Accepted`) exécutent leur phase d'écriture de code en
-//! parallèle (un thread + un worktree par ticket) ; la façade sérialise ensuite
-//! commit → contrôles sandbox → preuves → transitions (journal à écrivain unique).
+//! **Parallel** Do by waves: all tickets ready at a given time
+//! (dependencies `Accepted`) execute their code-writing phase in
+//! parallel (one thread + one worktree per ticket); the facade then serializes
+//! commit → sandbox checks → evidences → transitions (single-writer journal).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,24 +27,24 @@ use crate::{
 pub struct WaveOutcome {
     pub ticket_ids: Vec<String>,
     pub accepted: Vec<String>,
-    /// Tickets revenus `Ready` (contrôles en échec, retry possible).
+    /// Tickets back to `Ready` (failed checks, retry possible).
     pub failed: Vec<String>,
-    /// Tickets `Blocked` (Coder en erreur ou isolation indisponible).
+    /// Tickets `Blocked` (Coder error or isolation unavailable).
     pub blocked: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct AutoParallelOutcome {
     pub waves: Vec<WaveOutcome>,
-    /// SHA du dernier ticket accepté dans l'ordre topologique (candidat intégré).
+    /// SHA of the last accepted ticket in topological order (integrated candidate).
     pub final_sha: Option<String>,
     pub next_step: Option<NextStep>,
     pub verified: bool,
     pub report_text: String,
 }
 
-/// État d'un ticket préparé pour une vague : snapshot avant la vague (pour
-/// détecter le progrès), ticket `Running` journalisé, et contexte Coder.
+/// State of a ticket prepared for a wave: snapshot before the wave (to
+/// detect progress), journaled `Running` ticket, and Coder context.
 struct PreparedTicket {
     ticket_id: String,
     worktree: PathBuf,
@@ -54,9 +54,9 @@ struct PreparedTicket {
     ctx: CoderContext,
 }
 
-/// Résumé déterministe des preuves `Failed` déjà journalisées pour un ticket
-/// (dans l'ordre du journal) : une ligne `<check_id>: <observed>` par preuve.
-/// `None` s'il n'existe aucune preuve `Failed` pour ce ticket.
+/// Deterministic summary of the `Failed` evidences already journaled for a
+/// ticket (in journal order): one `<check_id>: <observed>` line per evidence.
+/// `None` if there is no `Failed` evidence for this ticket.
 fn feedback_for_ticket(record: &MissionRecord, ticket_id: &str) -> Option<String> {
     let lines: Vec<String> = record
         .evidences
@@ -76,10 +76,10 @@ fn feedback_for_ticket(record: &MissionRecord, ticket_id: &str) -> Option<String
     }
 }
 
-/// Base d'un ticket : `record.base_sha` s'il n'a aucune dépendance, sinon le SHA
-/// candidat de la dernière dépendance `Accepted` dans l'ordre topologique
-/// (limite v1 documentée pour les dépendances multiples : pas de merge
-/// multi-branches, la base est le dernier dépendant accepté).
+/// Base of a ticket: `record.base_sha` if it has no dependency, otherwise the
+/// candidate SHA of the last `Accepted` dependency in topological order
+/// (v1 limitation documented for multiple dependencies: no multi-branch
+/// merge, the base is the last accepted dependent).
 fn base_for_ticket(
     record: &MissionRecord,
     order: &[String],
@@ -100,7 +100,7 @@ fn base_for_ticket(
         if dependency.state == TicketState::Accepted {
             let sha = dependency.candidate_sha.clone().ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "ticket {} : dépendance {dependency_id} acceptée sans SHA candidat",
+                    "ticket {}: dependency {dependency_id} accepted without candidate SHA",
                     ticket.id
                 ))
             })?;
@@ -109,13 +109,13 @@ fn base_for_ticket(
     }
     base.ok_or_else(|| {
         ServiceError::Protocol(format!(
-            "ticket {} : aucune dépendance acceptée ne fournit de base",
+            "ticket {}: no accepted dependency provides a base",
             ticket.id
         ))
     })
 }
 
-/// Résultat d'un contrôle isolé au format `CheckResult` (même schéma que
+/// Result of an isolated check in `CheckResult` format (same schema as
 /// `run_ticket` / `run_ticket_with_coder`).
 fn evaluate_check_output(
     worktree: &std::path::Path,
@@ -139,95 +139,95 @@ fn evaluate_check_output(
 }
 
 impl MissionService {
-    /// Voir doc de design `docs/aidv-mode-design.md` §4 et le détail ci-dessous.
+    /// See design doc `docs/aidv-mode-design.md` §4 and the detail below.
     ///
-    /// 1. valide : phase `Do`, contrat requis, `checks_from_contract` non vide,
-    ///    ≥ 1 ticket, `max_attempts ≥ 1` (sinon `Protocol`) ;
-    /// 2. `order = topological_order(tickets)` ;
-    /// 3. boucle de vagues (garde : au plus `max_attempts * tickets.len()` vagues) :
-    ///    - `prêts` = tickets (dans `order`) dont toutes les `depends_on` sont
-    ///      `Accepted`, d'état `Planned|Open|Ready`, avec `attempt < max_attempts` ;
-    ///    - s'il n'y a aucun prêt → fin de boucle ;
-    ///    - préparation SÉRIELLE : promotions `Planned→Open→Ready`,
-    ///      branche `aidv-<mission>-<ticket>` (validée), worktree
-    ///      `worktree_root/<mission>-<ticket>` créé s'il n'existe pas
-    ///      (`add_worktree` avec `base` : si `depends_on` vide → `record.base_sha`
-    ///      sinon SHA du dernier (`order`) des dépendants `Accepted` — limite v1
-    ///      documentée pour les dépendances multiples), puis
-    ///      `TicketUpserted(Running, attempt+1, worktree, candidate_sha: None)` ;
-    ///    - phase PARALLÈLE : `std::thread::scope` + un thread par ticket prêt ;
-    ///      chaque thread construit un `CoderContext` (snapshot du ticket Running,
-    ///      `attempt`, `feedback` = résumé des preuves `Failed` précédentes du
-    ///      ticket sinon `None`) et appelle `coder.implement(&ctx)` ;
-    ///    - finition SÉRIELLE par ticket (dans l'ordre de la vague) :
-    ///      `Err(e)` → `TicketUpserted(Blocked{reason: format!("coder: {e}")})` ;
-    ///      `Ok` → commit si nécessaire (`commit_all`), `sha = head_sha`, contrôles
-    ///      `probe_sandbox`/`run_isolated` + `Evidence` par contrôle (même schéma
-    ///      que `run_ticket_with_coder`, `contract_revision` courant),
-    ///      `TicketUpserted(Checking, candidate_sha Some(sha))` puis `Accepted` si
-    ///      tous passent sinon `Ready` ; isolation indisponible → `NotRun` +
-    ///      `Blocked` (fail-closed) ;
-    ///    - si aucune acceptation dans la vague et aucun changement d'état (ni
-    ///      `TicketState`, ni compteur `attempt` d'un ticket de la vague) → fin ;
-    /// 4. si TOUS les tickets sont `Accepted` : preuves mission-level
-    ///    (`ticket_id: None`) de tous les `checks` sur le SHA final (worktree du
-    ///    dernier ticket de `order`), puis `verify_mission(mission, &final)` ;
-    ///    `next_step: Some(…)`, `verified`, `report_text`
-    ///    (`render_text(&self.report(mission, Some(&final))?)`) ; sinon
-    ///    `next_step: None`, `verified: false`, `report_text` du rapport courant.
+    /// 1. validates: phase `Do`, contract required, `checks_from_contract` non-empty,
+    ///    ≥ 1 ticket, `max_attempts ≥ 1` (otherwise `Protocol`);
+    /// 2. `order = topological_order(tickets)`;
+    /// 3. wave loop (guard: at most `max_attempts * tickets.len()` waves):
+    ///    - `ready` = tickets (in `order`) whose `depends_on` are all
+    ///      `Accepted`, state `Planned|Open|Ready`, with `attempt < max_attempts`;
+    ///    - if there are no ready tickets → end of loop;
+    ///    - SERIAL preparation: promotions `Planned→Open→Ready`,
+    ///      branch `aidv-<mission>-<ticket>` (validated), worktree
+    ///      `worktree_root/<mission>-<ticket>` created if it does not exist
+    ///      (`add_worktree` with `base`: if `depends_on` empty → `record.base_sha`
+    ///      otherwise SHA of the last (`order`) `Accepted` dependent — v1
+    ///      limitation documented for multiple dependencies), then
+    ///      `TicketUpserted(Running, attempt+1, worktree, candidate_sha: None)`;
+    ///    - PARALLEL phase: `std::thread::scope` + one thread per ready ticket;
+    ///      each thread builds a `CoderContext` (Running ticket snapshot,
+    ///      `attempt`, `feedback` = summary of the ticket's previous `Failed`
+    ///      evidences otherwise `None`) and calls `coder.implement(&ctx)`;
+    ///    - SERIAL finishing per ticket (in wave order):
+    ///      `Err(e)` → `TicketUpserted(Blocked{reason: format!("coder: {e}")})`;
+    ///      `Ok` → commit if necessary (`commit_all`), `sha = head_sha`, checks
+    ///      `probe_sandbox`/`run_isolated` + `Evidence` per check (same schema
+    ///      as `run_ticket_with_coder`, current `contract_revision`),
+    ///      `TicketUpserted(Checking, candidate_sha Some(sha))` then `Accepted` if
+    ///      all pass otherwise `Ready`; isolation unavailable → `NotRun` +
+    ///      `Blocked` (fail-closed);
+    ///    - if no acceptance in the wave and no state change (neither
+    ///      `TicketState`, nor `attempt` counter of a wave ticket) → end;
+    /// 4. if ALL tickets are `Accepted`: mission-level evidences
+    ///    (`ticket_id: None`) of all `checks` on the final SHA (worktree of the
+    ///    last ticket of `order`), then `verify_mission(mission, &final)`;
+    ///    `next_step: Some(...)`, `verified`, `report_text`
+    ///    (`render_text(&self.report(mission, Some(&final))?)`); otherwise
+    ///    `next_step: None`, `verified: false`, `report_text` of the current report.
     ///
-    /// Le Coder est emprunté via `&(dyn TicketCoder + Sync) :` le trait objet
-    /// porte l'auto-trait `Sync`, ce qui rend l'emprunt `Send` et permet de le
-    /// partager entre les threads de la vague sans modifier `coder.rs`. Toutes
-    /// les écritures au journal et tous les rechargements se font dans le
-    /// thread principal ; les threads n'appellent que `coder.implement`.
+    /// The Coder is borrowed via `&(dyn TicketCoder + Sync)`: the trait object
+    /// carries the `Sync` auto-trait, which makes the borrow `Send` and allows
+    /// sharing it between the wave threads without modifying `coder.rs`. All
+    /// journal writes and all reloads happen in the main thread; the threads
+    /// only call `coder.implement`.
     pub fn auto_run_tickets_parallel(
         &self,
         mission_id: &str,
         coder: &(dyn TicketCoder + Sync),
         max_attempts: u32,
     ) -> Result<AutoParallelOutcome, ServiceError> {
-        // 1. Préconditions protocolaires (dans l'ordre documenté).
+        // 1. Protocol preconditions (in documented order).
         let record = self.load(mission_id)?;
         if record.state != MissionState::Do {
             return Err(ServiceError::Protocol(format!(
-                "auto_run_tickets_parallel exige la phase Do, état courant {:?}",
+                "auto_run_tickets_parallel requires phase Do, current state {:?}",
                 record.state
             )));
         }
         let contract = record.contract.as_ref().ok_or_else(|| {
             ServiceError::Protocol(format!(
-                "mission {mission_id} sans contrat : impossible d'exécuter les tickets"
+                "mission {mission_id} without contract: cannot execute the tickets"
             ))
         })?;
         let checks = checks_from_contract(contract);
         if checks.is_empty() {
             return Err(ServiceError::Protocol(format!(
-                "mission {mission_id} : aucun contrôle exécutable dans le contrat"
+                "mission {mission_id}: no executable check in the contract"
             )));
         }
         if record.tickets.is_empty() {
             return Err(ServiceError::Protocol(format!(
-                "mission {mission_id} : aucun ticket à exécuter"
+                "mission {mission_id}: no ticket to execute"
             )));
         }
         if max_attempts == 0 {
             return Err(ServiceError::Protocol(
-                "auto_run_tickets_parallel exige max_attempts >= 1".to_string(),
+                "auto_run_tickets_parallel requires max_attempts >= 1".to_string(),
             ));
         }
 
-        // 2. Ordre topologique déterministe.
+        // 2. Deterministic topological order.
         let order = topological_order(&record.tickets)?;
         let max_waves = (max_attempts as usize).saturating_mul(order.len());
         let mut waves: Vec<WaveOutcome> = Vec::new();
 
-        // 3. Boucle de vagues.
+        // 3. Wave loop.
         while waves.len() < max_waves {
             let record = self.load(mission_id)?;
 
-            // Tickets prêts : dépendances toutes `Accepted`, état exécutable,
-            // tentatives restantes.
+            // Ready tickets: all dependencies `Accepted`, executable state,
+            // remaining attempts.
             let ready: Vec<Ticket> = order
                 .iter()
                 .filter_map(|ticket_id| {
@@ -264,7 +264,7 @@ impl MissionService {
                 .as_ref()
                 .ok_or_else(|| {
                     ServiceError::Protocol(format!(
-                        "mission {mission_id} sans contrat : impossible d'enregistrer des preuves"
+                        "mission {mission_id} without contract: cannot record evidences"
                     ))
                 })?
                 .revision;
@@ -274,7 +274,7 @@ impl MissionService {
                 record.evidences.iter().map(|ev| ev.id.clone()).collect();
             let mut prepared: Vec<PreparedTicket> = Vec::with_capacity(ready.len());
 
-            // Préparation SÉRIELLE : promotions, worktree, TicketUpserted(Running).
+            // SERIAL preparation: promotions, worktree, TicketUpserted(Running).
             for ticket in &ready {
                 let base = base_for_ticket(&record, &order, ticket)?;
                 let branch = format!("aidv-{mission_id}-{}", ticket.id);
@@ -286,11 +286,11 @@ impl MissionService {
                 let worktree_str = worktree
                     .to_str()
                     .ok_or_else(|| {
-                        ServiceError::Protocol("chemin de worktree non UTF-8".to_string())
+                        ServiceError::Protocol("non-UTF-8 worktree path".to_string())
                     })?
                     .to_string();
 
-                // Promotions légales Planned → Open → Ready.
+                // Legal promotions Planned → Open → Ready.
                 let mut current = ticket.clone();
                 if current.state == TicketState::Planned {
                     current.state = TicketState::Open;
@@ -315,7 +315,7 @@ impl MissionService {
                     )?;
                 }
 
-                // Worktree créé au premier essai, réutilisé au retry.
+                // Worktree created on first attempt, reused on retry.
                 if !worktree.exists() {
                     let repo =
                         GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
@@ -357,7 +357,7 @@ impl MissionService {
                 });
             }
 
-            // Phase PARALLÈLE : un thread par ticket, résultats rangés par index.
+            // PARALLEL phase: one thread per ticket, results stored by index.
             let results: Mutex<Vec<Option<Result<CoderReport, String>>>> =
                 Mutex::new((0..prepared.len()).map(|_| None).collect());
             std::thread::scope(|scope| {
@@ -376,8 +376,8 @@ impl MissionService {
                 .into_inner()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-            // Finition SÉRIELLE dans l'ordre de la vague : commit, contrôles,
-            // preuves et transitions — le journal n'a qu'un seul écrivain.
+            // SERIAL finishing in wave order: commit, checks,
+            // evidences and transitions — the journal has a single writer.
             let mut wave = WaveOutcome {
                 ticket_ids: prepared
                     .iter()
@@ -392,7 +392,7 @@ impl MissionService {
             for (index, item) in prepared.iter().enumerate() {
                 let coder_result = results[index].take().ok_or_else(|| {
                     ServiceError::Protocol(format!(
-                        "auto_run_tickets_parallel : aucun résultat du Coder pour {}",
+                        "auto_run_tickets_parallel: no Coder result for {}",
                         item.ticket_id
                     ))
                 })?;
@@ -424,19 +424,19 @@ impl MissionService {
                             GitWorkspace::new(&item.worktree, self.config.git.clone());
                         if !workspace.is_clean()? {
                             workspace.commit_all(&format!(
-                                "aidv: {} tentative {}",
+                                "aidv: {} attempt {}",
                                 item.ticket_id, item.attempt
                             ))?;
                         }
                         let sha = workspace.head_sha()?;
 
-                        // Contrôles sous isolation, preuves par contrôle.
+                        // Checks under isolation, one evidence per check.
                         let mut all_passed = true;
                         let mut sandbox_failure: Option<String> = None;
                         for check in &checks {
                             let probe = probe_sandbox();
                             if !probe.available {
-                                // Fail-closed : aucune exécution, preuve NotRun.
+                                // Fail-closed: no execution, NotRun evidence.
                                 let reason = probe.detail.clone();
                                 let id = unique_evidence_id(
                                     &mut used_ids,
@@ -517,7 +517,7 @@ impl MissionService {
                             continue;
                         }
 
-                        // Ticket → Checking (SHA candidat), puis Accepted ou Ready.
+                        // Ticket → Checking (candidate SHA), then Accepted or Ready.
                         let mut checking = item.running.clone();
                         checking.state = TicketState::Checking;
                         checking.candidate_sha = Some(sha.clone());
@@ -572,8 +572,8 @@ impl MissionService {
             }
         }
 
-        // 4. Tous les tickets acceptés → preuves mission-level sur le SHA final,
-        // puis vérification et rapport au SHA candidat.
+        // 4. All tickets accepted → mission-level evidences on the final SHA,
+        // then verification and report at the candidate SHA.
         let record = self.load(mission_id)?;
         let all_accepted = order.iter().all(|ticket_id| {
             record
@@ -585,7 +585,7 @@ impl MissionService {
         if all_accepted {
             let last_ticket_id = order.last().ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "mission {mission_id} : ordre topologique vide pour les preuves finales"
+                    "mission {mission_id}: empty topological order for the final evidences"
                 ))
             })?;
             let last_ticket = record
@@ -594,12 +594,12 @@ impl MissionService {
                 .find(|t| &t.id == last_ticket_id)
                 .ok_or_else(|| {
                     ServiceError::Protocol(format!(
-                        "ticket introuvable dans la mission {mission_id}: {last_ticket_id}"
+                        "ticket not found in mission {mission_id}: {last_ticket_id}"
                     ))
                 })?;
             let final_sha = last_ticket.candidate_sha.clone().ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "ticket {last_ticket_id} accepté sans SHA candidat dans {mission_id}"
+                    "ticket {last_ticket_id} accepted without candidate SHA in {mission_id}"
                 ))
             })?;
             let worktree = last_ticket
@@ -613,7 +613,7 @@ impl MissionService {
                 });
             let contract = record.contract.as_ref().ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "mission {mission_id} sans contrat : impossible d'enregistrer les preuves finales"
+                    "mission {mission_id} without contract: cannot record the final evidences"
                 ))
             })?;
             let mut used_ids: BTreeSet<String> =
@@ -668,7 +668,7 @@ impl MissionService {
             });
         }
 
-        // Tous tickets non acceptés : pas de vérification, rapport courant.
+        // Not all tickets accepted: no verification, current report.
         let final_sha = order.iter().rev().find_map(|ticket_id| {
             record
                 .tickets

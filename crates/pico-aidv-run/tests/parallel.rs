@@ -1,6 +1,6 @@
-//! Tests d'intégration du **Do parallèle par vagues** : tickets prêts exécutés
-//! en parallèle via threads (un worktree par ticket), journal sérialisé dans le
-//! thread principal, preuves mission-level sur le SHA intégré puis verify.
+//! Integration tests of **parallel Do by waves**: ready tickets executed
+//! in parallel via threads (one worktree per ticket), journal serialized in the
+//! main thread, mission-level evidences on the integrated SHA then verify.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,8 +53,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -65,7 +65,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -104,11 +104,11 @@ fn contract_with_command(mission_id: &str, command: &str) -> Contract {
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: Some(command.to_string()),
         }],
     )
@@ -130,7 +130,7 @@ fn ticket(mission_id: &str, id: &str, depends_on: &[&str]) -> Ticket {
     }
 }
 
-/// Ouvre l'Ask puis le clôt avec contrat + tickets (mission en phase Do).
+/// Opens the Ask then closes it with contract + tickets (mission in phase Do).
 fn start_mission(svc: &MissionService, fx: &Fixture, contract: &Contract, tickets: &[Ticket]) {
     svc.open_ask(M, "owner/repo", "owner", &fx.base)
         .expect("open_ask");
@@ -143,9 +143,9 @@ fn worktree_sha(path: &Path) -> String {
         .expect("head_sha du worktree")
 }
 
-/// Faux Coder `Sync` : mesure la concurrence (compteur atomique), dort pendant
-/// `implement`, écrit un fichier par ticket (`T1` → `a.txt`, `T2` → `b.txt`) —
-/// ou n'écrit rien en mode échec (`write_files = false`) — et journalise ses
+/// Fake `Sync` Coder: measures concurrency (atomic counter), sleeps during
+/// `implement`, writes one file per ticket (`T1` → `a.txt`, `T2` → `b.txt`) —
+/// or writes nothing in failure mode (`write_files = false`) — and journals its
 /// appels `(ticket_id, attempt, feedback)`.
 struct FakeParallelCoder {
     in_flight: AtomicUsize,
@@ -187,8 +187,8 @@ impl FakeParallelCoder {
 
 impl TicketCoder for FakeParallelCoder {
     fn implement(&self, ctx: &CoderContext) -> Result<CoderReport, String> {
-        // Compteur de concurrence : incrémenté avant la section critique, max
-        // observé via `fetch_max`, décrémenté en sortie.
+        // Concurrency counter: incremented before the critical section, max
+        // observed via `fetch_max`, decremented on exit.
         let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(current, Ordering::SeqCst);
         self.calls.lock().unwrap().push((
@@ -206,9 +206,9 @@ impl TicketCoder for FakeParallelCoder {
             let file = match ctx.ticket_id.as_str() {
                 "T1" => "a.txt",
                 "T2" => "b.txt",
-                other => return Err(format!("ticket inattendu: {other}")),
+                other => return Err(format!("unexpected ticket: {other}")),
             };
-            fs::write(ctx.worktree.join(file), format!("contenu {file}\n"))
+            fs::write(ctx.worktree.join(file), format!("content {file}\n"))
                 .map_err(|e| e.to_string())
         })();
 
@@ -233,7 +233,7 @@ fn deux_tickets_independants_executes_en_parallele_en_une_vague() {
         .auto_run_tickets_parallel(M, &coder, 1)
         .expect("auto_run_tickets_parallel");
 
-    assert_eq!(outcome.waves.len(), 1, "T1 et T2 doivent tenir en une vague");
+    assert_eq!(outcome.waves.len(), 1, "T1 and T2 must fit in one wave");
     let wave = &outcome.waves[0];
     assert_eq!(wave.ticket_ids.len(), 2);
     assert_eq!(wave.ticket_ids, vec!["T1".to_string(), "T2".to_string()]);
@@ -244,7 +244,7 @@ fn deux_tickets_independants_executes_en_parallele_en_une_vague() {
 
     assert!(
         coder.max_concurrent() >= 2,
-        "les deux tickets doivent s'exécuter en parallèle (max observé {})",
+        "both tickets must execute in parallel (max observed {})",
         coder.max_concurrent()
     );
     assert_eq!(coder.calls().len(), 2);
@@ -289,10 +289,10 @@ fn chaine_t2_depend_de_t1_deux_vagues_et_herite_de_a_txt() {
     let sha1 = worktree_sha(&wt1);
     let sha2 = worktree_sha(&wt2);
     assert_ne!(sha1, sha2);
-    // T2 est bien parti du SHA de T1 : a.txt est présent dans son worktree.
+    // T2 indeed started from T1's SHA: a.txt is present in its worktree.
     assert!(
         wt2.join("a.txt").is_file(),
-        "le worktree de T2 doit contenir a.txt hérité de T1"
+        "T2 worktree must contain a.txt inherited from T1"
     );
     assert!(wt2.join("b.txt").is_file());
 
@@ -334,10 +334,10 @@ fn echec_borne_deux_vagues_puis_ready_sans_verification() {
     assert_eq!(calls[0].1, 1);
     assert_eq!(calls[0].2, None);
     assert_eq!(calls[1].1, 2);
-    let feedback = calls[1].2.as_ref().expect("feedback à la tentative 2");
+    let feedback = calls[1].2.as_ref().expect("feedback on attempt 2");
     assert!(
         feedback.contains("tests:"),
-        "feedback attendu avec check_id, trouvé {feedback:?}"
+        "expected feedback with check_id, found {feedback:?}"
     );
 
     assert!(outcome.final_sha.is_none());
@@ -363,10 +363,10 @@ fn phase_ask_sans_contrat_est_un_protocole() {
 
     let err = svc
         .auto_run_tickets_parallel(M, &coder, 1)
-        .expect_err("une mission en Ask doit être refusée");
+        .expect_err("an Ask mission must be refused");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert!(coder.calls().is_empty());
 }
@@ -382,15 +382,15 @@ fn max_attempts_zero_est_un_protocole() {
 
     let err = svc
         .auto_run_tickets_parallel(M, &coder, 0)
-        .expect_err("max_attempts=0 doit échouer");
+        .expect_err("max_attempts=0 must fail");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert!(coder.calls().is_empty());
     assert!(
         !fx.worktree("M18-T1").exists(),
-        "aucun worktree ne doit être créé"
+        "no worktree must be created"
     );
 }
 
@@ -402,7 +402,7 @@ fn tous_tickets_deja_accepted_zero_vague_puis_verifie() {
     let t = ticket(M, "T1", &[]);
     start_mission(&svc, &fx, &contract, &[t]);
 
-    // Le ticket est accepté hors de la boucle parallèle : la mission reste en Do.
+    // The ticket is accepted outside the parallel loop: the mission stays in Do.
     let wt = fx.worktree("M18-T1");
     let coder = FakeParallelCoder::writing();
     let checks = checks_from_contract(&contract);
@@ -425,8 +425,8 @@ fn tous_tickets_deja_accepted_zero_vague_puis_verifie() {
         .auto_run_tickets_parallel(M, &coder, 1)
         .expect("auto_run_tickets_parallel");
 
-    assert!(outcome.waves.is_empty(), "aucune vague si tout est déjà accepté");
-    assert_eq!(coder.calls().len(), 1, "le Coder n'est pas rappelé");
+    assert!(outcome.waves.is_empty(), "no wave if everything is already accepted");
+    assert_eq!(coder.calls().len(), 1, "Coder is not called again");
     assert!(outcome.final_sha.is_some());
     assert_eq!(outcome.next_step, Some(NextStep::Verified));
     assert!(outcome.verified);
@@ -448,9 +448,9 @@ fn preuves_mission_level_journalisees_sur_le_sha_final() {
     let outcome = svc
         .auto_run_tickets_parallel(M, &coder, 1)
         .expect("auto_run_tickets_parallel");
-    let final_sha = outcome.final_sha.clone().expect("SHA final");
+    let endal_sha = outcome.final_sha.clone().expect("SHA endal");
 
-    // Rechargement complet depuis le journal (rejeu).
+    // Full reload from the journal (replay).
     let rec = svc.load(M).unwrap();
     let mission_evidences: Vec<_> = rec
         .evidences
@@ -460,11 +460,11 @@ fn preuves_mission_level_journalisees_sur_le_sha_final() {
     assert_eq!(
         mission_evidences.len(),
         checks_from_contract(&contract).len(),
-        "une preuve mission-level par contrôle"
+        "one mission-level evidence per check"
     );
     let ev = mission_evidences[0];
     assert_eq!(ev.mission_id, M);
-    assert_eq!(ev.sha, final_sha);
+    assert_eq!(ev.sha, endal_sha);
     assert_eq!(ev.result, CheckResult::Passed);
     assert_eq!(ev.check_id, "tests");
     assert_eq!(ev.criteria_ids, vec!["AC-01".to_string()]);
@@ -472,7 +472,7 @@ fn preuves_mission_level_journalisees_sur_le_sha_final() {
     assert_eq!(ev.artifact_ref, format!("log://{}", ev.id));
     assert!(ev.timestamp.starts_with("unix:"));
 
-    // Les preuves mission-level sont distinctes de celles du ticket.
+    // Mission-level evidences are distinct from the ticket's.
     assert!(rec
         .evidences
         .iter()

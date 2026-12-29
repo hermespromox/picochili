@@ -1,8 +1,8 @@
-//! Test d'intégration de bout en bout : une mission réelle est créée,
-//! exécutée et vérifiée par `pico_aidv_run::MissionService`, puis relue par
-//! les commandes CLI `picochili aidv` (list / show / tickets / verify) sur le
-//! même store. C'est la preuve que la CLI lit les missions produites par
-//! l'orchestration et non seulement des fixtures.
+//! End-to-end integration test: a real mission is created,
+//! executed and verified by `pico_aidv_run::MissionService`, then read back by
+//! the `picochili aidv` CLI commands (list / show / tickets / verify) on the
+//! same store. This proves the CLI reads missions produced by
+//! orchestration and not only fixtures.
 
 #![forbid(unsafe_code)]
 
@@ -25,7 +25,7 @@ use tempfile::TempDir;
 const MISSION_ID: &str = "E2E-1";
 const TICKET_ID: &str = "T01";
 
-/// Repo git temporaire + racine de worktrees + store de missions, tous isolés.
+/// Temporary git repository + worktrees root + mission store, all isolated.
 struct Fixture {
     _repo: TempDir,
     _wt: TempDir,
@@ -55,8 +55,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -67,7 +67,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test e2e\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# e2e test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -97,31 +97,31 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Contrat v1 : un critère AC-01 et un contrôle obligatoire `tests`.
+/// v1 contract: one criterion AC-01 and one mandatory check `tests`.
 fn contract() -> pico_aidv::model::Contract {
     new_contract(
         MISSION_ID,
         "Objectif de test e2e CLI + orchestration",
         vec![Decision {
             id: "D1".to_string(),
-            text: "décision de test".to_string(),
+            text: "test decision".to_string(),
         }],
         vec![],
         vec![],
         vec![Criterion {
             id: "AC-01".to_string(),
-            text: "critère 1".to_string(),
+            text: "criterion 1".to_string(),
         }],
         vec![RequiredCheck {
             id: "tests".to_string(),
-            description: "contrôle tests".to_string(),
+            description: "tests check".to_string(),
             command: None,
         }],
     )
-    .expect("contrat valide")
+    .expect("valid contract")
 }
 
-/// Ticket T01 à l'état Planned couvrant AC-01.
+/// Ticket T01 in state Planned covering AC-01.
 fn ticket() -> Ticket {
     Ticket {
         id: TICKET_ID.to_string(),
@@ -137,7 +137,7 @@ fn ticket() -> Ticket {
     }
 }
 
-/// Contrôle exécutable : vérifie que README.md existe dans le worktree.
+/// Executable check: verifies that README.md exists in the worktree.
 fn check(check_id: &str) -> CheckRun {
     CheckRun {
         check_id: check_id.to_string(),
@@ -155,7 +155,7 @@ fn check(check_id: &str) -> CheckRun {
 fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
     let fx = fixture();
 
-    // (2) Orchestration : démarrage, exécution du ticket, vérification.
+    // (2) Orchestration: startup, ticket execution, verification.
     let svc = fx.open();
     let c = contract();
     let t = ticket();
@@ -175,10 +175,10 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
             &[check("tests")],
         )
         .expect("run_ticket");
-    assert!(outcome.passed, "le contrôle tests doit passer");
+    assert!(outcome.passed, "le tests check doit passer");
     assert_eq!(outcome.ticket_state, TicketState::Accepted);
 
-    // SHA candidat lu depuis le record persisté, pas recalculé à la main.
+    // Candidate SHA read from the persisted record, not recomputed by hand.
     let revealed = svc.load(MISSION_ID).expect("load mission");
     let candidate_sha = revealed
         .tickets
@@ -188,20 +188,20 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         .expect("candidate_sha du ticket T01");
     assert!(!candidate_sha.is_empty());
 
-    // (3) Vérification par le moteur : décision Verified et état persisté.
+    // (3) Verification by the engine: Verified decision and persisted state.
     let (evaluation, next) = svc
         .verify_mission(MISSION_ID, &candidate_sha)
         .expect("verify_mission");
-    assert_eq!(next, NextStep::Verified, "décision attendue Verified");
+    assert_eq!(next, NextStep::Verified, "expected decision Verified");
     assert_eq!(evaluation.criteria_covered, vec!["AC-01".to_string()]);
     assert!(evaluation.failed_checks.is_empty());
 
-    // (4) La CLI lit le même store, dans une instance service indépendante
-    // (aucun état en mémoire partagé).
+    // (4) The CLI reads the same store, in an independent service instance
+    // (no shared in-memory state).
     drop(svc);
     let store_dir = fx.store_root.as_path();
 
-    // list → code 0, contient l'identifiant de mission.
+    // list → code 0, contains the mission identifier.
     let list = execute_aidv(&AidvCommand::List, Some(store_dir));
     assert_eq!(list.exit_code, 0, "list: {}", list.stderr);
     assert!(list.stderr.is_empty(), "{}", list.stderr);
@@ -211,7 +211,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         list.stdout
     );
 
-    // show E2E-1 → code 0, montre l'état Verified.
+    // show E2E-1 → code 0, shows the Verified state.
     let show = execute_aidv(
         &AidvCommand::Show {
             mission_id: MISSION_ID.to_string(),
@@ -231,7 +231,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         show.stdout
     );
 
-    // tickets E2E-1 → code 0, contient le ticket T01 accepté.
+    // tickets E2E-1 → code 0, contains accepted ticket T01.
     let tickets = execute_aidv(
         &AidvCommand::Tickets {
             mission_id: MISSION_ID.to_string(),
@@ -256,7 +256,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         tickets.stdout
     );
 
-    // verify E2E-1 <sha réel> → code 0 et décision Verified.
+    // verify E2E-1 <real sha> → code 0 and Verified decision.
     let verify_ok = execute_aidv(
         &AidvCommand::Verify {
             mission_id: MISSION_ID.to_string(),
@@ -277,7 +277,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         verify_ok.stdout
     );
 
-    // verify E2E-1 deadbeefdeadbeef → code non nul, décision non Verified.
+    // verify E2E-1 deadbeefdeadbeef → non-zero code, non-Verified decision.
     let verify_ko = execute_aidv(
         &AidvCommand::Verify {
             mission_id: MISSION_ID.to_string(),
@@ -292,7 +292,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         verify_ko.stdout
     );
 
-    // report E2E-1 → code 0, rapport texte non vide sur la mission vérifiée.
+    // report E2E-1 → code 0, non-empty text report on the verified mission.
     let report = execute_aidv(
         &AidvCommand::Report {
             mission_id: MISSION_ID.to_string(),
@@ -302,7 +302,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
     );
     assert_eq!(report.exit_code, 0, "report: {}", report.stderr);
     assert!(report.stderr.is_empty(), "{}", report.stderr);
-    assert!(!report.stdout.trim().is_empty(), "rapport vide");
+    assert!(!report.stdout.trim().is_empty(), "rapport empty");
     assert!(
         report.stdout.contains(MISSION_ID),
         "sortie report: {}",
@@ -314,7 +314,7 @@ fn mission_orchestree_puis_relue_par_la_cli_sur_le_meme_store() {
         report.stdout
     );
     assert!(
-        report.stdout.contains("Décision: Verified"),
+        report.stdout.contains("Decision: Verified"),
         "sortie report: {}",
         report.stdout
     );

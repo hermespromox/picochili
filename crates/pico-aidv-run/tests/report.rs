@@ -1,6 +1,6 @@
-//! Tests du rapport AIDV : construction depuis un enregistrement rejoué ou
-//! direct, SHA candidat par défaut, évaluation/décision, livraison et rendu
-//! texte déterministe.
+//! AIDV report tests: construction from a replayed or direct record,
+//! default candidate SHA, evaluation/decision, delivery and deterministic
+//! text rendering.
 
 use pico_aidv::contract::new_contract;
 use pico_aidv::journal::replay;
@@ -19,7 +19,7 @@ const M: &str = "M42";
 const SHA: &str = "candidatsha0000000000000000000000000001";
 const BASE: &str = "basesha0000000000000000000000000000001";
 
-/// Contrat de référence : deux critères, un contrôle obligatoire `tests`.
+/// Reference contract: two criteria, one mandatory check `tests`.
 fn contract_standard() -> Contract {
     new_contract(
         M,
@@ -30,20 +30,20 @@ fn contract_standard() -> Contract {
         vec![
             Criterion {
                 id: "AC-01".into(),
-                text: "critère 1".into(),
+                text: "criterion 1".into(),
             },
             Criterion {
                 id: "AC-02".into(),
-                text: "critère 2".into(),
+                text: "criterion 2".into(),
             },
         ],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: None,
         }],
     )
-    .expect("contrat valide")
+    .expect("valid contract")
 }
 
 fn ticket(id: &str, state: TicketState, attempt: u32, depends_on: &[&str], criteria: &[&str]) -> Ticket {
@@ -87,8 +87,8 @@ fn event(sequence: u64, kind: EventKind) -> Event {
     }
 }
 
-/// Enregistrement réaliste d'une mission `Verified` construite par rejeu :
-/// deux tickets acceptés, preuves vertes au SHA candidat couvrant AC-01/AC-02.
+/// Realistic record of a `Verified` mission built by replay:
+/// two accepted tickets, green evidences at the candidate SHA covering AC-01/AC-02.
 fn verified_record() -> MissionRecord {
     let contract = contract_standard();
     let mut events = Vec::new();
@@ -118,7 +118,7 @@ fn verified_record() -> MissionRecord {
         to: MissionState::Do,
     });
 
-    // Cycle légal de chaque ticket jusqu'à `Accepted`.
+    // Legal cycle of each ticket until `Accepted`.
     for (id, criteria, deps) in [
         ("T01", &["AC-01"][..], &[][..]),
         ("T02", &["AC-02"][..], &["T01"][..]),
@@ -160,10 +160,10 @@ fn verified_record() -> MissionRecord {
         to: MissionState::Verified,
     });
 
-    replay(&events).expect("rejeu du journal de mission vérifiée")
+    replay(&events).expect("replay of the verified mission journal")
 }
 
-/// Enregistrement direct d'une mission sans contrat.
+/// Direct record of a mission without contract.
 fn record_without_contract() -> MissionRecord {
     MissionRecord {
         id: M.into(),
@@ -183,7 +183,7 @@ fn record_without_contract() -> MissionRecord {
     }
 }
 
-/// Enregistrement direct d'une mission `Do` avec contrat et preuves fournies.
+/// Direct record of a `Do` mission with contract and proemptyd evidences.
 fn record_with_evidences(candidate_sha: Option<&str>, evidences: Vec<Evidence>) -> MissionRecord {
     MissionRecord {
         id: M.into(),
@@ -205,21 +205,21 @@ fn record_with_evidences(candidate_sha: Option<&str>, evidences: Vec<Evidence>) 
 
 fn assert_no_panic_and_common_lines(report: &MissionReport) -> String {
     let text = render_text(report);
-    assert!(text.contains(&report.mission_id), "id de mission absent:\n{text}");
-    assert!(text.contains(&report.state), "état absent:\n{text}");
+    assert!(text.contains(&report.mission_id), "mission id missing:\n{text}");
+    assert!(text.contains(&report.state), "state absent:\n{text}");
     assert!(text.contains(&report.phase), "phase absente:\n{text}");
-    assert!(text.contains(&report.repo), "dépôt absent:\n{text}");
-    assert!(text.contains("Contrat: révision"), "révision absente:\n{text}");
-    assert!(text.contains("Livraison:"), "livraison absente:\n{text}");
+    assert!(text.contains(&report.repo), "repository absent:\n{text}");
+    assert!(text.contains("Contract: revision"), "missing revision:\n{text}");
+    assert!(text.contains("Delivery:"), "missing delivery:\n{text}");
     assert!(
-        text.contains(&format!("Preuves: {}", report.evidence_count)),
-        "nombre de preuves absent:\n{text}"
+        text.contains(&format!("Evidences: {}", report.evidence_count)),
+        "evidence count missing:\n{text}"
     );
     for t in &report.tickets {
         assert!(text.contains(&t.id), "ticket {} absent:\n{text}", t.id);
-        assert!(text.contains(&t.state), "état du ticket {} absent:\n{text}", t.id);
+        assert!(text.contains(&t.state), "ticket state {} absent:\n{text}", t.id);
         assert!(
-            text.contains(&format!("tentative {}", t.attempt)),
+            text.contains(&format!("attempt {}", t.attempt)),
             "tentative du ticket {} absente:\n{text}",
             t.id
         );
@@ -228,7 +228,7 @@ fn assert_no_panic_and_common_lines(report: &MissionReport) -> String {
 }
 
 #[test]
-fn mission_verified_complete_produit_rapport_et_decision_verified() {
+fn mission_verified_complete_produces_rapport_et_decision_verified() {
     let record = verified_record();
     let report = build_report(&record, None);
 
@@ -255,7 +255,7 @@ fn mission_verified_complete_produit_rapport_et_decision_verified() {
     assert_eq!(report.tickets[1].depends_on, vec!["T01".to_string()]);
     assert_eq!(report.tickets[1].criteria_ids, vec!["AC-02".to_string()]);
 
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.candidate_sha, SHA);
     assert_eq!(evaluation.contract_revision, 1);
     assert_eq!(
@@ -276,9 +276,9 @@ fn mission_verified_complete_produit_rapport_et_decision_verified() {
     assert!(text.contains("Accepted"));
     assert!(text.contains("AC-01"));
     assert!(text.contains("AC-02"));
-    assert!(text.contains("Décision: Verified"));
+    assert!(text.contains("Decision: Verified"));
     assert!(text.contains("LocalBranchVerified"));
-    assert!(text.contains("Contrat: révision 1"));
+    assert!(text.contains("Contract: revision 1"));
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn sha_candidat_different_des_preuves_ne_donne_pas_verified() {
     let report = build_report(&record, Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
 
     assert_eq!(report.candidate_sha.as_deref(), Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.candidate_sha, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
     assert!(!evaluation.criteria_uncovered.is_empty());
     assert_eq!(
@@ -295,19 +295,19 @@ fn sha_candidat_different_des_preuves_ne_donne_pas_verified() {
         vec!["AC-01".to_string(), "AC-02".to_string()]
     );
     assert_ne!(report.decision, Some(NextStep::Verified));
-    // Toutes les preuves portent l'ancien SHA : le contrôle `tests` est manquant.
+    // All evidences carry the old SHA: check `tests` is missing.
     assert_eq!(evaluation.missing_checks, vec!["tests".to_string()]);
     assert!(matches!(report.decision, Some(NextStep::Blocked { .. })));
 
     let text = assert_no_panic_and_common_lines(&report);
     assert!(text.contains("deadbeef"));
-    assert!(text.contains("Contrôles manquants: tests"));
+    assert!(text.contains("Missing checks: tests"));
     assert!(text.contains("Blocked") || text.contains("ReturnToDo"));
-    assert!(!text.contains("Décision: Verified"));
+    assert!(!text.contains("Decision: Verified"));
 }
 
 #[test]
-fn sans_contrat_evaluation_decision_et_livraison_absentes() {
+fn sans_contrat_evaluation_decision_et_livreason_absentes() {
     let record = record_without_contract();
     let report = build_report(&record, None);
 
@@ -324,26 +324,26 @@ fn sans_contrat_evaluation_decision_et_livraison_absentes() {
     assert_eq!(report.tickets[0].attempt, 1);
 
     let text = assert_no_panic_and_common_lines(&report);
-    assert!(text.contains("Contrat: révision -"));
-    assert!(text.contains("SHA candidat: -"));
-    assert!(text.contains("Évaluation: indisponible"));
-    assert!(text.contains("Décision: -"));
-    assert!(text.contains("Livraison: None"));
-    assert!(text.contains("Preuves: 0"));
+    assert!(text.contains("Contract: revision -"));
+    assert!(text.contains("Candidate SHA: -"));
+    assert!(text.contains("Evaluation: unavailable"));
+    assert!(text.contains("Decision: -"));
+    assert!(text.contains("Delivery: None"));
+    assert!(text.contains("Evidences: 0"));
 }
 
 #[test]
 fn sha_candidat_par_defaut_priorite_parametre_record_derniere_preuve() {
-    // Dernière preuve utilisée quand ni le paramètre ni le record n'en fournissent.
+    // Last evidence used when neither the parameter nor the record proemptys one.
     let preuves = vec![
         evidence("ev1", "T01", "sha-ancien", "tests", &["AC-01"], CheckResult::Passed),
         evidence("ev2", "T01", "sha-dernier", "tests", &["AC-01", "AC-02"], CheckResult::Passed),
     ];
     let report = build_report(&record_with_evidences(None, preuves.clone()), None);
     assert_eq!(report.candidate_sha.as_deref(), Some("sha-dernier"));
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.candidate_sha, "sha-dernier");
-    // Seule la preuve au SHA courant compte : AC-01 et AC-02 sont couverts.
+    // Only the evidence at the current SHA counts: AC-01 and AC-02 are covered.
     assert_eq!(
         evaluation.criteria_covered,
         vec!["AC-01".to_string(), "AC-02".to_string()]
@@ -351,20 +351,20 @@ fn sha_candidat_par_defaut_priorite_parametre_record_derniere_preuve() {
     assert_eq!(report.decision, Some(NextStep::Verified));
     assert!(!render_text(&report).contains("panique"));
 
-    // Le champ candidate_sha du record prime sur la dernière preuve.
+    // The record candidate_sha field takes priority over the last evidence.
     let report = build_report(&record_with_evidences(Some("x"), preuves.clone()), None);
     assert_eq!(report.candidate_sha.as_deref(), Some("x"));
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.candidate_sha, "x");
     assert_ne!(report.decision, Some(NextStep::Verified));
 
-    // Le paramètre explicite prime sur le record.
+    // The explicit parameter takes priority over the record.
     let report = build_report(&record_with_evidences(Some("x"), preuves), Some("y"));
     assert_eq!(report.candidate_sha.as_deref(), Some("y"));
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.candidate_sha, "y");
 
-    // Ni paramètre, ni record, ni preuve : SHA et évaluation absents.
+    // No parameter, no record, no evidence: SHA and evaluation absent.
     let report = build_report(&record_with_evidences(None, vec![]), None);
     assert_eq!(report.candidate_sha, None);
     assert_eq!(report.evaluation, None);
@@ -374,7 +374,7 @@ fn sha_candidat_par_defaut_priorite_parametre_record_derniere_preuve() {
 #[test]
 fn texte_signale_controle_echoue_et_decision_return_to_do() {
     let preuves = vec![evidence(
-        "ev-echec",
+        "ev-fail",
         "T01",
         SHA,
         "tests",
@@ -387,9 +387,9 @@ fn texte_signale_controle_echoue_et_decision_return_to_do() {
     let record = record_with_evidences(Some(SHA), preuves);
     let report = build_report(&record, None);
 
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.failed_checks, vec!["tests".to_string()]);
-    // La preuve Failed ne couvre aucun critère : les deux restent non couverts.
+    // The Failed evidence covers no criterion: both remain uncovered.
     assert_eq!(
         evaluation.criteria_uncovered,
         vec!["AC-01".to_string(), "AC-02".to_string()]
@@ -398,11 +398,11 @@ fn texte_signale_controle_echoue_et_decision_return_to_do() {
     assert_eq!(report.delivery, DeliveryState::None);
 
     let text = assert_no_panic_and_common_lines(&report);
-    assert!(text.contains("Contrôles échoués: tests"));
+    assert!(text.contains("Failed checks: tests"));
     assert!(text.contains("ReturnToDo"));
-    assert!(text.contains("Critères couverts: -"));
-    assert!(text.contains("Critères non couverts: AC-01, AC-02"));
-    assert!(text.contains("Livraison: None"));
+    assert!(text.contains("Criteria covered: -"));
+    assert!(text.contains("Criteria uncovered: AC-01, AC-02"));
+    assert!(text.contains("Delivery: None"));
 }
 
 #[test]
@@ -420,15 +420,15 @@ fn texte_signale_controle_non_execute_et_decision_blocked() {
     let record = record_with_evidences(None, preuves);
     let report = build_report(&record, None);
 
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert_eq!(evaluation.not_run_checks, vec!["tests".to_string()]);
     assert!(matches!(report.decision, Some(NextStep::Blocked { .. })));
     assert_eq!(report.delivery, DeliveryState::None);
 
     let text = assert_no_panic_and_common_lines(&report);
-    assert!(text.contains("Contrôles non exécutés: tests"));
+    assert!(text.contains("Not-run checks: tests"));
     assert!(text.contains("Blocked"));
-    assert!(text.contains("Critères couverts: -"));
+    assert!(text.contains("Criteria covered: -"));
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn service_report_sur_mission_reelle_demarree() {
     assert_eq!(report.state, "Do");
     assert_eq!(report.phase, "Do");
     assert_eq!(report.contract_revision, Some(1));
-    // Aucune preuve → pas de SHA par défaut → pas d'évaluation.
+    // No evidence → no default SHA → no evaluation.
     assert_eq!(report.candidate_sha, None);
     assert_eq!(report.evaluation, None);
     assert_eq!(report.decision, None);
@@ -472,14 +472,14 @@ fn service_report_sur_mission_reelle_demarree() {
     assert_eq!(report.tickets[0].state, "Planned");
 
     let text = assert_no_panic_and_common_lines(&report);
-    assert!(text.contains("Dépôt: owner/repo"));
-    assert!(text.contains("T01: état Planned, tentative 0"));
+    assert!(text.contains("Repo: owner/repo"));
+    assert!(text.contains("T01: state Planned, attempt 0"));
 
-    // Avec un SHA explicite mais toujours aucune preuve : décision Blocked
-    // (contrôle obligatoire manquant), livraison toujours None.
+    // With an explicit SHA but still no evidence: Blocked decision
+    // (missing mandatory check), delivery still None.
     let report = svc.report(M, Some("sha-explicite")).expect("report");
     assert_eq!(report.candidate_sha.as_deref(), Some("sha-explicite"));
-    let evaluation = report.evaluation.as_ref().expect("évaluation présente");
+    let evaluation = report.evaluation.as_ref().expect("evaluation present");
     assert!(evaluation.criteria_uncovered.contains(&"AC-01".to_string()));
     assert_eq!(evaluation.missing_checks, vec!["tests".to_string()]);
     assert!(matches!(report.decision, Some(NextStep::Blocked { .. })));

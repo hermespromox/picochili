@@ -1,6 +1,6 @@
-//! Tests d'intégration de la façade d'orchestration AIDV : démarrage
-//! (barrière Itemize), exécution de ticket en worktree isolé, vérification
-//! (table de décision) et reprise par rejeu du journal.
+//! Integration tests of the AIDV orchestration facade: startup
+//! (Itemize gate), ticket execution in isolated worktree, verification
+//! (decision table) and resume by journal replay.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,8 +49,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -61,7 +61,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -96,17 +96,17 @@ fn contract_with_checks(mission_id: &str, checks: &[&str]) -> Contract {
         mission_id,
         "Objectif de test",
         vec![],
-        vec!["hors périmètre".into()],
+        vec!["out of scope".into()],
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         checks
             .iter()
             .map(|id| RequiredCheck {
                 id: (*id).to_string(),
-                description: format!("contrôle {id}"),
+                description: format!("check {id}"),
                 command: None,
             })
             .collect(),
@@ -124,16 +124,16 @@ fn contract_with_two_criteria(mission_id: &str) -> Contract {
         vec![
             Criterion {
                 id: "AC-01".into(),
-                text: "critère 1".into(),
+                text: "criterion 1".into(),
             },
             Criterion {
                 id: "AC-02".into(),
-                text: "critère 2".into(),
+                text: "criterion 2".into(),
             },
         ],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: None,
         }],
     )
@@ -191,7 +191,7 @@ fn start_mission_nominal() {
             &contract_with_checks(M, &["tests"]),
             &[ticket(M, "T01", TicketState::Planned, &["AC-01"])],
         )
-        .expect("start_mission doit réussir");
+        .expect("start_mission must succeed");
 
     assert_eq!(rec.state, MissionState::Do);
     assert_eq!(rec.mode, MissionMode::Aidv);
@@ -225,7 +225,7 @@ fn run_ticket_accepte_si_le_controle_passe() {
     assert!(!outcome.blocked);
     assert_eq!(outcome.ticket_state, TicketState::Accepted);
     assert_eq!(outcome.evidence_ids.len(), 1);
-    assert!(wt.is_dir(), "le worktree doit exister sur disque");
+    assert!(wt.is_dir(), "worktree must exist on disk");
 
     let rec = svc.load(M).unwrap();
     let t = &rec.tickets[0];
@@ -275,7 +275,7 @@ fn verify_mission_verifie_et_persiste() {
 
     let rec = svc.load(M).unwrap();
     assert_eq!(rec.state, MissionState::Verified);
-    // Rejeu/persistance : un rechargement complet donne le même enregistrement.
+    // Replay/persistence: a full reload gives the same record.
     let rec2 = svc.store().replay(M).unwrap();
     assert_eq!(rec, rec2);
 }
@@ -318,7 +318,7 @@ fn echec_controle_retourne_en_do_et_ticket_relancable() {
     assert!(matches!(next, NextStep::ReturnToDo { .. }));
     assert_eq!(svc.load(M).unwrap().state, MissionState::Do);
 
-    // Relance du ticket : nouvel attempt, nouveau worktree.
+    // Ticket relaunch: new attempt, new worktree.
     let wt2 = fx.worktree("T01-b");
     let outcome2 = svc
         .run_ticket(
@@ -367,14 +367,14 @@ fn controle_obligatoire_manquant_bloque_la_mission() {
     assert_eq!(evaluation.missing_checks, vec!["lint".to_string()]);
     match &next {
         NextStep::Blocked { reason } => assert!(!reason.is_empty()),
-        other => panic!("attendu Blocked, trouvé {other:?}"),
+        other => panic!("expected Blocked, found {other:?}"),
     }
     match svc.load(M).unwrap().state {
         MissionState::Blocked { phase, reason } => {
             assert_eq!(phase, MissionPhase::Verify);
             assert!(!reason.is_empty());
         }
-        other => panic!("état attendu Blocked(Verify), trouvé {other:?}"),
+        other => panic!("expected state Blocked(Verify), found {other:?}"),
     }
 }
 
@@ -387,10 +387,10 @@ fn barriere_itemize_refuse_un_critere_non_couvert_sans_ecrire() {
 
     let err = svc
         .start_mission(M, "owner/repo", "owner", &fx.base, &c, &[t])
-        .expect_err("doit échouer avant écriture");
+        .expect_err("must fail before write");
     assert!(
         matches!(err, ServiceError::Graph(GraphError::UncoveredCriteria(ref ids)) if ids == &vec!["AC-02".to_string()]),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert!(svc.store().load(M).unwrap().is_empty());
 }
@@ -404,8 +404,8 @@ fn start_mission_refuse_un_contrat_d_une_autre_mission() {
 
     let err = svc
         .start_mission(M, "owner/repo", "owner", &fx.base, &c, &[t])
-        .expect_err("doit échouer");
-    assert!(matches!(err, ServiceError::Protocol(_)), "erreur inattendue: {err:?}");
+        .expect_err("must fail");
+    assert!(matches!(err, ServiceError::Protocol(_)), "unexpected error: {err:?}");
     assert!(svc.store().load(M).unwrap().is_empty());
 }
 
@@ -424,8 +424,8 @@ fn run_ticket_mission_inexistante_erreur_store() {
             &fx.base,
             &[check("tests", "test -f README.md")],
         )
-        .expect_err("doit échouer");
-    assert!(matches!(err, ServiceError::Store(_)), "erreur inattendue: {err:?}");
+        .expect_err("must fail");
+    assert!(matches!(err, ServiceError::Store(_)), "unexpected error: {err:?}");
 }
 
 #[test]
@@ -444,13 +444,13 @@ fn run_ticket_ticket_introuvable_erreur_protocole() {
             &fx.base,
             &[check("tests", "test -f README.md")],
         )
-        .expect_err("doit échouer");
-    assert!(matches!(err, ServiceError::Protocol(_)), "erreur inattendue: {err:?}");
-    assert!(!wt.exists(), "aucun worktree ne doit être créé");
+        .expect_err("must fail");
+    assert!(matches!(err, ServiceError::Protocol(_)), "unexpected error: {err:?}");
+    assert!(!wt.exists(), "no worktree must be created");
 }
 
 #[test]
-fn reouverture_du_service_rejoue_le_meme_etat() {
+fn reopening_du_service_rejoue_le_meme_etat() {
     let fx = fixture();
     let wt = fx.worktree("T01");
     let rec_before = {
@@ -470,7 +470,7 @@ fn reouverture_du_service_rejoue_le_meme_etat() {
         svc.load(M).unwrap()
     };
 
-    // Nouvelle instance de service sur le même store (reprise).
+    // New service instance on the same store (resume).
     let reopened = MissionService::open(&fx.store_root, fx.config.clone()).unwrap();
     let rec_after = reopened.load(M).unwrap();
     assert_eq!(rec_before, rec_after);

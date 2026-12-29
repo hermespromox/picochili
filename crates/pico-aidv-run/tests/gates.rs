@@ -1,6 +1,6 @@
-//! Tests d'intégration des gates de confirmation scindées du cycle Ask :
-//! `record_contract` (Ask → Itemize) puis `record_tickets` (Itemize → Do),
-//! avec validations avant écriture et non-régression de `close_ask`.
+//! Integration tests of the split confirmation gates of the Ask cycle:
+//! `record_contract` (Ask → Itemize) then `record_tickets` (Itemize → Do),
+//! with pre-write validations and `close_ask` non-regression.
 
 #![forbid(unsafe_code)]
 
@@ -51,8 +51,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -63,7 +63,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -93,21 +93,21 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Contrat minimal : 1 critère AC-01, 1 contrôle obligatoire « tests ».
+/// Minimal contract: 1 criterion AC-01, 1 mandatory check "tests".
 fn contract_for(mission_id: &str) -> Contract {
     new_contract(
         mission_id,
         "Objectif de test des gates",
         vec![],
-        vec!["hors périmètre".into()],
+        vec!["out of scope".into()],
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: None,
         }],
     )
@@ -169,10 +169,10 @@ fn gates_nominal_scinde_jusqu_a_verified() {
     assert_eq!(rec.state, MissionState::Ask);
     assert_eq!(rec.mode, MissionMode::Aidv);
 
-    svc.ask_question(M, &question("Q1", "Quel périmètre ?"))
+    svc.ask_question(M, &question("Q1", "Which scope?"))
         .expect("question Q1");
-    svc.record_answer(M, &answer("Q1", "le périmètre minimal"))
-        .expect("réponse Q1");
+    svc.record_answer(M, &answer("Q1", "minimal scope"))
+        .expect("Q1 answer");
 
     let c = contract_for(M);
     let rec = svc.record_contract(M, &c).expect("record_contract");
@@ -225,7 +225,7 @@ fn record_contract_hors_etat_ask_protocol_sans_ecrire() {
     let c = contract_for(M);
     svc.record_contract(M, &c).expect("premier record_contract");
 
-    // En Itemize : refus sans écriture.
+    // In Itemize: refusal without write.
     let rec_before = svc.load(M).unwrap();
     let events_before = svc.store().load(M).unwrap();
     let err = svc
@@ -233,12 +233,12 @@ fn record_contract_hors_etat_ask_protocol_sans_ecrire() {
         .expect_err("record_contract en Itemize");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), rec_before);
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
-    // En Do : refus sans écriture.
+    // In Do: refusal without write.
     let t = ticket(M, "T1", TicketState::Planned, &["AC-01"]);
     svc.record_tickets(M, &[t]).expect("record_tickets");
     let rec_do = svc.load(M).unwrap();
@@ -249,7 +249,7 @@ fn record_contract_hors_etat_ask_protocol_sans_ecrire() {
         .expect_err("record_contract en Do");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), rec_do);
     assert_eq!(svc.store().load(M).unwrap(), events_do);
@@ -264,32 +264,32 @@ fn record_contract_invalide_erreur_journal_inchange() {
     let rec_before = svc.load(M).unwrap();
     let events_before = svc.store().load(M).unwrap();
 
-    // Goal vide → ContractError::EmptyGoal.
-    let mut vide = contract_for(M);
-    vide.goal = "   ".into();
+    // Goal empty → ContractError::EmptyGoal.
+    let mut empty = contract_for(M);
+    empty.goal = "   ".into();
     let err = svc
-        .record_contract(M, &vide)
-        .expect_err("goal vide");
+        .record_contract(M, &empty)
+        .expect_err("goal empty");
     assert!(
         matches!(err, ServiceError::Contract(ContractError::EmptyGoal)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), rec_before);
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
-    // Critère dupliqué → ContractError::DuplicateCriterionId.
+    // Duplicate criterion → ContractError::DuplicateCriterionId.
     let mut duplique = contract_for(M);
     duplique.criteria.push(duplique.criteria[0].clone());
     let err = svc
         .record_contract(M, &duplique)
-        .expect_err("critère dupliqué");
+        .expect_err("duplicate criterion");
     assert!(
         matches!(
             err,
             ServiceError::Contract(ContractError::DuplicateCriterionId(ref id))
                 if id == "AC-01"
         ),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), rec_before);
     assert_eq!(svc.store().load(M).unwrap(), events_before);
@@ -312,7 +312,7 @@ fn record_tickets_avant_contrat_protocol() {
         .expect_err("record_tickets en Ask");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), rec_before);
     assert_eq!(svc.load(M).unwrap().state, MissionState::Ask);
@@ -331,18 +331,18 @@ fn record_tickets_critere_non_couvert_graph_error_sans_ecrire() {
     assert_eq!(rec_before.state, MissionState::Itemize);
     let events_before = svc.store().load(M).unwrap();
 
-    // Ticket Planned mais ne couvre aucun critère du contrat.
+    // Ticket Planned but covers no contract criterion.
     let t = ticket(M, "T1", TicketState::Planned, &[]);
     let err = svc
         .record_tickets(M, &[t])
-        .expect_err("critère non couvert");
+        .expect_err("uncovered criterion");
     assert!(
         matches!(
             err,
             ServiceError::Graph(GraphError::UncoveredCriteria(ref ids))
                 if ids == &vec!["AC-01".to_string()]
         ),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 
     let after = svc.load(M).unwrap();
@@ -369,7 +369,7 @@ fn record_tickets_ready_refuse_et_itemize_preserve() {
         .expect_err("ticket Ready");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     let after = svc.load(M).unwrap();
     assert_eq!(after.state, MissionState::Itemize);
@@ -379,7 +379,7 @@ fn record_tickets_ready_refuse_et_itemize_preserve() {
 }
 
 #[test]
-fn reouverture_du_service_meme_record() {
+fn reopening_du_service_meme_record() {
     let fx = fixture();
     let rec_before = {
         let svc = fx.open();

@@ -1,14 +1,14 @@
-//! Démonstration exécutable AIDV de bout en bout.
+//! End-to-end executable AIDV demonstration.
 //!
-//! Tout se passe dans des répertoires temporaires (dépôt git, worktrees,
-//! store) : le dépôt réel de travail n'est jamais touché. Le déroulé couvre :
-//! 1. la barrière Itemize (`start_mission`),
-//! 2. l'exécution d'un ticket dans sa sandbox (`run_ticket`),
-//! 3. la table de décision (`verify_mission`),
-//! 4. l'état final de la mission.
+//! Everything happens in temporary directories (git repository, worktrees,
+//! store): the real working repository is never touched. The walkthrough covers:
+//! 1. the Itemize gate (`start_mission`),
+//! 2. the execution of a ticket in its sandbox (`run_ticket`),
+//! 3. the decision table (`verify_mission`),
+//! 4. the final state of the mission.
 //!
-//! Code de sortie : 0 si la mission finit `Verified`, 1 sinon (ou en cas
-//! d'erreur, avec diagnostic sur stderr).
+//! Exit code: 0 if the mission ends `Verified`, 1 otherwise (or on error,
+//! with diagnosis on stderr).
 
 use std::fs;
 use std::path::Path;
@@ -25,7 +25,7 @@ use tempfile::TempDir;
 
 const MISSION: &str = "DEMO-1";
 
-/// Lance `git` dans `dir` et échoue si la commande ne réussit pas.
+/// Runs `git` in `dir` and fails if the command does not succeed.
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
     let output = Command::new("git")
         .arg("-C")
@@ -36,73 +36,73 @@ fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
         .env("GIT_COMMITTER_NAME", "Demo")
         .env("GIT_COMMITTER_EMAIL", "demo@example.com")
         .output()
-        .map_err(|e| format!("impossible de lancer git {args:?} : {e}"))?;
+        .map_err(|e| format!("cannot launch git {args:?}: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "git {args:?} a échoué : {}",
+            "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
     Ok(())
 }
 
-/// Prépare un petit dépôt git dans `repo` avec un commit initial.
+/// Prepares a small git repository in `repo` with an initial commit.
 fn init_repo(repo: &Path) -> Result<(), String> {
     git(repo, &["init", "-q", "-b", "main"])?;
     git(repo, &["config", "user.email", "demo@example.com"])?;
     git(repo, &["config", "user.name", "Demo"])?;
-    fs::write(repo.join("README.md"), "# démo AIDV\n")
-        .map_err(|e| format!("écriture de README.md : {e}"))?;
+    fs::write(repo.join("README.md"), "# AIDV demo\n")
+        .map_err(|e| format!("writing README.md: {e}"))?;
     git(repo, &["add", "-A"])?;
     git(repo, &["commit", "-q", "-m", "init"])?;
     Ok(())
 }
 
-/// Déroule la démonstration complète ; retourne `true` si la mission finit
+/// Runs the complete demonstration; returns `true` if the mission ends
 /// `Verified`.
 fn run() -> Result<bool, String> {
-    // (1) Trois répertoires temporaires, supprimés automatiquement à la sortie.
-    let repo_dir = TempDir::new().map_err(|e| format!("tempdir dépôt : {e}"))?;
-    let wt_dir = TempDir::new().map_err(|e| format!("tempdir worktrees : {e}"))?;
-    let store_dir = TempDir::new().map_err(|e| format!("tempdir store : {e}"))?;
+    // (1) Three temporary directories, automatically removed on exit.
+    let repo_dir = TempDir::new().map_err(|e| format!("repo tempdir: {e}"))?;
+    let wt_dir = TempDir::new().map_err(|e| format!("worktrees tempdir: {e}"))?;
+    let store_dir = TempDir::new().map_err(|e| format!("store tempdir: {e}"))?;
 
     let repo = repo_dir.path().to_path_buf();
     let wt_root = wt_dir.path().to_path_buf();
     let store_root = store_dir.path().to_path_buf();
 
     init_repo(&repo)?;
-    println!("Dépôt temporaire initialisé : {}", repo.display());
+    println!("Temporary repository initialized: {}", repo.display());
 
-    // (2) SHA de base = HEAD du dépôt temporaire.
+    // (2) Base SHA = HEAD of the temporary repository.
     let git_cfg = GitWriteConfig::default();
     let base = GitWorkspace::new(&repo, git_cfg.clone())
         .head_sha()
-        .map_err(|e| format!("lecture du HEAD : {e}"))?;
-    println!("SHA de base : {base}");
+        .map_err(|e| format!("reading HEAD: {e}"))?;
+    println!("Base SHA: {base}");
 
-    // (3) Contrat (1 critère AC-01, 1 contrôle obligatoire « tests ») et ticket T01.
+    // (3) Contract (1 criterion AC-01, 1 mandatory check "tests") and ticket T01.
     let contract = new_contract(
         MISSION,
-        "Démontrer un cycle AIDV complet de bout en bout",
+        "Demonstrate a complete end-to-end AIDV cycle",
         vec![],
-        vec!["aucune modification hors du worktree temporaire".into()],
+        vec!["no modification outside the temporary worktree".into()],
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "README.md est présent dans le worktree".into(),
+            text: "README.md is present in the worktree".into(),
         }],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "vérifie la présence de README.md".into(),
+            description: "checks the presence of README.md".into(),
             command: None,
         }],
     )
-    .map_err(|e| format!("contrat invalide : {e}"))?;
+    .map_err(|e| format!("invalid contract: {e}"))?;
 
     let tickets = vec![Ticket {
         id: "T01".into(),
         mission_id: MISSION.into(),
-        title: "Vérifier la présence de README.md".into(),
+        title: "Verify the presence of README.md".into(),
         external_ref: None,
         depends_on: vec![],
         criteria_ids: vec!["AC-01".into()],
@@ -112,7 +112,7 @@ fn run() -> Result<bool, String> {
         candidate_sha: None,
     }];
 
-    // (4) Ouverture du service et démarrage de la mission (barrière Itemize).
+    // (4) Service opening and mission startup (Itemize gate).
     let config = ServiceConfig {
         repo_root: repo.clone(),
         worktree_root: wt_root.clone(),
@@ -123,19 +123,19 @@ fn run() -> Result<bool, String> {
         },
     };
     let service = MissionService::open(&store_root, config)
-        .map_err(|e| format!("ouverture du service : {e}"))?;
+        .map_err(|e| format!("service opening: {e}"))?;
 
     let record = service
         .start_mission(MISSION, "demo/repo", "demo", &base, &contract, &tickets)
         .map_err(|e| format!("start_mission : {e}"))?;
     println!(
-        "1. Barrière Itemize franchie : état = {:?}, révision du contrat = {}, tickets = {}",
+        "1. Itemize gate crossed: state = {:?}, contract revision = {}, tickets = {}",
         record.state,
         record.contract.as_ref().map(|c| c.revision).unwrap_or(0),
         record.tickets.len()
     );
 
-    // (5) Exécution du ticket T01 dans un worktree isolé sous sandbox bwrap.
+    // (5) Execution of ticket T01 in an isolated worktree under bwrap sandbox.
     let wt_path = wt_root.join("T01");
     let checks = vec![CheckRun {
         check_id: "tests".into(),
@@ -151,26 +151,26 @@ fn run() -> Result<bool, String> {
         .run_ticket(MISSION, "T01", "aidv-t01", &wt_path, &base, &checks)
         .map_err(|e| format!("run_ticket : {e}"))?;
     println!(
-        "2. Ticket T01 exécuté dans la sandbox : état = {:?}, passed = {}, blocked = {}, preuves = {:?}",
+        "2. Ticket T01 executed in the sandbox: state = {:?}, passed = {}, blocked = {}, evidences = {:?}",
         outcome.ticket_state, outcome.passed, outcome.blocked, outcome.evidence_ids
     );
 
-    // (6) Vérification : SHA candidat relu depuis l'enregistrement persisté.
+    // (6) Verification: candidate SHA re-read from the persisted record.
     let record = service
         .load(MISSION)
-        .map_err(|e| format!("rechargement de la mission : {e}"))?;
+        .map_err(|e| format!("mission reload: {e}"))?;
     let candidate_sha = record
         .tickets
         .first()
         .and_then(|t| t.candidate_sha.clone())
         .or_else(|| record.evidences.last().map(|ev| ev.sha.clone()))
-        .ok_or_else(|| "aucun SHA candidat ni preuve dans l'enregistrement".to_string())?;
+        .ok_or_else(|| "no candidate SHA or evidence in the record".to_string())?;
 
     let (evaluation, next_step) = service
         .verify_mission(MISSION, &candidate_sha)
         .map_err(|e| format!("verify_mission : {e}"))?;
     println!(
-        "3. Décision : {:?} — critères couverts = {:?}, critères non couverts = {:?}, contrôles manquants = {:?}, contrôles en échec = {:?}",
+        "3. Decision: {:?} — covered criteria = {:?}, uncovered criteria = {:?}, missing checks = {:?}, failed checks = {:?}",
         next_step,
         evaluation.criteria_covered,
         evaluation.criteria_uncovered,
@@ -178,11 +178,11 @@ fn run() -> Result<bool, String> {
         evaluation.failed_checks
     );
 
-    // (7) État final.
+    // (7) Final state.
     let final_record = service
         .load(MISSION)
-        .map_err(|e| format!("rechargement final : {e}"))?;
-    println!("4. État final : {:?}", final_record.state);
+        .map_err(|e| format!("final reload: {e}"))?;
+    println!("4. Final state: {:?}", final_record.state);
 
     Ok(final_record.state == MissionState::Verified)
 }
@@ -191,11 +191,11 @@ fn main() {
     match run() {
         Ok(true) => std::process::exit(0),
         Ok(false) => {
-            eprintln!("La mission ne s'est pas terminée en état Verified");
+            eprintln!("The mission did not end in state Verified");
             std::process::exit(1);
         }
         Err(err) => {
-            eprintln!("Erreur AIDV : {err}");
+            eprintln!("AIDV error: {err}");
             std::process::exit(1);
         }
     }

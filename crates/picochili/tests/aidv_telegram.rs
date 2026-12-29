@@ -1,5 +1,5 @@
-//! Tests de la passerelle Telegram `/aidv` (lecture seule) : le texte renvoyé
-//! dans le canal doit refléter les missions, tickets et décisions du store.
+//! Tests of the Telegram `/aidv` gateway (read-only): the text returned
+//! in the channel must reflect the store's missions, tickets and decisions.
 
 use std::path::Path;
 
@@ -27,22 +27,22 @@ fn event(sequence: u64, kind: EventKind) -> Event {
     }
 }
 
-/// Construit la même mission complète que les tests de `aidv_cli` :
-/// Ask -> Itemize -> Do -> Verify -> Verified, avec contrat v1, un ticket et une
-/// preuve Passed couvrant AC-01 sur `abc123`.
+/// Builds the same complete mission as the `aidv_cli` tests:
+/// Ask -> Itemize -> Do -> Verify -> Verified, with v1 contract, one ticket and one
+/// Passed evidence covering AC-01 at `abc123`.
 fn build_fixture_store(root: &Path) -> MissionStore {
     let contract = new_contract(
         MISSION_ID,
-        "Exporter les résultats filtrés en CSV",
+        "Export the filtered results to CSV",
         vec![Decision {
             id: "D1".to_string(),
-            text: "CSV UTF-8 avec séparateur point-virgule".to_string(),
+            text: "UTF-8 CSV with semicolon separator".to_string(),
         }],
         vec![],
         vec![],
         vec![Criterion {
             id: "AC-01".to_string(),
-            text: "Toutes les lignes filtrées sont exportées".to_string(),
+            text: "All filtered rows are exported".to_string(),
         }],
         vec![RequiredCheck {
             id: "check-1".to_string(),
@@ -50,12 +50,12 @@ fn build_fixture_store(root: &Path) -> MissionStore {
             command: Some("cargo test".to_string()),
         }],
     )
-    .expect("contrat valide");
+    .expect("valid contract");
 
     let ticket = Ticket {
         id: TICKET_ID.to_string(),
         mission_id: MISSION_ID.to_string(),
-        title: "Extraire la requête filtrée".to_string(),
+        title: "Extract the filtered query".to_string(),
         external_ref: None,
         depends_on: vec![],
         criteria_ids: vec!["AC-01".to_string()],
@@ -117,7 +117,7 @@ fn build_fixture_store(root: &Path) -> MissionStore {
         ),
     ];
 
-    let store = MissionStore::open(root).expect("ouverture du store");
+    let store = MissionStore::open(root).expect("opening du store");
     for ev in events {
         assert_eq!(
             store.append(ev).expect("append"),
@@ -135,7 +135,7 @@ fn list_returns_mission_id() {
     let text = aidv_text_command("list", tmp.path());
     assert!(
         text.lines().any(|line| line == MISSION_ID),
-        "texte: {text}"
+        "text: {text}"
     );
 }
 
@@ -146,10 +146,10 @@ fn show_returns_id_state_contract_and_counts() {
 
     let text = aidv_text_command("show M1", tmp.path());
     assert!(text.contains("id: M1"), "{text}");
-    assert!(text.contains("état: Verified"), "{text}");
-    assert!(text.contains("révision contrat: 1"), "{text}");
+    assert!(text.contains("state: Verified"), "{text}");
+    assert!(text.contains("contract revision: 1"), "{text}");
     assert!(text.contains("tickets: 1"), "{text}");
-    assert!(text.contains("preuves: 1"), "{text}");
+    assert!(text.contains("evidences: 1"), "{text}");
 }
 
 #[test]
@@ -161,9 +161,9 @@ fn tickets_returns_ticket_id_state_criteria_and_attempt() {
     assert!(text.contains("ticket: T1"), "{text}");
     assert!(text.contains("Planned"), "{text}");
     assert!(text.contains("AC-01"), "{text}");
-    assert!(text.contains("tentative: 1"), "{text}");
-    assert!(text.contains("dépendances:"), "{text}");
-    assert!(text.contains("critères:"), "{text}");
+    assert!(text.contains("attempt: 1"), "{text}");
+    assert!(text.contains("dependencies:"), "{text}");
+    assert!(text.contains("criteria:"), "{text}");
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn verify_returns_verified_decision_for_matching_sha() {
     let text = aidv_text_command("verify M1 abc123", tmp.path());
     assert!(text.contains("decision: Verified"), "{text}");
     assert!(text.contains("criteria_covered: AC-01"), "{text}");
-    assert!(text.contains("criteria_uncovered: aucun"), "{text}");
+    assert!(text.contains("criteria_uncovered: none"), "{text}");
 }
 
 #[test]
@@ -185,14 +185,14 @@ fn verify_returns_other_decision_for_wrong_sha_and_stays_read_only() {
         .path()
         .join("missions")
         .join(format!("{MISSION_ID}.jsonl"));
-    let before = std::fs::read(&journal).expect("journal présent");
+    let before = std::fs::read(&journal).expect("journal present");
 
     let text = aidv_text_command("verify M1 othersha", tmp.path());
     assert!(!text.contains("Verified"), "{text}");
     assert!(text.contains("decision: Blocked"), "{text}");
 
-    let after = std::fs::read(&journal).expect("journal toujours présent");
-    assert_eq!(before, after, "verify ne doit pas écrire le journal");
+    let after = std::fs::read(&journal).expect("journal still present");
+    assert_eq!(before, after, "verify must not write the journal");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn missing_mission_error_is_returned_in_text() {
 
     let text = aidv_text_command("show NOPE", tmp.path());
     assert!(text.contains("NOPE"), "{text}");
-    assert!(text.contains("introuvable"), "{text}");
+    assert!(text.contains("not found"), "{text}");
 }
 
 #[test]
@@ -230,6 +230,6 @@ fn missing_store_lists_no_missions_without_creating_directories() {
     let missing = tmp.path().join("absent");
 
     let text = aidv_text_command("list", &missing);
-    assert!(text.contains("aucune mission"), "{text}");
-    assert!(!missing.exists(), "la passerelle ne doit rien créer sur disque");
+    assert!(text.contains("no mission"), "{text}");
+    assert!(!missing.exists(), "the gateway must create nothing on disk");
 }

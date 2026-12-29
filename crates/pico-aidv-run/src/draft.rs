@@ -1,9 +1,9 @@
-//! Protocole de drafting LLM : prompts et parsers **déterministes**.
+//! LLM drafting protocol: **deterministic** prompts and parsers.
 //!
-//! Ce module ne fait aucun appel réseau : il construit les textes de prompt à
-//! envoyer au modèle et transforme la réponse texte du modèle (JSON, tolérant
-//! aux blocs ```json …```) en types validés du moteur (`AskQuestion`,
-//! `Contract`, `Ticket`). La validation finale est toujours celle du moteur
+//! This module makes no network call: it builds the prompt texts to send to
+//! the model and transforms the model's text response (JSON, tolerant to
+//! ```json ...``` blocks) into validated engine types (`AskQuestion`,
+//! `Contract`, `Ticket`). Final validation is always the engine's
 //! (`contract::validate_contract`, `graph::validate_graph`).
 
 use std::fmt;
@@ -17,36 +17,36 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftError {
-    /// Réponse vide ou blanche.
+    /// Empty or blank response.
     EmptyResponse,
-    /// Le texte ne contient aucun JSON exploitable.
+    /// The text contains no usable JSON.
     InvalidJson(String),
-    /// JSON valide mais forme/attendus non respectés (champ manquant, mauvais type…).
+    /// Valid JSON but shape/expectations not met (missing field, wrong type...).
     Schema(String),
-    /// Forme OK mais rejetée par la validation du moteur.
+    /// Shape OK but rejected by engine validation.
     Validation(String),
 }
 
 impl fmt::Display for DraftError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DraftError::EmptyResponse => write!(f, "réponse vide"),
-            DraftError::InvalidJson(d) => write!(f, "JSON invalide: {d}"),
-            DraftError::Schema(d) => write!(f, "schéma invalide: {d}"),
-            DraftError::Validation(d) => write!(f, "validation refusée: {d}"),
+            DraftError::EmptyResponse => write!(f, "empty response"),
+            DraftError::InvalidJson(d) => write!(f, "invalid JSON: {d}"),
+            DraftError::Schema(d) => write!(f, "invalid schema: {d}"),
+            DraftError::Validation(d) => write!(f, "validation rejected: {d}"),
         }
     }
 }
 impl std::error::Error for DraftError {}
 
-/// Contexte d'une demande de feature fourni au modèle.
+/// Context of a feature request provided to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftContext {
     pub mission_id: String,
     pub repo: String,
-    /// Demande brute de l'utilisateur.
+    /// Raw user request.
     pub request: String,
-    /// Résumé du dépôt (arborescence, README, langages…) construit par l'appelant.
+    /// Repository summary (tree, README, languages...) built by the caller.
     pub repo_summary: String,
 }
 
@@ -57,8 +57,8 @@ const CONTRACT_SCHEMA: &str = r#"{"goal":"...","decisions":[{"id":"D1","text":".
 const TICKETS_SCHEMA: &str =
     r#"{"tickets":[{"id":"T1","title":"...","depends_on":[],"criteria_ids":["AC-01"]}]}"#;
 
-/// Extrait le contenu d'un bloc fencé ``` … ``` (la première fence ouvre,
-/// la dernière ferme ; l'étiquette éventuelle `json` est ignorée).
+/// Extracts the content of a fenced ``` ... ``` block (the first fence opens,
+/// the last closes; an eventual `json` label is ignored).
 fn fenced_block(text: &str) -> Option<String> {
     let first = text.find("```")?;
     let after = &text[first + 3..];
@@ -75,10 +75,10 @@ fn fenced_block(text: &str) -> Option<String> {
     }
 }
 
-/// Nettoie une réponse modèle et retourne la première valeur JSON exploitable.
+/// Cleans a model response and returns the first usable JSON value.
 ///
-/// Ordre : bloc fencé ``` éventuel, texte brut, puis sous-chaîne du premier
-/// `{` au dernier `}`. Vide/blanc → `EmptyResponse` ; aucun JSON valide →
+/// Order: eventual fenced ``` block, raw text, then substring from the first
+/// `{` to the last `}`. Empty/blank → `EmptyResponse`; no valid JSON →
 /// `InvalidJson`.
 fn extract_json(response: &str) -> Result<Value, DraftError> {
     if response.trim().is_empty() {
@@ -106,31 +106,31 @@ fn extract_json(response: &str) -> Result<Value, DraftError> {
     Err(DraftError::InvalidJson(last_error))
 }
 
-/// Champs présents dans un objet racine ; exige que la racine soit un objet.
+/// Fields present in a root object; requires the root to be an object.
 fn root_object(root: &Value) -> Result<&serde_json::Map<String, Value>, DraftError> {
     root.as_object()
-        .ok_or_else(|| DraftError::Schema("un objet JSON racine est attendu".to_string()))
+        .ok_or_else(|| DraftError::Schema("a JSON root object is expected".to_string()))
 }
 
-/// Extrait un champ chaîne non vide (après trim).
+/// Extracts a non-empty string field (after trim).
 fn required_string(value: &Value, field: &str) -> Result<String, DraftError> {
     match value.get(field) {
         Some(Value::String(raw)) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
-                Err(DraftError::Schema(format!("champ « {field} » vide")))
+                Err(DraftError::Schema(format!("field \"{field}\" is empty")))
             } else {
                 Ok(trimmed.to_string())
             }
         }
         Some(_) => Err(DraftError::Schema(format!(
-            "champ « {field} » doit être une chaîne"
+            "field \"{field}\" must be a string"
         ))),
-        None => Err(DraftError::Schema(format!("champ « {field} » manquant"))),
+        None => Err(DraftError::Schema(format!("missing field \"{field}\""))),
     }
 }
 
-/// Tableau optionnel de chaînes (absent ou null → vide).
+/// Optional string array (absent or null → empty).
 fn optional_string_array(value: &Value, field: &str) -> Result<Vec<String>, DraftError> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -139,17 +139,17 @@ fn optional_string_array(value: &Value, field: &str) -> Result<Vec<String>, Draf
             .map(|item| match item {
                 Value::String(text) => Ok(text.trim().to_string()),
                 _ => Err(DraftError::Schema(format!(
-                    "« {field} » doit être un tableau de chaînes"
+                    "\"{field}\" must be an array of strings"
                 ))),
             })
             .collect(),
         Some(_) => Err(DraftError::Schema(format!(
-            "« {field} » doit être un tableau"
+            "\"{field}\" must be an array"
         ))),
     }
 }
 
-/// Tableau d'objets obligatoire (la clé doit exister et contenir des objets).
+/// Required array of objects (the key must exist and contain objects).
 fn required_object_items<'a>(
     root: &'a serde_json::Map<String, Value>,
     field: &str,
@@ -159,20 +159,20 @@ fn required_object_items<'a>(
             for item in items {
                 if !item.is_object() {
                     return Err(DraftError::Schema(format!(
-                        "« {field} » doit être un tableau d'objets"
+                        "\"{field}\" must be an array of objects"
                     )));
                 }
             }
             Ok(items.iter().collect())
         }
         Some(_) => Err(DraftError::Schema(format!(
-            "« {field} » doit être un tableau"
+            "\"{field}\" must be an array"
         ))),
-        None => Err(DraftError::Schema(format!("champ « {field} » manquant"))),
+        None => Err(DraftError::Schema(format!("missing field \"{field}\" "))),
     }
 }
 
-/// Tableau d'objets optionnel (absent ou null → vide).
+/// Optional array of objects (absent or null → empty).
 fn optional_object_items<'a>(
     root: &'a serde_json::Map<String, Value>,
     field: &str,
@@ -183,38 +183,38 @@ fn optional_object_items<'a>(
             for item in items {
                 if !item.is_object() {
                     return Err(DraftError::Schema(format!(
-                        "« {field} » doit être un tableau d'objets"
+                        "\"{field}\" must be an array of objects"
                     )));
                 }
             }
             Ok(items.iter().collect())
         }
         Some(_) => Err(DraftError::Schema(format!(
-            "« {field} » doit être un tableau"
+            "\"{field}\" must be an array"
         ))),
     }
 }
 
-/// Prompt « Ask » : demander au modèle 1 à 5 questions dont les réponses
-/// changent le comportement. Réponse attendue (JSON strict, rien d'autre) :
-/// `{"questions":[{"id":"Q1","text":"…"}]}`.
+/// "Ask" prompt: ask the model for 1 to 5 questions whose answers
+/// change the behavior. Expected response (strict JSON, nothing else):
+/// `{"questions":[{"id":"Q1","text":"..."}]}`.
 pub fn ask_questions_prompt(ctx: &DraftContext) -> String {
     format!(
-        "Tu es l'agent Ask du protocole AIDV. Ta tâche : clarifier la demande avant de rédiger le contrat.\n\
+        "You are the Ask agent of the AIDV protocol. Your task: clarify the request before writing the contract.\n\
          \n\
-         Mission : {mission_id}\n\
-         Dépôt : {repo}\n\
+         Mission: {mission_id}\n\
+         Repository: {repo}\n\
          \n\
-         Demande de l'utilisateur :\n{request}\n\
+         User request:\n{request}\n\
          \n\
-         Résumé du dépôt :\n{repo_summary}\n\
+         Repository summary:\n{repo_summary}\n\
          \n\
-         Pose entre 1 et 5 questions (maximum 5) dont les réponses changent réellement le comportement attendu \
-         (périmètre, format de sortie, contraintes, choix d'API…). Tu peux inclure une recommandation dans le texte \
-         de la question. Ne pose pas de question dont la réponse est déjà évidente, et n'utilise jamais deux fois \
-         le même identifiant.\n\
+         Ask between 1 and 5 questions (maximum 5) whose answers really change the expected behavior \
+         (scope, output format, constraints, API choices...). You may include a recommendation in the question \
+         text. Do not ask a question whose answer is already obvious, and never use the same \
+         identifier twice.\n\
          \n\
-         Réponds UNIQUEMENT par un objet JSON strict, sans texte autour ni bloc de code, au format exact :\n\
+         Respond ONLY with a strict JSON object, no surrounding text or code block, in the exact format:\n\
          {schema}\n",
         mission_id = ctx.mission_id,
         repo = ctx.repo,
@@ -224,18 +224,18 @@ pub fn ask_questions_prompt(ctx: &DraftContext) -> String {
     )
 }
 
-/// Parse la réponse Ask. Tolère un bloc ```json …```. Exige 1..=8 questions,
-/// ids uniques non vides, textes non vides. Retourne les `AskQuestion` dans
-/// l'ordre de la réponse. Mapping des erreurs : vide → `EmptyResponse`, pas de
-/// JSON → `InvalidJson`, forme incorrecte → `Schema` (valeurs vides/id
-/// dupliqué inclus).
+/// Parses the Ask response. Tolerates a ```json ...``` block. Requires 1..=8
+/// questions, unique non-empty ids, non-empty texts. Returns the `AskQuestion`s
+/// in response order. Error mapping: empty → `EmptyResponse`, no JSON →
+/// `InvalidJson`, incorrect shape → `Schema` (empty values/duplicate id
+/// included).
 pub fn parse_questions(response: &str) -> Result<Vec<AskQuestion>, DraftError> {
     let root = extract_json(response)?;
     let object = root_object(&root)?;
     let items = required_object_items(object, "questions")?;
     if items.is_empty() || items.len() > 8 {
         return Err(DraftError::Schema(format!(
-            "1 à 8 questions attendues, trouvé {}",
+            "1 to 8 questions expected, found {}",
             items.len()
         )));
     }
@@ -247,7 +247,7 @@ pub fn parse_questions(response: &str) -> Result<Vec<AskQuestion>, DraftError> {
         let text = required_string(item, "text")?;
         if seen_ids.contains(&id) {
             return Err(DraftError::Schema(format!(
-                "identifiant de question dupliqué: {id}"
+                "duplicate question identifier: {id}"
             )));
         }
         seen_ids.push(id.clone());
@@ -256,12 +256,12 @@ pub fn parse_questions(response: &str) -> Result<Vec<AskQuestion>, DraftError> {
     Ok(questions)
 }
 
-/// Prompt « contrat » : à partir de la demande, des questions et des réponses
-/// utilisateur, produire le contrat JSON. Réponse attendue :
-/// `{"goal":"…","decisions":[{"id":"D1","text":"…"}],"exclusions":["…"],
-/// "assumptions":["…"],"criteria":[{"id":"AC-01","text":"…"}],
-/// "required_checks":[{"id":"tests","description":"…","command":"cargo test"}]}`
-/// (`command` optionnel ; au moins un critère et un required_check).
+/// "contract" prompt: from the request, questions and user answers, produce
+/// the JSON contract. Expected response:
+/// `{"goal":"...","decisions":[{"id":"D1","text":"..."}],"exclusions":["..."],
+/// "assumptions":["..."],"criteria":[{"id":"AC-01","text":"..."}],
+/// "required_checks":[{"id":"tests","description":"...","command":"cargo test"}]}`
+/// (`command` optional; at least one criterion and one required_check).
 pub fn contract_prompt(
     ctx: &DraftContext,
     questions: &[AskQuestion],
@@ -273,37 +273,37 @@ pub fn contract_prompt(
             .iter()
             .find(|answer| answer.question_id == question.id)
             .map(|answer| answer.answer.as_str())
-            .unwrap_or("(pas de réponse)");
+            .unwrap_or("(no answer)");
         qa.push_str(&format!(
-            "- {} → {}\n  Question : {}\n",
+            "- {} → {}\n  Question: {}\n",
             question.id, answer, question.text
         ));
     }
     if qa.is_empty() {
-        qa.push_str("(aucune question posée)\n");
+        qa.push_str("(no question asked)\n");
     }
 
     format!(
-        "Tu es l'agent Ask du protocole AIDV. Ta tâche : rédiger le contrat d'acceptation de la mission \
-         à partir de la demande, du résumé du dépôt et des réponses de l'utilisateur.\n\
+        "You are the Ask agent of the AIDV protocol. Your task: write the mission acceptance contract \
+         from the request, the repository summary and the user answers.\n\
          \n\
-         Mission : {mission_id}\n\
-         Dépôt : {repo}\n\
+         Mission: {mission_id}\n\
+         Repository: {repo}\n\
          \n\
-         Demande de l'utilisateur :\n{request}\n\
+         User request:\n{request}\n\
          \n\
-         Résumé du dépôt :\n{repo_summary}\n\
+         Repository summary:\n{repo_summary}\n\
          \n\
-         Questions et réponses de l'utilisateur :\n{qa}\n\
-         Règles du contrat :\n\
-         - « goal » : objectif unique, clair et vérifiable ;\n\
-         - « decisions » : décisions prises, identifiants uniques (D1, D2…) ;\n\
-         - « exclusions » et « assumptions » : listes de chaînes (tableaux vides si aucune) ;\n\
-         - « criteria » : au moins un critère observable, identifiant au format AC-01, AC-02…, jamais dupliqué ;\n\
-         - « required_checks » : au moins un contrôle obligatoire avec identifiant unique et description ; \
-         « command » est optionnel (chaîne omise ou null si aucun contrôle exécutable).\n\
+         User questions and answers:\n{qa}\n\
+         Contract rules:\n\
+         - \"goal\": single, clear and verifiable objective;\n\
+         - \"decisions\": made decisions, unique identifiers (D1, D2...);\n\
+         - \"exclusions\" and \"assumptions\": lists of strings (empty arrays if none);\n\
+         - \"criteria\": at least one observable criterion, identifier in the format AC-01, AC-02..., never duplicated;\n\
+         - \"required_checks\": at least one mandatory check with unique identifier and description; \
+         \"command\" is optional (omitted string or null if no executable check).\n\
          \n\
-         Réponds UNIQUEMENT par un objet JSON strict, sans texte autour ni bloc de code, au format exact :\n\
+         Respond ONLY with a strict JSON object, no surrounding text or code block, in the exact format:\n\
          {schema}\n",
         mission_id = ctx.mission_id,
         repo = ctx.repo,
@@ -314,11 +314,11 @@ pub fn contract_prompt(
     )
 }
 
-/// Parse la réponse contrat en `Contract` via `pico_aidv::contract::new_contract`
+/// Parses the contract response into `Contract` via `pico_aidv::contract::new_contract`
 /// (mission_id, goal, decisions, exclusions, assumptions, criteria,
-/// required_checks) puis `validate_contract`. Tout refus moteur
-/// (`ContractError`) → `DraftError::Validation(format!("{e:?}"))`. Forme
-/// incorrecte / champs manquants → `Schema`.
+/// required_checks) then `validate_contract`. Any engine refusal
+/// (`ContractError`) → `DraftError::Validation(format!("{e:?}"))`. Incorrect shape
+/// / missing fields → `Schema`.
 pub fn parse_contract(response: &str, mission_id: &str) -> Result<Contract, DraftError> {
     let root = extract_json(response)?;
     let object = root_object(&root)?;
@@ -348,7 +348,7 @@ pub fn parse_contract(response: &str, mission_id: &str) -> Result<Contract, Draf
         .collect::<Result<Vec<_>, DraftError>>()?;
     if criteria.is_empty() {
         return Err(DraftError::Schema(
-            "au moins un critère d'acceptation est requis".to_string(),
+            "at least one acceptance criterion is required".to_string(),
         ));
     }
 
@@ -369,7 +369,7 @@ pub fn parse_contract(response: &str, mission_id: &str) -> Result<Contract, Draf
                 }
                 Some(_) => {
                     return Err(DraftError::Schema(
-                        "« command » doit être une chaîne ou null".to_string(),
+                        "\"command\" must be a string or null".to_string(),
                     ));
                 }
             };
@@ -382,7 +382,7 @@ pub fn parse_contract(response: &str, mission_id: &str) -> Result<Contract, Draf
         .collect::<Result<Vec<_>, DraftError>>()?;
     if required_checks.is_empty() {
         return Err(DraftError::Schema(
-            "au moins un contrôle obligatoire (required_check) est requis".to_string(),
+            "at least one mandatory check (required_check) is required".to_string(),
         ));
     }
 
@@ -398,8 +398,8 @@ pub fn parse_contract(response: &str, mission_id: &str) -> Result<Contract, Draf
     .map_err(|error| DraftError::Validation(format!("{error:?}")))
 }
 
-/// Prompt « itemize » : à partir du contrat, produire les tickets JSON.
-/// Réponse attendue : `{"tickets":[{"id":"T1","title":"…","depends_on":[],
+/// "itemize" prompt: from the contract, produce the JSON tickets.
+/// Expected response: `{"tickets":[{"id":"T1","title":"...","depends_on":[],
 /// "criteria_ids":["AC-01"]}]}`.
 pub fn tickets_prompt(ctx: &DraftContext, contract: &Contract) -> String {
     let mut criteria = String::new();
@@ -408,34 +408,34 @@ pub fn tickets_prompt(ctx: &DraftContext, contract: &Contract) -> String {
     }
     let mut checks = String::new();
     for check in &contract.required_checks {
-        let command = check.command.as_deref().unwrap_or("(aucune commande)");
+        let command = check.command.as_deref().unwrap_or("(no command)");
         checks.push_str(&format!(
-            "- {} : {} (commande : {})\n",
+            "- {}: {} (command: {})\n",
             check.id, check.description, command
         ));
     }
 
     format!(
-        "Tu es l'agent Itemize du protocole AIDV. Ta tâche : découper le contrat en tickets d'exécution \
-         indépendants, avec des titres orientés actions et contrôles vérifiables.\n\
+        "You are the Itemize agent of the AIDV protocol. Your task: split the contract into independent \
+         execution tickets, with action-oriented titles and verifiable checks.\n\
          \n\
-         Mission : {mission_id}\n\
-         Dépôt : {repo}\n\
+         Mission: {mission_id}\n\
+         Repository: {repo}\n\
          \n\
-         Objectif du contrat :\n{goal}\n\
+         Contract goal:\n{goal}\n\
          \n\
-         Critères d'acceptation :\n{criteria}\n\
-         Contrôles obligatoires :\n{checks}\n\
-         Demande d'origine (contexte) :\n{request}\n\
+         Acceptance criteria:\n{criteria}\n\
+         Mandatory checks:\n{checks}\n\
+         Original request (context):\n{request}\n\
          \n\
-         Règles d'itemize :\n\
-         - chaque identifiant de ticket est unique et non vide (T1, T2…) ;\n\
-         - chaque critère d'acceptation ci-dessus doit être couvert par au moins un ticket via « criteria_ids » ;\n\
-         - « depends_on » ne contient que des identifiants de tickets existants, sans cycle ;\n\
-         - « criteria_ids » ne contient que des critères du contrat ;\n\
-         - un titre décrit une action ou un contrôle vérifiable (pas de titre vague).\n\
+         Itemize rules:\n\
+         - each ticket identifier is unique and non-empty (T1, T2...);\n\
+         - each acceptance criterion above must be covered by at least one ticket via \"criteria_ids\";\n\
+         - \"depends_on\" only contains existing ticket identifiers, without cycle;\n\
+         - \"criteria_ids\" only contains contract criteria;\n\
+         - a title describes an action or a verifiable check (no vague title).\n\
          \n\
-         Réponds UNIQUEMENT par un objet JSON strict, sans texte autour ni bloc de code, au format exact :\n\
+         Respond ONLY with a strict JSON object, no surrounding text or code block, in the exact format:\n\
          {schema}\n",
         mission_id = ctx.mission_id,
         repo = ctx.repo,
@@ -447,11 +447,11 @@ pub fn tickets_prompt(ctx: &DraftContext, contract: &Contract) -> String {
     )
 }
 
-/// Parse la réponse itemize en `Vec<Ticket>` : chaque ticket a
+/// Parses the itemize response into `Vec<Ticket>`: each ticket has
 /// `mission_id`, `title`, `external_ref: None`, `depends_on`, `criteria_ids`,
 /// `state: TicketState::Planned`, `attempt: 0`, `worktree: None`,
-/// `candidate_sha: None`. Valide ensuite le graphe complet via
-/// `pico_aidv::graph::validate_graph(tickets, contract)` — rejet
+/// `candidate_sha: None`. Then validates the complete graph via
+/// `pico_aidv::graph::validate_graph(tickets, contract)` — rejection
 /// (`GraphError`) → `DraftError::Validation(format!("{e:?}"))`.
 pub fn parse_tickets(
     response: &str,
@@ -463,7 +463,7 @@ pub fn parse_tickets(
     let items = required_object_items(object, "tickets")?;
     if items.is_empty() {
         return Err(DraftError::Schema(
-            "au moins un ticket est requis".to_string(),
+            "at least one ticket is required".to_string(),
         ));
     }
 

@@ -1,6 +1,6 @@
-//! Tests d'intégration de l'orchestration automatique AIDV : modèle injecté
-//! (réponses JSON canées, aucun réseau), cycle Ask → Itemize → Do → Verify,
-//! preuves au niveau mission sur le SHA intégré et chaîne de tickets.
+//! Integration tests of AIDV automatic orchestration: injected model
+//! (canned JSON responses, no network), Ask → Itemize → Do → Verify cycle,
+//! mission-level evidences on the integrated SHA and ticket chain.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -52,8 +52,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -64,7 +64,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -94,7 +94,7 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Faux client modèle : réponses canées dans l'ordre + prompts capturés.
+/// Fake model client: canned responses in order + captured prompts.
 struct FakeModel {
     responses: Mutex<VecDeque<String>>,
     prompts: Mutex<Vec<String>>,
@@ -120,22 +120,22 @@ impl ModelClient for FakeModel {
             .lock()
             .unwrap()
             .pop_front()
-            .ok_or_else(|| "aucune réponse canée disponible".to_string())
+            .ok_or_else(|| "no canned response available".to_string())
     }
 }
 
-/// Coder qui n'écrit rien dans le worktree.
+/// Coder that writes nothing in the worktree.
 struct CoderNoop;
 
 impl TicketCoder for CoderNoop {
     fn implement(&self, _ctx: &CoderContext) -> Result<CoderReport, String> {
         Ok(CoderReport {
-            summary: "aucune écriture".into(),
+            summary: "no write".into(),
         })
     }
 }
 
-/// Coder qui écrit un fichier selon l'id du ticket (`T1` → `a.txt`, `T2` → `b.txt`).
+/// Coder that writes a file according to the ticket id (`T1` → `a.txt`, `T2` → `b.txt`).
 struct CoderParTicket;
 
 impl TicketCoder for CoderParTicket {
@@ -143,11 +143,11 @@ impl TicketCoder for CoderParTicket {
         let file = match ctx.ticket_id.as_str() {
             "T1" => "a.txt",
             "T2" => "b.txt",
-            other => return Err(format!("ticket inattendu: {other}")),
+            other => return Err(format!("unexpected ticket: {other}")),
         };
-        fs::write(ctx.worktree.join(file), format!("contenu {file}\n")).map_err(|e| e.to_string())?;
+        fs::write(ctx.worktree.join(file), format!("content {file}\n")).map_err(|e| e.to_string())?;
         Ok(CoderReport {
-            summary: format!("écrit {file}"),
+            summary: format!("writes {file}"),
         })
     }
 }
@@ -161,11 +161,11 @@ fn contract_with_command(mission_id: &str, command: &str) -> Contract {
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: Some(command.to_string()),
         }],
     )
@@ -204,17 +204,17 @@ fn checks_from_contract_ignore_les_checks_sans_commande() {
         vec![
             Criterion {
                 id: "AC-01".into(),
-                text: "critère 1".into(),
+                text: "criterion 1".into(),
             },
             Criterion {
                 id: "AC-02".into(),
-                text: "critère 2".into(),
+                text: "criterion 2".into(),
             },
         ],
         vec![
             RequiredCheck {
                 id: "tests".into(),
-                description: "lancer les tests".into(),
+                description: "run the tests".into(),
                 command: Some("test -f README.md".into()),
             },
             RequiredCheck {
@@ -250,7 +250,7 @@ fn auto_ask_pose_les_questions_et_persiste_en_ask() {
     let fx = fixture();
     let svc = fx.open();
     let model = FakeModel::new(&[
-        r#"{"questions":[{"id":"Q1","text":"Première question ?"},{"id":"Q2","text":"Seconde question ?"}]}"#,
+        r#"{"questions":[{"id":"Q1","text":"First question?"},{"id":"Q2","text":"Second question?"}]}"#,
     ]);
 
     let questions = svc
@@ -259,8 +259,8 @@ fn auto_ask_pose_les_questions_et_persiste_en_ask() {
             "owner/repo",
             "owner",
             &fx.base,
-            "ajouter une fonction",
-            "résumé du dépôt",
+            "add a function",
+            "repository summary",
             &model,
         )
         .expect("auto_ask");
@@ -270,11 +270,11 @@ fn auto_ask_pose_les_questions_et_persiste_en_ask() {
         vec![
             AskQuestion {
                 id: "Q1".into(),
-                text: "Première question ?".into(),
+                text: "First question?".into(),
             },
             AskQuestion {
                 id: "Q2".into(),
-                text: "Seconde question ?".into(),
+                text: "Second question?".into(),
             },
         ]
     );
@@ -299,8 +299,8 @@ fn auto_ask_sur_mission_existante_est_un_protocole() {
         "owner/repo",
         "owner",
         &fx.base,
-        "demande",
-        "résumé",
+        "request",
+        "summary",
         &model,
     )
     .expect("premier auto_ask");
@@ -311,21 +311,21 @@ fn auto_ask_sur_mission_existante_est_un_protocole() {
             "owner/repo",
             "owner",
             &fx.base,
-            "demande",
-            "résumé",
+            "request",
+            "summary",
             &model,
         )
-        .expect_err("un second auto_ask doit échouer");
+        .expect_err("a second auto_ask must fail");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
-    // Aucun appel modèle supplémentaire pour une mission existante.
+    // No additional model call for an existing mission.
     assert_eq!(model.prompts().len(), 1);
 }
 
 #[test]
-fn auto_itemize_produit_contrat_et_tickets_en_do() {
+fn auto_itemize_produces_contrat_et_tickets_en_do() {
     let fx = fixture();
     let svc = fx.open();
 
@@ -335,8 +335,8 @@ fn auto_itemize_produit_contrat_et_tickets_en_do() {
         "owner/repo",
         "owner",
         &fx.base,
-        "ajouter une fonction",
-        "résumé du dépôt",
+        "add a function",
+        "repository summary",
         &ask_model,
     )
     .expect("auto_ask");
@@ -344,23 +344,23 @@ fn auto_itemize_produit_contrat_et_tickets_en_do() {
         M,
         &AskAnswer {
             question_id: "Q1".into(),
-            answer: "réponse canée 42".into(),
+            answer: "canned answer 42".into(),
         },
     )
     .expect("record_answer");
 
-    let contract_response = r#"{"goal":"ajouter une fonction","decisions":[],"exclusions":[],"assumptions":[],"criteria":[{"id":"AC-01","text":"fonction présente"}],"required_checks":[{"id":"tests","description":"vérifier le fichier","command":"test -f README.md"}]}"#;
-    let tickets_response = r#"{"tickets":[{"id":"T1","title":"Écrire la fonction","depends_on":[],"criteria_ids":["AC-01"]}]}"#;
+    let contract_response = r#"{"goal":"add a function","decisions":[],"exclusions":[],"assumptions":[],"criteria":[{"id":"AC-01","text":"function present"}],"required_checks":[{"id":"tests","description":"check the file","command":"test -f README.md"}]}"#;
+    let tickets_response = r#"{"tickets":[{"id":"T1","title":"Write the function","depends_on":[],"criteria_ids":["AC-01"]}]}"#;
     let model = FakeModel::new(&[contract_response, tickets_response]);
 
     let rec = svc
-        .auto_itemize(M, "ajouter une fonction", "résumé du dépôt", &model)
+        .auto_itemize(M, "add a function", "repository summary", &model)
         .expect("auto_itemize");
 
     assert_eq!(rec.state, MissionState::Do);
-    let contract = rec.contract.as_ref().expect("contrat présent");
+    let contract = rec.contract.as_ref().expect("contract present");
     assert_eq!(contract.revision, 1);
-    assert_eq!(contract.goal, "ajouter une fonction");
+    assert_eq!(contract.goal, "add a function");
     assert_eq!(rec.tickets.len(), 1);
     assert_eq!(rec.tickets[0].id, "T1");
     assert_eq!(rec.tickets[0].state, TicketState::Planned);
@@ -368,11 +368,11 @@ fn auto_itemize_produit_contrat_et_tickets_en_do() {
     let prompts = model.prompts();
     assert_eq!(prompts.len(), 2);
     assert!(
-        prompts[0].contains("réponse canée 42"),
-        "le prompt contrat doit contenir les réponses : {:?}",
+        prompts[0].contains("canned answer 42"),
+        "contract prompt must contain the answers: {:?}",
         prompts[0]
     );
-    assert!(prompts[0].contains("résumé du dépôt"));
+    assert!(prompts[0].contains("repository summary"));
     assert!(prompts[1].contains("AC-01"));
 }
 
@@ -434,10 +434,10 @@ fn auto_run_tickets_chaine_t1_puis_t2_sur_le_sha_accepte() {
     let sha1 = worktree_sha(&wt1);
     let sha2 = worktree_sha(&wt2);
     assert_ne!(sha1, sha2);
-    // T2 est bien parti du SHA de T1 : a.txt est présent dans son worktree.
+    // T2 indeed started from T1's SHA: a.txt is present in its worktree.
     assert!(
         wt2.join("a.txt").is_file(),
-        "le worktree de T2 doit contenir a.txt hérité de T1"
+        "T2 worktree must contain a.txt inherited from T1"
     );
     assert!(wt2.join("b.txt").is_file());
 
@@ -485,7 +485,7 @@ fn auto_run_tickets_echec_arrete_et_ne_verifie_pas() {
     assert_eq!(rec.tickets[0].attempt, 2);
     assert!(
         rec.evidences.iter().all(|ev| ev.ticket_id.is_some()),
-        "aucune preuve mission-level ne doit être journalisée en cas d'échec"
+        "no mission-level evidence must be journaled on failure"
     );
     assert_eq!(rec.evidences.len(), 2);
     for ev in &rec.evidences {
@@ -497,16 +497,16 @@ fn auto_run_tickets_echec_arrete_et_ne_verifie_pas() {
 fn auto_run_tickets_sans_contrat_est_un_protocole() {
     let fx = fixture();
     let svc = fx.open();
-    // Mission sans contrat (reste en phase Ask).
+    // Mission without contract (stays in phase Ask).
     svc.open_ask(M, "owner/repo", "owner", &fx.base)
         .expect("open_ask");
 
     let err = svc
         .auto_run_tickets(M, &CoderNoop, 1)
-        .expect_err("doit échouer sans contrat");
+        .expect_err("must fail without contract");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 }
 
@@ -522,9 +522,9 @@ fn preuve_mission_level_journalisee_au_sha_integre() {
     let outcome = svc
         .auto_run_tickets(M, &CoderNoop, 1)
         .expect("auto_run_tickets");
-    let final_sha = outcome.final_sha.clone().expect("SHA final");
+    let endal_sha = outcome.final_sha.clone().expect("SHA endal");
 
-    // Rechargement complet depuis le journal (rejeu).
+    // Full reload from the journal (replay).
     let rec = svc.load(M).unwrap();
     let missions_ev: Vec<_> = rec
         .evidences
@@ -534,11 +534,11 @@ fn preuve_mission_level_journalisee_au_sha_integre() {
     assert_eq!(
         missions_ev.len(),
         checks_from_contract(&contract).len(),
-        "une preuve mission-level par contrôle"
+        "one mission-level evidence per check"
     );
     let ev = missions_ev[0];
     assert_eq!(ev.mission_id, M);
-    assert_eq!(ev.sha, final_sha);
+    assert_eq!(ev.sha, endal_sha);
     assert_eq!(ev.result, CheckResult::Passed);
     assert_eq!(ev.check_id, "tests");
     assert_eq!(ev.criteria_ids, vec!["AC-01".to_string()]);
@@ -546,7 +546,7 @@ fn preuve_mission_level_journalisee_au_sha_integre() {
     assert_eq!(ev.artifact_ref, format!("log://{}", ev.id));
     assert!(ev.timestamp.starts_with("unix:"));
 
-    // Les preuves doivent être distinctes de celles du ticket.
+    // Evidences must be distinct from the ticket's.
     assert!(rec
         .evidences
         .iter()

@@ -1,11 +1,11 @@
-//! Flux AIDV branché sur Telegram : `/feature`, `/aidv answer`, `/aidv go`,
-//! gates `/aidv draft|confirm|reject` et exécution `/aidv run`.
+//! AIDV flow wired to Telegram: `/feature`, `/aidv answer`, `/aidv go`,
+//! gates `/aidv draft|confirm|reject` and execution `/aidv run`.
 //!
-//! Le modèle réel passe par `ReadOnlyTurnRunner` (sync) via l'adaptateur
-//! [`TurnRunnerModel`] qui implémente `pico_aidv_run::auto::ModelClient`.
-//! Les brouillons de contrat/plan vivent hors du journal dans
-//! `<store_root>/drafts/<mission_id>.json` ; seule la confirmation écrit les
-//! événements (`record_contract` / `record_tickets`).
+//! The real model goes through `ReadOnlyTurnRunner` (sync) via the adapter
+//! [`TurnRunnerModel`] which implements `pico_aidv_run::auto::ModelClient`.
+//! Contract/plan drafts live outside the journal in
+//! `<store_root>/drafts/<mission_id>.json`; only confirmation writes the
+//! events (`record_contract` / `record_tickets`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,79 +26,79 @@ use pico_tools::sandbox::SandboxConfig;
 
 use crate::turn_runner::ReadOnlyTurnRunner;
 
-/// Nombre maximal de tentatives par ticket pour `/aidv run`.
+/// Maximum number of attempts per ticket for `/aidv run`.
 pub const AIDV_MAX_ATTEMPTS: u32 = 2;
 
-/// Dossier des brouillons hors journal (`<store_root>/drafts`).
+/// Directory of drafts outside the journal (`<store_root>/drafts`).
 fn drafts_dir(store_root: &Path) -> PathBuf {
     store_root.join("drafts")
 }
 
-/// Fichier brouillon d'une mission : `{kind:"contract"|"tickets", ...}`.
+/// Draft file of a mission: `{kind:"contract"|"tickets", ...}`.
 fn draft_path(store_root: &Path, mission_id: &str) -> PathBuf {
     drafts_dir(store_root).join(format!("{mission_id}.json"))
 }
 
-/// Fichier contenant la dernière raison de rejet d'un brouillon.
+/// File containing the last rejection reason for a draft.
 fn reject_path(store_root: &Path, mission_id: &str) -> PathBuf {
     drafts_dir(store_root).join(format!("{mission_id}.reject"))
 }
 
-/// Écriture atomique d'un fichier JSON (crée le dossier parent au besoin).
+/// Atomic write of a JSON file (creates the parent directory if needed).
 fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
-                "création du répertoire {} impossible: {error}",
+                "cannot create directory {}: {error}",
                 parent.display()
             )
         })?;
     }
     let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| format!("encodage JSON impossible: {error}"))?;
+        .map_err(|error| format!("cannot encode JSON: {error}"))?;
     pico_store::fsutil::atomic_write(path, &bytes).map_err(|error| {
         format!(
-            "écriture atomique de {} impossible: {error}",
+            "cannot atomically write {}: {error}",
             path.display()
         )
     })
 }
 
-/// Écriture atomique d'un fichier texte (créé le dossier parent au besoin).
+/// Atomic write of a text file (creates the parent directory if needed).
 fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
-                "création du répertoire {} impossible: {error}",
+                "cannot create directory {}: {error}",
                 parent.display()
             )
         })?;
     }
     pico_store::fsutil::atomic_write(path, text.as_bytes()).map_err(|error| {
         format!(
-            "écriture atomique de {} impossible: {error}",
+            "cannot atomically write {}: {error}",
             path.display()
         )
     })
 }
 
-/// Lit le brouillon JSON d'une mission. Absent → erreur invitant à `/aidv draft`.
+/// Reads the JSON draft of a mission. Absent → error inviting to `/aidv draft`.
 fn read_draft(store_root: &Path, mission_id: &str) -> Result<serde_json::Value, String> {
     let path = draft_path(store_root, mission_id);
     let text = fs::read_to_string(&path)
-        .map_err(|_| format!("aucun brouillon : /aidv draft {mission_id}"))?;
+        .map_err(|_| format!("no draft: /aidv draft {mission_id}"))?;
     serde_json::from_str::<serde_json::Value>(&text)
-        .map_err(|error| format!("brouillon illisible pour {mission_id}: {error}"))
+        .map_err(|error| format!("unreadable draft for {mission_id}: {error}"))
 }
 
-/// Rend un brouillon de contrat : objectif, décisions, critères AC-xx,
-/// contrôles obligatoires (sans la ligne de gate).
+/// Renders a contract draft: goal, decisions, AC-xx criteria,
+/// mandatory checks (without the gate line).
 fn render_contract_body(contract: &Contract) -> String {
-    let mut out = format!("Objectif: {}\n", contract.goal);
+    let mut out = format!("Goal: {}\n", contract.goal);
     if contract.decisions.is_empty() {
-        out.push_str("Décisions: aucune\n");
+        out.push_str("Decisions: none\n");
     } else {
-        out.push_str("Décisions:\n");
+        out.push_str("Decisions:\n");
         for decision in &contract.decisions {
             out.push_str(&format!("- {}: {}\n", decision.id, decision.text));
         }
@@ -110,51 +110,51 @@ fn render_contract_body(contract: &Contract) -> String {
         }
     }
     if !contract.assumptions.is_empty() {
-        out.push_str("Hypothèses:\n");
+        out.push_str("Assumptions:\n");
         for assumption in &contract.assumptions {
             out.push_str(&format!("- {assumption}\n"));
         }
     }
-    out.push_str("Critères d'acceptation:\n");
+    out.push_str("Acceptance criteria:\n");
     for criterion in &contract.criteria {
         out.push_str(&format!("- {}: {}\n", criterion.id, criterion.text));
     }
-    out.push_str("Contrôles obligatoires:\n");
+    out.push_str("Mandatory checks:\n");
     for check in &contract.required_checks {
-        let command = check.command.as_deref().unwrap_or("(aucune)");
+        let command = check.command.as_deref().unwrap_or("(none)");
         out.push_str(&format!(
-            "- {}: {} (commande: {})\n",
+            "- {}: {} (command: {})\n",
             check.id, check.description, command
         ));
     }
     out
 }
 
-/// Rend un plan de tickets (sans la ligne de gate).
+/// Renders a ticket plan (without the gate line).
 fn render_tickets_body(mission_id: &str, tickets: &[Ticket]) -> String {
-    let mut out = format!("Mission AIDV {mission_id} — plan proposé (non enregistré)\n");
+    let mut out = format!("AIDV mission {mission_id} — proposed plan (not recorded)\n");
     out.push_str("Tickets:\n");
     for ticket in tickets {
         let depends_on = if ticket.depends_on.is_empty() {
-            "aucune".to_string()
+            "none".to_string()
         } else {
             ticket.depends_on.join(", ")
         };
         let criteria = if ticket.criteria_ids.is_empty() {
-            "aucun".to_string()
+            "none".to_string()
         } else {
             ticket.criteria_ids.join(", ")
         };
         out.push_str(&format!(
-            "- {}: {}\n  dépend de: {}\n  critères: {}\n",
+            "- {}: {}\n  depends on: {}\n  criteria: {}\n",
             ticket.id, ticket.title, depends_on, criteria
         ));
     }
     out
 }
 
-/// Construit le contexte de brouillon (repo du record, résumé non fourni) et
-/// la demande enrichie de la dernière raison de rejet éventuelle.
+/// Builds the draft context (record repo, summary not provided) and
+/// the request enriched with the eventual last rejection reason.
 fn draft_context(
     store_root: &Path,
     mission_id: &str,
@@ -167,13 +167,13 @@ fn draft_context(
         .map(|reason| reason.trim().to_string())
         .filter(|reason| !reason.is_empty());
     let mut request_text = if request.trim().is_empty() {
-        "(non fournie)".to_string()
+        "(not provided)".to_string()
     } else {
         request.trim().to_string()
     };
     let pending_reject = if let Some(reason) = reject_reason {
         request_text.push_str(&format!(
-            "\n\nRévision demandée par l'utilisateur : {reason}"
+            "\n\nRevision requested by the user: {reason}"
         ));
         Some(reject_file)
     } else {
@@ -183,19 +183,19 @@ fn draft_context(
         mission_id: mission_id.to_string(),
         repo: record.repo.clone(),
         request: request_text,
-        repo_summary: "(non fourni)".to_string(),
+        repo_summary: "(not provided)".to_string(),
     };
     (ctx, pending_reject)
 }
 
-/// Supprime le fichier de rejet après prise en compte.
+/// Removes the reject file after it has been taken into account.
 fn remove_reject_file(path: Option<PathBuf>) {
     if let Some(path) = path {
         let _ = fs::remove_file(path);
     }
 }
 
-/// Adaptateur synchrone : un tour modèle en lecture seule par complétion.
+/// Synchronous adapter: one read-only model turn per completion.
 pub struct TurnRunnerModel {
     runner: Arc<dyn ReadOnlyTurnRunner>,
 }
@@ -212,8 +212,8 @@ impl ModelClient for TurnRunnerModel {
     }
 }
 
-/// Ouvre le store AIDV et prépare le service avec la configuration par défaut
-/// de git et le sandbox borné (120 s, 1 Mio de sortie).
+/// Opens the AIDV store and prepares the service with the default git
+/// configuration and the bounded sandbox (120 s, 1 MiB of output).
 pub fn build_service(
     store_root: &Path,
     repo_root: &Path,
@@ -230,7 +230,7 @@ pub fn build_service(
     };
     MissionService::open(store_root, config).map_err(|error| {
         format!(
-            "ouverture du store AIDV impossible ({}): {error}",
+            "cannot open AIDV store ({}): {error}",
             store_root.display()
         )
     })
@@ -243,8 +243,8 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Identifiant de mission valide (`[A-Za-z0-9_-]{1,64}`) : slug court de la
-/// demande suivi d'un suffixe epoch en secondes.
+/// Valid mission identifier (`[A-Za-z0-9_-]{1,64}`): short slug of the
+/// request followed by an epoch suffix in seconds.
 pub fn mission_id_from_request(request: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
@@ -280,8 +280,8 @@ pub fn mission_id_from_request(request: &str) -> String {
     format!("{slug}{suffix}")
 }
 
-/// Résumé simple du dépôt : entrées de premier niveau (≤ 30, triées) et
-/// présence de `README*` / `Cargo.toml`.
+/// Simple repository summary: top-level entries (≤ 30, sorted) and
+/// presence of `README*` / `Cargo.toml`.
 fn repo_summary(repo_root: &Path) -> String {
     let mut entries: Vec<String> = Vec::new();
     if let Ok(read_dir) = fs::read_dir(repo_root) {
@@ -296,7 +296,7 @@ fn repo_summary(repo_root: &Path) -> String {
     entries.sort();
     entries.truncate(30);
     let listing = if entries.is_empty() {
-        "(vide)".to_string()
+        "(empty)".to_string()
     } else {
         entries.join(", ")
     };
@@ -305,15 +305,15 @@ fn repo_summary(repo_root: &Path) -> String {
         .any(|name| repo_root.join(name).exists());
     let cargo = repo_root.join("Cargo.toml").exists();
     format!(
-        "Entrées racine (max 30): {listing}\nREADME: {}\nCargo.toml: {}",
-        if readme { "présent" } else { "absent" },
-        if cargo { "présent" } else { "absent" }
+        "Root entries (max 30): {listing}\nREADME: {}\nCargo.toml: {}",
+        if readme { "present" } else { "absent" },
+        if cargo { "present" } else { "absent" }
     )
 }
 
-/// `/feature <demande>` : crée la mission, fait poser les questions Ask par
-/// le modèle et renvoie l'id de mission + les questions + les instructions
-/// `/aidv answer` / `/aidv go`.
+/// `/feature <request>`: creates the mission, has the model ask the Ask
+/// questions and returns the mission id + the questions + the
+/// `/aidv answer` / `/aidv go` instructions.
 pub fn feature_start(
     service: &MissionService,
     model: &dyn ModelClient,
@@ -324,26 +324,26 @@ pub fn feature_start(
 ) -> Result<String, String> {
     let request = request.trim();
     if request.is_empty() {
-        return Err("demande vide : usage /feature <demande>".to_string());
+        return Err("empty request: usage /feature <request>".to_string());
     }
 
-    // SHA de base : exige un dépôt git avec au moins un commit.
+    // Base SHA: requires a git repository with at least one commit.
     let base_sha = GitWorkspace::new(repo_root, GitWriteConfig::default())
         .head_sha()
         .map_err(|error| {
             format!(
-                "dépôt git introuvable ou sans commit dans {}: {error}",
+                "git repository not found or without commit in {}: {error}",
                 repo_root.display()
             )
         })?;
 
     let mission_id = mission_id_from_request(request);
     validate_mission_id(&mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     service
         .open_ask(&mission_id, repo_label, owner, &base_sha)
-        .map_err(|error| format!("ouverture de la mission {mission_id} impossible: {error}"))?;
+        .map_err(|error| format!("cannot open mission {mission_id}: {error}"))?;
 
     let ctx = DraftContext {
         mission_id: mission_id.clone(),
@@ -354,35 +354,35 @@ pub fn feature_start(
     let prompt = ask_questions_prompt(&ctx);
     let response = model
         .complete(&prompt)
-        .map_err(|error| format!("appel modèle Ask échoué: {error}"))?;
+        .map_err(|error| format!("Ask model call failed: {error}"))?;
     let questions =
-        parse_questions(&response).map_err(|error| format!("réponse Ask invalide: {error}"))?;
+        parse_questions(&response).map_err(|error| format!("invalid Ask response: {error}"))?;
 
     for question in &questions {
         service
             .ask_question(&mission_id, question)
             .map_err(|error| {
                 format!(
-                    "enregistrement de la question {} impossible: {error}",
+                    "cannot record question {}: {error}",
                     question.id
                 )
             })?;
     }
 
     let mut out = format!(
-        "Mission AIDV créée: {mission_id}\nÉtat: Ask\n\nQuestions:\n"
+        "AIDV mission created: {mission_id}\nState: Ask\n\nQuestions:\n"
     );
     for question in &questions {
         out.push_str(&format!("{}. {}\n", question.id, question.text));
     }
     out.push_str(&format!(
-        "\nRépondre: /aidv answer {mission_id} <Q-id> <réponse>\nPuis: /aidv go {mission_id}\n"
+        "\nAnswer: /aidv answer {mission_id} <Q-id> <answer>\nThen: /aidv go {mission_id}\n"
     ));
     Ok(out)
 }
 
-/// `/aidv answer <mission> <question_id> <texte>` : enregistre la réponse
-/// (aucune écriture si refus) puis indique les questions restantes.
+/// `/aidv answer <mission> <question_id> <text>`: records the answer
+/// (no write if refused) then indicates the remaining questions.
 pub fn answer_record(
     service: &MissionService,
     mission_id: &str,
@@ -393,10 +393,10 @@ pub fn answer_record(
     let question_id = question_id.trim();
     let answer = answer.trim();
     if mission_id.is_empty() || question_id.is_empty() || answer.is_empty() {
-        return Err("usage: /aidv answer <mission> <question_id> <réponse>".to_string());
+        return Err("usage: /aidv answer <mission> <question_id> <answer>".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     service
         .record_answer(
@@ -408,13 +408,13 @@ pub fn answer_record(
         )
         .map_err(|error| {
             format!(
-                "réponse refusée pour la mission {mission_id} / question {question_id}: {error}"
+                "answer refused for mission {mission_id} / question {question_id}: {error}"
             )
         })?;
 
     let record = service
         .load(mission_id)
-        .map_err(|error| format!("relecture de la mission {mission_id} impossible: {error}"))?;
+        .map_err(|error| format!("cannot reload mission {mission_id}: {error}"))?;
     let remaining: Vec<String> = record
         .questions
         .iter()
@@ -428,20 +428,20 @@ pub fn answer_record(
         .collect();
 
     let mut out = format!(
-        "Réponse enregistrée pour la mission {mission_id} (question {question_id})."
+        "Answer recorded for mission {mission_id} (question {question_id})."
     );
     if remaining.is_empty() {
         out.push_str(&format!(
-            "\nToutes les questions sont répondues — /aidv go {mission_id}"
+            "\nAll questions are answered — /aidv go {mission_id}"
         ));
     } else {
-        out.push_str(&format!("\nQuestions restantes: {}", remaining.join(", ")));
+        out.push_str(&format!("\nRemaining questions: {}", remaining.join(", ")));
     }
     Ok(out)
 }
 
-/// `/aidv go <mission> [reste]` : Itemize par le modèle (contrat + tickets)
-/// puis `close_ask` → phase `Do`. Aucun ticket n'est exécuté ici.
+/// `/aidv go <mission> [rest]`: Itemize by the model (contract + tickets)
+/// then `close_ask` → phase `Do`. No ticket is executed here.
 pub fn itemize_start(
     service: &MissionService,
     model: &dyn ModelClient,
@@ -450,23 +450,23 @@ pub fn itemize_start(
 ) -> Result<String, String> {
     let mission_id = mission_id.trim();
     if mission_id.is_empty() {
-        return Err("usage: /aidv go <mission> [demande]".to_string());
+        return Err("usage: /aidv go <mission> [request]".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     let record = service
         .load(mission_id)
-        .map_err(|error| format!("mission introuvable ou illisible ({mission_id}): {error}"))?;
+        .map_err(|error| format!("mission not found or unreadable ({mission_id}): {error}"))?;
     if record.state != MissionState::Ask {
         return Err(format!(
-            "la mission {mission_id} n'est pas en phase Ask (état {:?}); /aidv go exige une mission en Ask",
+            "mission {mission_id} is not in phase Ask (state {:?}); /aidv go requires a mission in Ask",
             record.state
         ));
     }
 
     let request = if request.trim().is_empty() {
-        "(non fournie)"
+        "(not provided)"
     } else {
         request.trim()
     };
@@ -474,58 +474,58 @@ pub fn itemize_start(
         mission_id: mission_id.to_string(),
         repo: record.repo.clone(),
         request: request.to_string(),
-        repo_summary: "(non fourni)".to_string(),
+        repo_summary: "(not provided)".to_string(),
     };
 
     let contract_response = model
         .complete(&contract_prompt(&ctx, &record.questions, &record.answers))
-        .map_err(|error| format!("appel modèle contrat échoué: {error}"))?;
+        .map_err(|error| format!("contract model call failed: {error}"))?;
     let contract = parse_contract(&contract_response, mission_id)
-        .map_err(|error| format!("réponse contrat invalide: {error}"))?;
+        .map_err(|error| format!("invalid contract response: {error}"))?;
 
     let tickets_response = model
         .complete(&tickets_prompt(&ctx, &contract))
-        .map_err(|error| format!("appel modèle tickets échoué: {error}"))?;
+        .map_err(|error| format!("tickets model call failed: {error}"))?;
     let tickets = parse_tickets(&tickets_response, mission_id, &contract)
-        .map_err(|error| format!("réponse tickets invalide: {error}"))?;
+        .map_err(|error| format!("invalid tickets response: {error}"))?;
 
     let record2 = service
         .close_ask(mission_id, &contract, &tickets)
-        .map_err(|error| format!("clôture Ask impossible: {error}"))?;
+        .map_err(|error| format!("cannot close Ask: {error}"))?;
 
     let mut out = format!(
-        "Mission AIDV {mission_id} — itemize terminé\nObjectif: {}\nRévision: {}\n\nTickets:",
+        "AIDV mission {mission_id} — itemize finished\nGoal: {}\nRevision: {}\n\nTickets:",
         contract.goal, contract.revision
     );
     for ticket in &record2.tickets {
         let depends_on = if ticket.depends_on.is_empty() {
-            "aucune".to_string()
+            "none".to_string()
         } else {
             ticket.depends_on.join(", ")
         };
         let criteria = if ticket.criteria_ids.is_empty() {
-            "aucun".to_string()
+            "none".to_string()
         } else {
             ticket.criteria_ids.join(", ")
         };
         out.push_str(&format!(
-            "\n- {}: {}\n  dépend de: {}\n  critères: {}",
+            "\n- {}: {}\n  depends on: {}\n  criteria: {}",
             ticket.id, ticket.title, depends_on, criteria
         ));
     }
-    out.push_str(&format!("\n\nÉtat: {:?}", record2.state));
+    out.push_str(&format!("\n\nState: {:?}", record2.state));
     Ok(out)
 }
 
-/// `/aidv draft <mission> [demande]` : génère un brouillon hors journal.
+/// `/aidv draft <mission> [request]`: generates a draft outside the journal.
 ///
-/// - `Ask` sans contrat : exige au moins une réponse, rédige le contrat
-///   (`contract_prompt` → `complete` → `parse_contract`) et l'écrit dans
-///   `<store_root>/drafts/<id>.json` (`kind: "contract"`) avec la gate G1 ;
-/// - `Itemize` sans tickets : découpe le contrat en tickets
-///   (`tickets_prompt` → `complete` → `parse_tickets`) et l'écrit
-///   (`kind: "tickets"`) avec la gate G2 ;
-/// - états ultérieurs : erreur indiquant l'étape déjà franchie.
+/// - `Ask` without contract: requires at least one answer, writes the contract
+///   (`contract_prompt` → `complete` → `parse_contract`) and writes it into
+///   `<store_root>/drafts/<id>.json` (`kind: "contract"`) with gate G1;
+/// - `Itemize` without tickets: splits the contract into tickets
+///   (`tickets_prompt` → `complete` → `parse_tickets`) and writes it
+///   (`kind: "tickets"`) with gate G2;
+/// - later states: error indicating the step already crossed.
 pub fn draft_start(
     service: &MissionService,
     store_root: &Path,
@@ -535,86 +535,85 @@ pub fn draft_start(
 ) -> Result<String, String> {
     let mission_id = mission_id.trim();
     if mission_id.is_empty() {
-        return Err("usage: /aidv draft <mission> [demande]".to_string());
+        return Err("usage: /aidv draft <mission> [request]".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     let record = service
         .load(mission_id)
-        .map_err(|error| format!("mission introuvable ou illisible ({mission_id}): {error}"))?;
+        .map_err(|error| format!("mission not found or unreadable ({mission_id}): {error}"))?;
 
     match &record.state {
         MissionState::Ask => {
             if record.answers.is_empty() {
                 return Err(format!(
-                    "réponds d'abord aux questions de la mission {mission_id} : /aidv answer {mission_id} <Q-id> <réponse>"
+                    "answer the mission {mission_id} questions first: /aidv answer {mission_id} <Q-id> <answer>"
                 ));
             }
             let (ctx, pending_reject) = draft_context(store_root, mission_id, &record, request);
             let response = model
                 .complete(&contract_prompt(&ctx, &record.questions, &record.answers))
-                .map_err(|error| format!("appel modèle contrat échoué: {error}"))?;
+                .map_err(|error| format!("contract model call failed: {error}"))?;
             let contract = parse_contract(&response, mission_id)
-                .map_err(|error| format!("réponse contrat invalide: {error}"))?;
+                .map_err(|error| format!("invalid contract response: {error}"))?;
 
             let value = serde_json::json!({"kind": "contract", "contract": contract});
             write_json_atomic(&draft_path(store_root, mission_id), &value)?;
             remove_reject_file(pending_reject);
 
             let mut out = format!(
-                "Mission AIDV {mission_id} — brouillon de contrat (non enregistré)\n"
+                "AIDV mission {mission_id} — contract draft (not recorded)\n"
             );
             out.push_str(&render_contract_body(&contract));
             out.push_str(&format!(
-                "GATE Ask→Itemize : /aidv confirm {mission_id} pour enregistrer · /aidv reject {mission_id} <raison> pour réviser"
+                "GATE Ask→Itemize: /aidv confirm {mission_id} to record · /aidv reject {mission_id} <reason> to revise"
             ));
             Ok(out)
         }
         MissionState::Itemize => {
             if !record.tickets.is_empty() {
                 return Err(format!(
-                    "plan déjà enregistré pour la mission {mission_id} : /aidv run {mission_id}"
+                    "plan already recorded for mission {mission_id}: /aidv run {mission_id}"
                 ));
             }
             let contract = record.contract.as_ref().ok_or_else(|| {
-                format!("mission {mission_id} en phase Itemize sans contrat enregistré")
+                format!("mission {mission_id} in phase Itemize without recorded contract")
             })?;
             let (ctx, pending_reject) = draft_context(store_root, mission_id, &record, request);
             let response = model
                 .complete(&tickets_prompt(&ctx, contract))
-                .map_err(|error| format!("appel modèle tickets échoué: {error}"))?;
+                .map_err(|error| format!("tickets model call failed: {error}"))?;
             let tickets = parse_tickets(&response, mission_id, contract)
-                .map_err(|error| format!("réponse tickets invalide: {error}"))?;
+                .map_err(|error| format!("invalid tickets response: {error}"))?;
 
             let value = serde_json::json!({"kind": "tickets", "tickets": tickets});
             write_json_atomic(&draft_path(store_root, mission_id), &value)?;
             remove_reject_file(pending_reject);
 
             let mut out = render_tickets_body(mission_id, &tickets);
-            out.push_str(&format!("GATE Itemize→Do : /aidv confirm {mission_id}"));
+            out.push_str(&format!("GATE Itemize→Do: /aidv confirm {mission_id}"));
             Ok(out)
         }
         MissionState::Do => Err(format!(
-            "plan déjà enregistré pour la mission {mission_id} : /aidv run {mission_id}"
+            "plan already recorded for mission {mission_id}: /aidv run {mission_id}"
         )),
         MissionState::Verified => Err(format!(
-            "mission {mission_id} déjà vérifiée : étape franchie (/aidv show {mission_id})"
+            "mission {mission_id} already verified: step crossed (/aidv show {mission_id})"
         )),
         other => Err(format!(
-            "étape déjà franchie pour la mission {mission_id} (état {:?}) : /aidv show {mission_id}",
+            "step already crossed for mission {mission_id} (state {:?}): /aidv show {mission_id}",
             other
         )),
     }
 }
 
-/// `/aidv confirm <mission> [demande]` : enregistre le brouillon au journal.
+/// `/aidv confirm <mission> [request]`: records the draft in the journal.
 ///
-/// - `kind: "contract"` : `record_contract` (Ask → Itemize), supprime le
-///   brouillon, prépare immédiatement le brouillon de plan et affiche la gate
-///   G2 ;
-/// - `kind: "tickets"` : `record_tickets` (Itemize → Do), supprime le
-///   brouillon et invite à `/aidv run <id>`.
+/// - `kind: "contract"`: `record_contract` (Ask → Itemize), removes the
+///   draft, immediately prepares the plan draft and displays gate G2;
+/// - `kind: "tickets"`: `record_tickets` (Itemize → Do), removes the
+///   draft and invites to `/aidv run <id>`.
 pub fn confirm_start(
     service: &MissionService,
     store_root: &Path,
@@ -624,10 +623,10 @@ pub fn confirm_start(
 ) -> Result<String, String> {
     let mission_id = mission_id.trim();
     if mission_id.is_empty() {
-        return Err("usage: /aidv confirm <mission> [demande]".to_string());
+        return Err("usage: /aidv confirm <mission> [request]".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     let draft = read_draft(store_root, mission_id)?;
     let kind = draft
@@ -641,99 +640,99 @@ pub fn confirm_start(
         "contract" => {
             let contract_value = draft
                 .get("contract")
-                .ok_or_else(|| format!("brouillon de contrat incomplet pour {mission_id}"))?;
+                .ok_or_else(|| format!("incomplete contract draft for {mission_id}"))?;
             let contract: Contract = serde_json::from_value(contract_value.clone())
-                .map_err(|error| format!("brouillon de contrat invalide: {error}"))?;
+                .map_err(|error| format!("invalid contract draft: {error}"))?;
             service
                 .record_contract(mission_id, &contract)
-                .map_err(|error| format!("enregistrement du contrat impossible: {error}"))?;
+                .map_err(|error| format!("cannot record contract: {error}"))?;
             let _ = fs::remove_file(&draft_file);
             let _ = fs::remove_file(&reject_file);
 
-            // Enchaîne immédiatement sur le brouillon de plan (Itemize).
+            // Immediately continues with the plan draft (Itemize).
             let record = service
                 .load(mission_id)
-                .map_err(|error| format!("relecture de la mission {mission_id} impossible: {error}"))?;
+                .map_err(|error| format!("cannot reload mission {mission_id}: {error}"))?;
             let contract_ref = record.contract.as_ref().unwrap_or(&contract);
             let (ctx, pending_reject) = draft_context(store_root, mission_id, &record, request);
             let response = model
                 .complete(&tickets_prompt(&ctx, contract_ref))
                 .map_err(|error| {
                     format!(
-                        "contrat enregistré (phase Itemize) mais appel modèle tickets échoué: {error}"
+                        "contract recorded (phase Itemize) but tickets model call failed: {error}"
                     )
                 })?;
             let tickets = parse_tickets(&response, mission_id, contract_ref).map_err(|error| {
-                format!("contrat enregistré (phase Itemize) mais réponse tickets invalide: {error}")
+                format!("contract recorded (phase Itemize) but invalid tickets response: {error}")
             })?;
             let value = serde_json::json!({"kind": "tickets", "tickets": tickets});
             write_json_atomic(&draft_file, &value)?;
             remove_reject_file(pending_reject);
 
-            let mut out = String::from("Contrat enregistré (phase Itemize).\n\n");
+            let mut out = String::from("Contract recorded (phase Itemize).\n\n");
             out.push_str(&render_tickets_body(mission_id, &tickets));
             out.push_str(&format!(
-                "GATE Itemize→Do : /aidv confirm {mission_id} pour démarrer le Do"
+                "GATE Itemize→Do: /aidv confirm {mission_id} to start the Do"
             ));
             Ok(out)
         }
         "tickets" => {
             let tickets_value = draft
                 .get("tickets")
-                .ok_or_else(|| format!("brouillon de plan incomplet pour {mission_id}"))?;
+                .ok_or_else(|| format!("incomplete plan draft for {mission_id}"))?;
             let tickets: Vec<Ticket> = serde_json::from_value(tickets_value.clone())
-                .map_err(|error| format!("brouillon de plan invalide: {error}"))?;
+                .map_err(|error| format!("invalid plan draft: {error}"))?;
             service
                 .record_tickets(mission_id, &tickets)
-                .map_err(|error| format!("enregistrement des tickets impossible: {error}"))?;
+                .map_err(|error| format!("cannot record tickets: {error}"))?;
             let _ = fs::remove_file(&draft_file);
             let _ = fs::remove_file(&reject_file);
             Ok(format!(
-                "Plan enregistré (phase Do). Lancer l'exécution : /aidv run {mission_id}"
+                "Plan recorded (phase Do). Launch execution: /aidv run {mission_id}"
             ))
         }
         other => Err(format!(
-            "type de brouillon inconnu ({other}) pour la mission {mission_id}"
+            "unknown draft type ({other}) for mission {mission_id}"
         )),
     }
 }
 
-/// `/aidv reject <mission> [raison]` : supprime le brouillon et enregistre la
-/// raison de rejet pour que le prochain `/aidv draft` la fournisse au modèle.
+/// `/aidv reject <mission> [reason]`: removes the draft and records the
+/// rejection reason so the next `/aidv draft` provides it to the model.
 pub fn reject_start(store_root: &Path, mission_id: &str, reason: &str) -> Result<String, String> {
     let mission_id = mission_id.trim();
     if mission_id.is_empty() {
-        return Err("usage: /aidv reject <mission> [raison]".to_string());
+        return Err("usage: /aidv reject <mission> [reason]".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     let path = draft_path(store_root, mission_id);
     if !path.exists() {
         return Err(format!(
-            "aucun brouillon à rejeter pour la mission {mission_id} : /aidv draft {mission_id}"
+            "no draft to reject for mission {mission_id}: /aidv draft {mission_id}"
         ));
     }
     fs::remove_file(&path)
-        .map_err(|error| format!("suppression du brouillon impossible: {error}"))?;
+        .map_err(|error| format!("cannot delete draft: {error}"))?;
 
     let reason = reason.trim();
     let reject_file = reject_path(store_root, mission_id);
     if reason.is_empty() {
         let _ = fs::remove_file(&reject_file);
         Ok(format!(
-            "Brouillon rejeté. Regénérer : /aidv draft {mission_id}"
+            "Draft rejected. Regenerate: /aidv draft {mission_id}"
         ))
     } else {
         write_text_atomic(&reject_file, reason)?;
         Ok(format!(
-            "Brouillon rejeté (raison: {reason}). Regénérer : /aidv draft {mission_id}"
+            "Draft rejected (reason: {reason}). Regenerate: /aidv draft {mission_id}"
         ))
     }
 }
 
-/// `/aidv run <mission>` : exécute le Do parallèle par vagues avec `LlmCoder`
-/// (modèle de phase Do fourni par l'appelant via `model`).
+/// `/aidv run <mission>`: executes the parallel Do by waves with `LlmCoder`
+/// (Do phase model provided by the caller via `model`).
 pub fn run_start(
     service: &MissionService,
     model: &dyn ModelClient,
@@ -745,17 +744,17 @@ pub fn run_start(
         return Err("usage: /aidv run <mission>".to_string());
     }
     validate_mission_id(mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
 
     let coder = LlmCoder::new(model);
     let outcome = service
         .auto_run_tickets_parallel(mission_id, &coder, max_attempts)
         .map_err(|error| format!("{error}"))?;
 
-    let mut out = format!("Mission AIDV {mission_id} — Do parallèle\n");
+    let mut out = format!("AIDV mission {mission_id} — parallel Do\n");
     for (index, wave) in outcome.waves.iter().enumerate() {
         out.push_str(&format!(
-            "vague {} : acceptés [{}] échecs [{}] bloqués [{}]\n",
+            "wave {}: accepted [{}] failed [{}] blocked [{}]\n",
             index + 1,
             wave.accepted.join(", "),
             wave.failed.join(", "),
@@ -763,7 +762,7 @@ pub fn run_start(
         ));
     }
     out.push_str(&format!(
-        "SHA final : {}\n",
+        "Final SHA: {}\n",
         outcome.final_sha.as_deref().unwrap_or("-")
     ));
     let decision = if outcome.verified {
@@ -771,9 +770,9 @@ pub fn run_start(
     } else if let Some(step) = &outcome.next_step {
         format!("{step:?}")
     } else {
-        "non vérifiée (tickets non tous acceptés)".to_string()
+        "not verified (not all tickets accepted)".to_string()
     };
-    out.push_str(&format!("décision : {decision}\n"));
+    out.push_str(&format!("decision: {decision}\n"));
     out.push_str(&outcome.report_text);
     Ok(out)
 }

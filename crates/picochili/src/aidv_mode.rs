@@ -1,15 +1,15 @@
-//! Mode AIDV persistant + résolution des modèles par phase.
+//! Persistent AIDV mode + per-phase model resolution.
 //!
-//! L'état du mode vit dans `<data_dir>/aidv/mode.json` : un objet JSON dont les
-//! clés sont le triplet `owner|chat|repo` et les valeurs `"aidv"` ou `"code"`.
-//! Toute lecture absente, tronquée ou illisible retombe sur [`AidvMode::Code`]
-//! (fail-safe : aucune mission AIDV n'est ouverte par accident).
+//! The mode state lives in `<data_dir>/aidv/mode.json`: a JSON object whose
+//! keys are the triplet `owner|chat|repo` and values `"aidv"` or `"code"`.
+//! Any missing, truncated or unreadable read falls back to [`AidvMode::Code`]
+//! (fail-safe: no AIDV mission is opened by accident).
 //!
-//! Les modèles par phase viennent de `[aidv.models]` (`ask`, `itemize`, `do`,
-//! `verify`) au format `provider/model` (ou simple `model`), éventuellement
-//! surchargés par conversation dans `<data_dir>/aidv/models.json` (clé
-//! `owner|chat|repo|phase`). La surcharge par conversation est prioritaire sur
-//! la config ; une phase sans override utilise le modèle par défaut de
+//! Per-phase models come from `[aidv.models]` (`ask`, `itemize`, `do`,
+//! `verify`) in `provider/model` format (or plain `model`), optionally
+//! overridden per conversation in `<data_dir>/aidv/models.json` (key
+//! `owner|chat|repo|phase`). The per-conversation override has priority over
+//! the config; a phase without override uses the default model of
 //! `[provider]`.
 
 use std::collections::BTreeMap;
@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use crate::config::{normalize_provider_kind, Config};
 use crate::session_controls::{apply_model_override, valid_model_id, ModelOverride};
 
-/// Mode de travail de la conversation pour un dépôt donné.
+/// Working mode of the conversation for a given repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AidvMode {
-    /// Travail direct (défaut) : `/feature` est refusé.
+    /// Direct work (default): `/feature` is refused.
     Code,
-    /// Mode AIDV : `/feature` ouvre une mission Ask → Itemize → Do → Verify.
+    /// AIDV mode: `/feature` opens an Ask → Itemize → Do → Verify mission.
     Aidv,
 }
 
@@ -35,8 +35,8 @@ impl AidvMode {
         }
     }
 
-    /// Analyse une valeur de mode (`aidv` / `code`, insensible à la casse).
-    /// Retourne `None` pour toute autre valeur ou une chaîne vide.
+    /// Parses a mode value (`aidv` / `code`, case-insensitive).
+    /// Returns `None` for any other value or an empty string.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "aidv" => Some(Self::Aidv),
@@ -46,7 +46,7 @@ impl AidvMode {
     }
 }
 
-/// Les quatre phases du flux AIDV, chacune avec son éventuel modèle dédié.
+/// The four phases of the AIDV flow, each with its eventual dedicated model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AidvPhase {
     Ask,
@@ -56,7 +56,7 @@ pub enum AidvPhase {
 }
 
 impl AidvPhase {
-    /// Toutes les phases dans l'ordre du flux (utilisé par `/mode`).
+    /// All phases in flow order (used by `/mode`).
     pub const ALL: [AidvPhase; 4] = [
         AidvPhase::Ask,
         AidvPhase::Itemize,
@@ -73,8 +73,8 @@ impl AidvPhase {
         }
     }
 
-    /// Analyse une phase (`ask` / `itemize` / `do` / `verify`, insensible à la
-    /// casse). Retourne `None` pour toute autre valeur.
+    /// Parses a phase (`ask` / `itemize` / `do` / `verify`, case-insensitive).
+    /// Returns `None` for any other value.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "ask" => Some(Self::Ask),
@@ -86,10 +86,10 @@ impl AidvPhase {
     }
 }
 
-/// Message renvoyé quand `/feature` est tenté hors mode AIDV.
-pub const FEATURE_MODE_REQUIRED: &str = "Mode AIDV inactif : active-le avec /mode aidv";
+/// Message returned when `/feature` is attempted outside AIDV mode.
+pub const FEATURE_MODE_REQUIRED: &str = "AIDV mode inactive: enable it with /mode aidv";
 
-/// Message d'aide de `/mode`.
+/// Help message of `/mode`.
 pub const MODE_USAGE: &str = "usage: /mode [aidv|code]";
 
 type ModeMap = BTreeMap<String, String>;
@@ -102,8 +102,8 @@ fn mode_key(owner: &str, chat: &str, repo: &str) -> String {
     format!("{owner}|{chat}|{repo}")
 }
 
-/// Lit la table des modes. Fichier absent, illisible ou JSON invalide → table
-/// vide (tous les triplets sont donc en mode `code`).
+/// Reads the modes table. Missing file, unreadable or invalid JSON → empty
+/// table (all triplets are therefore in `code` mode).
 fn read_mode_map(data_dir: &Path) -> ModeMap {
     match std::fs::read_to_string(mode_path(data_dir)) {
         Ok(text) => serde_json::from_str::<ModeMap>(&text).unwrap_or_default(),
@@ -111,7 +111,7 @@ fn read_mode_map(data_dir: &Path) -> ModeMap {
     }
 }
 
-/// Mode courant pour le triplet `(owner, chat, repo)`. Défaut : [`AidvMode::Code`].
+/// Current mode for the triplet `(owner, chat, repo)`. Default: [`AidvMode::Code`].
 pub fn get_mode(data_dir: &Path, owner: &str, chat: &str, repo: &str) -> AidvMode {
     let map = read_mode_map(data_dir);
     match map.get(&mode_key(owner, chat, repo)).map(String::as_str) {
@@ -120,9 +120,9 @@ pub fn get_mode(data_dir: &Path, owner: &str, chat: &str, repo: &str) -> AidvMod
     }
 }
 
-/// Enregistre le mode du triplet `(owner, chat, repo)`. Crée les répertoires
-/// manquants et écrit atomiquement (fichier temporaire + `rename`), en
-/// préservant les autres clés déjà présentes dans `mode.json`.
+/// Records the mode of the triplet `(owner, chat, repo)`. Creates the missing
+/// directories and writes atomically (temp file + `rename`), preserving the
+/// other keys already present in `mode.json`.
 pub fn set_mode(
     data_dir: &Path,
     owner: &str,
@@ -135,13 +135,13 @@ pub fn set_mode(
     write_json_map(&mode_path(data_dir), &map)
 }
 
-/// Écrit atomiquement une table JSON (clé → valeur) dans `path`, en créant
-/// les répertoires parents manquants.
+/// Atomically writes a JSON table (key → value) into `path`, creating the
+/// missing parent directories.
 fn write_json_map(path: &Path, map: &ModeMap) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
-                "création du répertoire {} impossible: {error}",
+                "cannot create directory {}: {error}",
                 parent.display()
             )
         })?;
@@ -149,12 +149,12 @@ fn write_json_map(path: &Path, map: &ModeMap) -> Result<(), String> {
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("fichier");
+        .unwrap_or("file");
     let bytes = serde_json::to_vec_pretty(map)
-        .map_err(|error| format!("encodage de {name} impossible: {error}"))?;
+        .map_err(|error| format!("cannot encode {name}: {error}"))?;
     pico_store::fsutil::atomic_write(path, &bytes).map_err(|error| {
         format!(
-            "écriture atomique de {} impossible: {error}",
+            "cannot atomically write {}: {error}",
             path.display()
         )
     })
@@ -168,8 +168,8 @@ fn models_key(owner: &str, chat: &str, repo: &str, phase: AidvPhase) -> String {
     format!("{owner}|{chat}|{repo}|{}", phase.as_str())
 }
 
-/// Lit la table des surcharges de modèle par conversation.
-/// Fichier absent, illisible ou JSON invalide → table vide.
+/// Reads the per-conversation model overrides table.
+/// Missing file, unreadable or invalid JSON → empty table.
 fn read_models_map(data_dir: &Path) -> ModeMap {
     match std::fs::read_to_string(models_path(data_dir)) {
         Ok(text) => serde_json::from_str::<ModeMap>(&text).unwrap_or_default(),
@@ -177,8 +177,8 @@ fn read_models_map(data_dir: &Path) -> ModeMap {
     }
 }
 
-/// Surcharge de modèle persistée pour `(owner, chat, repo, phase)`.
-/// Fichier absent, corrompu ou valeur inexploitable → `None`.
+/// Model override persisted for `(owner, chat, repo, phase)`.
+/// Missing file, corrupted or unusable value → `None`.
 pub fn get_phase_override(
     data_dir: &Path,
     owner: &str,
@@ -192,10 +192,10 @@ pub fn get_phase_override(
     Some(raw.clone())
 }
 
-/// Enregistre la surcharge de modèle de `phase` pour la conversation
-/// `(owner, chat, repo)`. La spec doit être valide ([`parse_model_spec`]) :
-/// sinon `Err` est retourné sans rien écrire. Écriture atomique, les autres
-/// clés de `models.json` sont préservées.
+/// Records the model override of `phase` for the conversation
+/// `(owner, chat, repo)`. The spec must be valid ([`parse_model_spec`]):
+/// otherwise `Err` is returned without writing anything. Atomic write, the other
+/// keys of `models.json` are preserved.
 pub fn set_phase_override(
     data_dir: &Path,
     owner: &str,
@@ -205,7 +205,7 @@ pub fn set_phase_override(
     spec: &str,
 ) -> Result<(), String> {
     if parse_model_spec(spec).is_none() {
-        return Err(format!("spécification de modèle invalide: `{spec}`"));
+        return Err(format!("invalid model specification: `{spec}`"));
     }
     let mut map = read_models_map(data_dir);
     map.insert(
@@ -215,8 +215,8 @@ pub fn set_phase_override(
     write_json_map(&models_path(data_dir), &map)
 }
 
-/// Supprime la surcharge de modèle de `phase` pour la conversation
-/// `(owner, chat, repo)`. Clé absente → `Ok(())` (aucune écriture).
+/// Removes the model override of `phase` for the conversation
+/// `(owner, chat, repo)`. Missing key → `Ok(())` (no write).
 pub fn clear_phase_override(
     data_dir: &Path,
     owner: &str,
@@ -234,13 +234,13 @@ pub fn clear_phase_override(
     write_json_map(&models_path(data_dir), &map)
 }
 
-/// Analyse une spécification de modèle `provider/model`.
+/// Parses a model specification `provider/model`.
 ///
-/// * `"provider/model"` → `Some((Some("provider"), "model"))` si les deux
-///   parties sont non vides ;
-/// * une seule chaîne non vide sans `/` → `Some((None, "model"))` (le
-///   provider par défaut est conservé) ;
-/// * vide, ou `/` avec une partie vide → `None`.
+/// * `"provider/model"` → `Some((Some("provider"), "model"))` if both
+///   parts are non-empty;
+/// * a single non-empty string without `/` → `Some((None, "model"))` (the
+///   default provider is kept);
+/// * empty, or `/` with an empty part → `None`.
 pub fn parse_model_spec(spec: &str) -> Option<(Option<String>, String)> {
     let spec = spec.trim();
     if spec.is_empty() {
@@ -260,8 +260,8 @@ pub fn parse_model_spec(spec: &str) -> Option<(Option<String>, String)> {
     }
 }
 
-/// Résout l'override de modèle configuré pour `phase` (`[aidv.models]`).
-/// `None` si la phase n'a pas d'override (ou une valeur vide/invalide).
+/// Resolves the configured model override for `phase` (`[aidv.models]`).
+/// `None` if the phase has no override (or an empty/invalid value).
 pub fn resolve_phase_model(config: &Config, phase: AidvPhase) -> Option<(Option<String>, String)> {
     let raw = match phase {
         AidvPhase::Ask => config.aidv.models.ask.as_deref(),
@@ -272,17 +272,17 @@ pub fn resolve_phase_model(config: &Config, phase: AidvPhase) -> Option<(Option<
     parse_model_spec(raw)
 }
 
-/// Applique l'override `(provider, model)` sur une copie de la config.
+/// Applies the `(provider, model)` override on a copy of the config.
 ///
-/// * provider absent → seul `provider.model` change (et `provider.model_id`
-///   pour un provider bedrock) ;
-/// * provider présent → correspondance par `kind` (provider principal ou
-///   fallback, via [`apply_model_override`]), puis par `preset` configuré.
-///   Si aucun provider configuré ne correspond, l'override est ignoré et la
-///   config est retournée inchangée : on ne devine pas un endpoint inconnu.
+/// * provider absent → only `provider.model` changes (and `provider.model_id`
+///   for a bedrock provider);
+/// * provider present → match by `kind` (main provider or
+///   fallback, via [`apply_model_override`]), then by configured `preset`.
+///   If no configured provider matches, the override is ignored and the
+///   config is returned unchanged: an unknown endpoint is never guessed.
 ///
-/// Limite assumée : un identifiant de modèle jugé invalide par
-/// [`valid_model_id`] est également ignoré (config inchangée).
+/// Assumed limitation: a model identifier deemed invalid by
+/// [`valid_model_id`] is also ignored (config unchanged).
 fn apply_phase_override(config: &Config, provider: Option<&str>, model: &str) -> Option<Config> {
     if !valid_model_id(model) {
         return None;
@@ -329,7 +329,7 @@ fn apply_phase_override(config: &Config, provider: Option<&str>, model: &str) ->
         .iter()
         .find(|fallback| matches_preset(fallback))
     {
-        // Promotion du fallback correspondant comme provider principal, comme
+        // Promotion of the matching fallback as main provider, like
         // `session_controls::apply_model_override`.
         let mut effective = config.clone();
         let mut promoted = fallback.clone();
@@ -344,10 +344,9 @@ fn apply_phase_override(config: &Config, provider: Option<&str>, model: &str) ->
     None
 }
 
-/// Résout l'override effectif de `phase` pour une conversation : la surcharge
-/// persistée dans `models.json` est prioritaire sur `[aidv.models]` ; sans
-/// surcharge (ou surcharge inexploitable), retombe sur
-/// [`resolve_phase_model`].
+/// Resolves the effective override of `phase` for a conversation: the override
+/// persisted in `models.json` has priority over `[aidv.models]`; without
+/// override (or unusable override), falls back to [`resolve_phase_model`].
 pub fn resolve_phase_model_for(
     config: &Config,
     data_dir: &Path,
@@ -364,8 +363,8 @@ pub fn resolve_phase_model_for(
     resolve_phase_model(config, phase)
 }
 
-/// Applique une résolution `(provider, model)` déjà calculée sur une copie de
-/// `config` (config inchangée si `None` ou override inexploitable).
+/// Applies an already computed `(provider, model)` resolution on a copy of
+/// `config` (config unchanged if `None` or unusable override).
 fn apply_resolved_phase_model(
     config: &Config,
     resolved: Option<(Option<String>, String)>,
@@ -376,16 +375,16 @@ fn apply_resolved_phase_model(
     apply_phase_override(config, provider.as_deref(), &model).unwrap_or_else(|| config.clone())
 }
 
-/// Clone `config` en appliquant l'override de modèle de `phase` s'il existe.
-/// Sans override (ou override inexploitable), la config est retournée telle
-/// quelle (clone inchangé).
+/// Clones `config` applying the model override of `phase` if it exists.
+/// Without override (or unusable override), the config is returned as is
+/// (unchanged clone).
 pub fn apply_phase_model(config: &Config, phase: AidvPhase) -> Config {
     apply_resolved_phase_model(config, resolve_phase_model(config, phase))
 }
 
-/// Clone `config` en appliquant l'override de modèle résolu **par
-/// conversation** pour `phase` : surcharge `models.json` d'abord, sinon
-/// `[aidv.models]`, sinon config inchangée (mêmes limites que
+/// Clones `config` applying the model override resolved **per
+/// conversation** for `phase`: `models.json` override first, otherwise
+/// `[aidv.models]`, otherwise config unchanged (same limitations as
 /// [`apply_phase_model`]).
 pub fn apply_phase_model_for(
     config: &Config,
@@ -401,23 +400,23 @@ pub fn apply_phase_model_for(
     )
 }
 
-/// Libellé lisible de la résolution effective d'une phase : override ou
-/// « défaut » avec le modèle par défaut de `[provider]`.
+/// Readable label of the effective resolution of a phase: override or
+/// "default" with the default model of `[provider]`.
 pub fn phase_model_label(config: &Config, phase: AidvPhase) -> String {
     match resolve_phase_model(config, phase) {
         Some((Some(provider), model)) => format!("{provider}/{model} (override)"),
         Some((None, model)) => format!("{model} (override)"),
         None => format!(
-            "défaut ({}:{})",
+            "default ({}:{})",
             normalize_provider_kind(&config.provider.kind),
             config.provider.model
         ),
     }
 }
 
-/// Texte de `/mode [aidv|code]` : affichage (args vide) ou changement de mode.
+/// Text of `/mode [aidv|code]`: display (empty args) or mode change.
 ///
-/// `repo` est le chemin du dépôt de travail du daemon (clé stable du triplet).
+/// `repo` is the working repository path of the daemon (stable triplet key).
 pub fn mode_reply(
     config: &Config,
     data_dir: &Path,
@@ -435,7 +434,7 @@ pub fn mode_reply(
                 _ => data_dir.join("aidv").join("worktrees").display().to_string(),
             };
             let mut out = format!(
-                "mode: {}\ndépôt: {repo}\nrequire_gates: {}\nworktree_root: {}",
+                "mode: {}\nrepo: {repo}\nrequire_gates: {}\nworktree_root: {}",
                 mode.as_str(),
                 if config.aidv.require_gates {
                     "true"
@@ -446,7 +445,7 @@ pub fn mode_reply(
             );
             for phase in AidvPhase::ALL {
                 out.push_str(&format!(
-                    "\nmodèle {}: {}",
+                    "\nmodel {}: {}",
                     phase.as_str(),
                     phase_model_label(config, phase)
                 ));
@@ -462,13 +461,13 @@ pub fn mode_reply(
             match set_mode(data_dir, owner, chat, repo, mode) {
                 Ok(()) => match mode {
                     AidvMode::Aidv => format!(
-                        "mode AIDV activé pour le dépôt {repo} (aucun travail lancé ; ouvre une mission avec /feature <demande>)"
+                        "AIDV mode enabled for repository {repo} (no work launched; open a mission with /feature <request>)"
                     ),
                     AidvMode::Code => format!(
-                        "mode code activé pour le dépôt {repo} (les missions AIDV en cours gardent leur contrat)"
+                        "code mode enabled for repository {repo} (in-progress AIDV missions keep their contract)"
                     ),
                 },
-                Err(error) => format!("erreur mode AIDV: {error}"),
+                Err(error) => format!("AIDV mode error: {error}"),
             }
         }
         _ => MODE_USAGE.to_string(),
@@ -542,13 +541,13 @@ storage_mib = 4
         let tmp = TempDir::new().unwrap();
         let data = tmp.path().join("data");
 
-        // Fichier absent → Code par défaut.
+        // Missing file → Code by default.
         assert_eq!(
             get_mode(&data, "alice", "chat-1", "/repo/a"),
             AidvMode::Code
         );
 
-        // Activation isolée par triplet : un autre chat reste Code.
+        // Activation isolated by triplet: another chat stays Code.
         set_mode(&data, "alice", "chat-1", "/repo/a", AidvMode::Aidv).unwrap();
         assert_eq!(
             get_mode(&data, "alice", "chat-1", "/repo/a"),
@@ -567,7 +566,7 @@ storage_mib = 4
             AidvMode::Code
         );
 
-        // Persistance après relecture disque + préservation des autres clés.
+        // Persistence after disk re-read + preservation of other keys.
         set_mode(&data, "alice", "chat-2", "/repo/a", AidvMode::Aidv).unwrap();
         set_mode(&data, "alice", "chat-1", "/repo/a", AidvMode::Code).unwrap();
         let raw = std::fs::read_to_string(data.join("aidv").join("mode.json")).unwrap();
@@ -579,7 +578,7 @@ storage_mib = 4
             AidvMode::Aidv
         );
 
-        // Fichier illisible → Code (fail-safe), sans panique.
+        // Unreadable file → Code (fail-safe), without panic.
         std::fs::write(data.join("aidv").join("mode.json"), b"{not json").unwrap();
         assert_eq!(
             get_mode(&data, "alice", "chat-2", "/repo/a"),
@@ -615,21 +614,21 @@ storage_mib = 4
             "\n[aidv.models]\nask = \"openai-compatible/ask-model\"\nitemize = \"itemize-model\"\ndo = \"unknown-provider/do-model\"\n",
         );
 
-        // Override avec provider correspondant au kind configuré.
+        // Override with a provider matching the configured kind.
         let ask = apply_phase_model(&config, AidvPhase::Ask);
         assert_eq!(ask.provider.model, "ask-model");
         assert_eq!(ask.provider.kind, "openai-compatible");
         assert_eq!(ask.provider.base_url, config.provider.base_url);
 
-        // Override sans provider : seul le modèle change.
+        // Override without provider: only the model changes.
         let itemize = apply_phase_model(&config, AidvPhase::Itemize);
         assert_eq!(itemize.provider.model, "itemize-model");
 
-        // Provider inconnu : config inchangée (limite documentée).
+        // Unknown provider: config unchanged (documented limitation).
         let do_phase = apply_phase_model(&config, AidvPhase::Do);
         assert_eq!(do_phase.provider.model, config.provider.model);
 
-        // Aucun override : config inchangée (clone).
+        // No override: config unchanged (clone).
         let verify = apply_phase_model(&config, AidvPhase::Verify);
         assert_eq!(verify, config);
     }

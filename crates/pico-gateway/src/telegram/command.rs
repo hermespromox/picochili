@@ -151,15 +151,15 @@ pub enum Command {
     Tasks {
         args: String,
     },
-    /// `/aidv list | show ID | tickets ID | verify ID SHA` (raw text, lecture seule).
+    /// `/aidv list | show ID | tickets ID | verify ID SHA` (raw text, read-only).
     Aidv {
         args: String,
     },
-    /// `/feature <demande>` — ouvre une mission AIDV en phase Ask.
+    /// `/feature <request>` — opens an AIDV mission in phase Ask.
     Feature {
         request: String,
     },
-    /// `/mode [aidv|code]` — afficher ou changer le mode AIDV.
+    /// `/mode [aidv|code]` — show or change the AIDV mode.
     Mode {
         args: String,
     },
@@ -516,15 +516,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "aidv",
         aliases: &[],
         usage: "list|show ID|tickets ID|verify ID SHA",
-        help: "AIDV missions (lecture seule): /aidv list|show|tickets|verify",
+        help: "AIDV missions (read-only): /aidv list|show|tickets|verify",
         capability: CommandCapability::Core,
         handler: CommandHandler::Aidv,
     },
     CommandSpec {
         name: "feature",
         aliases: &[],
-        usage: "<demande>",
-        help: "ouvrir une mission AIDV en phase Ask",
+        usage: "<request>",
+        help: "open an AIDV mission in phase Ask",
         capability: CommandCapability::Core,
         handler: CommandHandler::Feature,
     },
@@ -532,7 +532,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "mode",
         aliases: &[],
         usage: "[aidv|code]",
-        help: "afficher ou changer le mode AIDV",
+        help: "show or change the AIDV mode",
         capability: CommandCapability::Core,
         handler: CommandHandler::Mode,
     },
@@ -1559,7 +1559,7 @@ mod tests {
                 args: "tickets M1".to_string()
             })
         );
-        // Une commande inconnue ne doit jamais devenir une commande aidv.
+        // An unknown command must never become an aidv command.
         assert_eq!(
             parse_command("/aidvx list"),
             Some(Command::Unknown("aidvx".to_string()))
@@ -1568,7 +1568,7 @@ mod tests {
             parse_command("/nope list"),
             Some(Command::Unknown("nope".to_string()))
         );
-        // Une entrée de topic d'aide expose l'aide courte de /aidv.
+        // A help topic entry exposes the short help of /aidv.
         let topic = help_text(&CommandFeatures::default(), Some("aidv"));
         assert!(topic.contains("/aidv list|show ID|tickets ID|verify ID SHA"), "{topic}");
     }
@@ -1588,15 +1588,15 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_command("  /feature   ajouter un export CSV  "),
+            parse_command("  /feature   add a CSV export  "),
             Some(Command::Feature {
-                request: "ajouter un export CSV".to_string()
+                request: "add a CSV export".to_string()
             })
         );
         assert_eq!(
-            parse_command("/feature@mybot ajouter des filtres\nmulti-lignes"),
+            parse_command("/feature@mybot add filters\nmulti-line"),
             Some(Command::Feature {
-                request: "ajouter des filtres\nmulti-lignes".to_string()
+                request: "add filters\nmulti-line".to_string()
             })
         );
         assert_eq!(
@@ -1605,7 +1605,7 @@ mod tests {
         );
         let topic = help_text(&CommandFeatures::default(), Some("feature"));
         assert!(
-            topic.contains("/feature <demande> — ouvrir une mission AIDV en phase Ask"),
+            topic.contains("/feature <request> — open an AIDV mission in phase Ask"),
             "{topic}"
         );
     }
@@ -1648,7 +1648,7 @@ mod tests {
         );
         let topic = help_text(&CommandFeatures::default(), Some("mode"));
         assert!(
-            topic.contains("/mode [aidv|code] — afficher ou changer le mode AIDV"),
+            topic.contains("/mode [aidv|code] — show or change the AIDV mode"),
             "{topic}"
         );
     }

@@ -1,25 +1,24 @@
-//! Consultation des missions AIDV (`picochili aidv ...`) : `list`, `show`,
-//! `tickets`, `verify` et `report` (lecture seule), plus `chat` (un tour de
-//! conversation AIDV naturelle via `aidv_chat_cli::run_aidv_chat`).
+//! Consultation of AIDV missions (`picochili aidv ...`): `list`, `show`,
+//! `tickets`, `verify` and `report` (read-only), plus `chat` (one natural
+//! AIDV conversation turn via `aidv_chat_cli::run_aidv_chat`).
 //!
-//! Ce module lit le journal des missions (`pico-store::missions`) et rejoue
-//! les preuves avec le moteur `pico-aidv` (`evaluate_mission` + `decide`).
-//! Aucune commande de consultation n'écrit dans le journal et aucune ne
-//! déclenche de transition d'état : `verify` constate une décision, il ne
-//! l'applique pas. Seul `chat` fait avancer la mission courante (questions,
-//! brouillons, exécution) en résolvant la configuration courante.
+//! This module reads the mission journal (`pico-store::missions`) and replays
+//! the evidences with the `pico-aidv` engine (`evaluate_mission` + `decide`).
+//! No consultation command writes to the journal and none triggers a state
+//! transition: `verify` observes a decision, it does not apply it. Only `chat`
+//! advances the current mission (questions, drafts, execution) by resolving
+//! the current configuration.
 //!
-//! Codes de sortie :
-//! - `0` succès (et décision `Verified` pour `verify`) ;
-//! - `2` usage (identifiant de mission invalide, message vide, config
-//!   illisible) ;
-//! - `3` (`ExitCode::Policy`) décision de vérification différente de
-//!   `Verified`, ou vérification impossible faute de contrat ;
-//! - `6` (`ExitCode::StorageRecovery`) store/journal illisible, mission
-//!   introuvable ou échec de la conversation `chat`.
+//! Exit codes:
+//! - `0` success (and `Verified` decision for `verify`);
+//! - `2` usage (invalid mission identifier, empty message, unreadable config);
+//! - `3` (`ExitCode::Policy`) verification decision other than
+//!   `Verified`, or verification impossible because of a missing contract;
+//! - `6` (`ExitCode::StorageRecovery`) unreadable store/journal, mission
+//!   not found or `chat` conversation failure.
 //!
-//! `run_aidv_command` retourne directement le code `i32`, ce qui permet aux
-//! tests de l'appeler sans passer par le binaire.
+//! `run_aidv_command` returns the `i32` code directly, which allows tests to
+//! call it without going through the binary.
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +31,7 @@ use pico_store::StoreError;
 use crate::cli::AidvCommand;
 use crate::exit::ExitCode;
 
-/// Résultat textuel d'une sous-commande `aidv` (sortie + code de sortie).
+/// Textual result of an `aidv` subcommand (output + exit code).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AidvOutcome {
     pub exit_code: i32,
@@ -40,10 +39,10 @@ pub struct AidvOutcome {
     pub stderr: String,
 }
 
-/// Répertoire racine par défaut du store des missions : `<data_dir>/aidv`.
+/// Default root directory of the mission store: `<data_dir>/aidv`.
 ///
-/// Reprend la convention de `paths` : configuration par défaut si elle est
-/// lisible, sinon `paths::default_data_dir()` (surchargeable via
+/// Follows the `paths` convention: default configuration if it is readable,
+/// otherwise `paths::default_data_dir()` (overridable via
 /// `PICOCHILI_DATA_DIR`).
 pub fn default_store_dir() -> PathBuf {
     let config_path = crate::paths::resolve_config_path(None);
@@ -58,8 +57,8 @@ pub fn default_store_dir() -> PathBuf {
     data_dir.join("aidv")
 }
 
-/// Exécute une sous-commande `aidv` et retourne ses sorties et son code de
-/// sortie, sans écrire sur stdout/stderr (utilisable directement en test).
+/// Executes an `aidv` subcommand and returns its outputs and its exit code,
+/// without writing to stdout/stderr (directly usable in tests).
 pub fn execute_aidv(command: &AidvCommand, store_dir: Option<&Path>) -> AidvOutcome {
     let default_dir;
     let dir = match store_dir {
@@ -79,20 +78,19 @@ pub fn execute_aidv(command: &AidvCommand, store_dir: Option<&Path>) -> AidvOutc
     }
 }
 
-/// Un tour de conversation AIDV naturelle (`picochili aidv chat <texte>`) :
-/// résout la configuration et les chemins courants (comme les autres
-/// commandes CLI : `resolve_config_path`, `Config::load`,
-/// `RuntimePaths::from_config`), puis délègue à
-/// `aidv_chat_cli::run_aidv_chat`.
+/// One natural AIDV conversation turn (`picochili aidv chat <text>`):
+/// resolves the current configuration and paths (like the other CLI commands:
+/// `resolve_config_path`, `Config::load`, `RuntimePaths::from_config`), then
+/// delegates to `aidv_chat_cli::run_aidv_chat`.
 ///
-/// Le message vide ou une config illisible renvoient le code usage `2` ; un
-/// échec de conversation (modèle, dépôt, store) le code storage `6`.
+/// An empty message or unreadable config return usage code `2`; a
+/// conversation failure (model, repository, store) returns storage code `6`.
 pub fn execute_aidv_chat(text: &str) -> AidvOutcome {
     let text = text.trim();
     if text.is_empty() {
         return failure(
             ExitCode::UsageConfig,
-            "aidv: message vide (usage: picochili aidv chat <texte>)",
+            "aidv: empty message (usage: picochili aidv chat <text>)",
         );
     }
     let config_path = crate::paths::resolve_config_path(None);
@@ -108,8 +106,8 @@ pub fn execute_aidv_chat(text: &str) -> AidvOutcome {
     }
 }
 
-/// Exécute une sous-commande `aidv`, imprime ses sorties et retourne le code
-/// de sortie du processus.
+/// Executes an `aidv` subcommand, prints its outputs and returns the process
+/// exit code.
 pub fn run_aidv_command(command: &AidvCommand, store_dir: Option<&Path>) -> i32 {
     let outcome = execute_aidv(command, store_dir);
     if !outcome.stdout.is_empty() {
@@ -146,8 +144,8 @@ fn store_failure(error: StoreError) -> AidvOutcome {
     }
 }
 
-/// Ouvre le store uniquement s'il existe déjà (répertoire `missions` présent),
-/// sans créer de répertoires : les commandes `aidv` restent en lecture seule.
+/// Opens the store only if it already exists (`missions` directory present),
+/// without creating directories: `aidv` commands stay read-only.
 fn open_existing_store(store_dir: &Path) -> Result<Option<MissionStore>, StoreError> {
     if !store_dir.join("missions").is_dir() {
         return Ok(None);
@@ -158,12 +156,12 @@ fn open_existing_store(store_dir: &Path) -> Result<Option<MissionStore>, StoreEr
 fn mission_not_found(mission_id: &str) -> AidvOutcome {
     failure(
         ExitCode::StorageRecovery,
-        format!("aidv: mission introuvable: {mission_id}"),
+        format!("aidv: mission not found: {mission_id}"),
     )
 }
 
-/// Charge et rejoue une mission. Mission inexistante, identifiant invalide ou
-/// journal corrompu produisent un message clair (jamais de panic).
+/// Loads and replays a mission. Nonexistent mission, invalid identifier or
+/// corrupted journal produce a clear message (never a panic).
 fn load_mission(store_dir: &Path, mission_id: &str) -> Result<MissionRecord, AidvOutcome> {
     if let Err(error) = validate_mission_id(mission_id) {
         return Err(store_failure(error));
@@ -183,7 +181,7 @@ fn load_mission(store_dir: &Path, mission_id: &str) -> Result<MissionRecord, Aid
     store.replay(mission_id).map_err(|error| {
         failure(
             ExitCode::StorageRecovery,
-            format!("aidv: journal illisible pour la mission {mission_id}: {error}"),
+            format!("aidv: unreadable journal for mission {mission_id}: {error}"),
         )
     })
 }
@@ -200,10 +198,10 @@ fn list(store_dir: &Path) -> AidvOutcome {
     }
 }
 
-/// Une ligne par mission, ou « aucune mission » si le store est vide.
+/// One line per mission, or "no mission" if the store is empty.
 fn format_list(missions: &[String]) -> String {
     if missions.is_empty() {
-        "aucune mission".to_string()
+        "no mission".to_string()
     } else {
         missions.join("\n")
     }
@@ -216,19 +214,19 @@ fn show(store_dir: &Path, mission_id: &str) -> AidvOutcome {
     }
 }
 
-/// Résumé lisible d'une mission rejouée.
+/// Readable summary of a replayed mission.
 fn format_show(record: &MissionRecord) -> String {
     let revision = match &record.contract {
         Some(contract) => contract.revision.to_string(),
-        None => "aucune".to_string(),
+        None => "none".to_string(),
     };
     [
         format!("id: {}", record.id),
-        format!("état: {:?}", record.state),
+        format!("state: {:?}", record.state),
         format!("phase: {:?}", record.state.phase()),
-        format!("révision contrat: {revision}"),
+        format!("contract revision: {revision}"),
         format!("tickets: {}", record.tickets.len()),
-        format!("preuves: {}", record.evidences.len()),
+        format!("evidences: {}", record.evidences.len()),
     ]
     .join("\n")
 }
@@ -240,10 +238,10 @@ fn tickets(store_dir: &Path, mission_id: &str) -> AidvOutcome {
     }
 }
 
-/// Un bloc par ticket (id, état, dépendances, critères, tentative).
+/// One block per ticket (id, state, dependencies, criteria, attempt).
 fn format_tickets(tickets: &[Ticket]) -> String {
     if tickets.is_empty() {
-        return "aucun ticket".to_string();
+        return "no ticket".to_string();
     }
     tickets
         .iter()
@@ -254,23 +252,23 @@ fn format_tickets(tickets: &[Ticket]) -> String {
 
 fn format_ticket(ticket: &Ticket) -> String {
     let depends_on = if ticket.depends_on.is_empty() {
-        "aucune".to_string()
+        "none".to_string()
     } else {
         ticket.depends_on.join(", ")
     };
     let criteria = if ticket.criteria_ids.is_empty() {
-        "aucun".to_string()
+        "none".to_string()
     } else {
         ticket.criteria_ids.join(", ")
     };
     format!(
-        "ticket: {}\n  état: {:?}\n  dépendances: {}\n  critères: {}\n  tentative: {}",
+        "ticket: {}\n  state: {:?}\n  dependencies: {}\n  criteria: {}\n  attempt: {}",
         ticket.id, ticket.state, depends_on, criteria, ticket.attempt
     )
 }
 
-/// Rapport texte déterministe d'une mission (lecture seule) : construit par
-/// `pico_aidv_run::report::build_report` puis rendu par `render_text`.
+/// Deterministic text report of a mission (read-only): built by
+/// `pico_aidv_run::report::build_report` then rendered by `render_text`.
 fn report(store_dir: &Path, mission_id: &str, sha: Option<&str>) -> AidvOutcome {
     let record = match load_mission(store_dir, mission_id) {
         Ok(record) => record,
@@ -290,7 +288,7 @@ fn verify(store_dir: &Path, mission_id: &str, sha: &str) -> AidvOutcome {
         None => {
             return failure(
                 ExitCode::Policy,
-                format!("aidv: la mission {mission_id} n'a pas de contrat: vérification impossible"),
+                format!("aidv: mission {mission_id} has no contract: verification impossible"),
             )
         }
     };
@@ -300,7 +298,7 @@ fn verify(store_dir: &Path, mission_id: &str, sha: &str) -> AidvOutcome {
     if decision == NextStep::Verified {
         ok_outcome(stdout)
     } else {
-        // Décision non concluante : rapport sur stdout, code distinct de 0.
+        // Non-conclusive decision: report on stdout, code distinct from 0.
         AidvOutcome {
             exit_code: ExitCode::Policy.as_i32(),
             stdout,
@@ -311,7 +309,7 @@ fn verify(store_dir: &Path, mission_id: &str, sha: &str) -> AidvOutcome {
 
 fn format_list_items(items: &[String]) -> String {
     if items.is_empty() {
-        "aucun".to_string()
+        "none".to_string()
     } else {
         items.join(", ")
     }
@@ -320,19 +318,19 @@ fn format_list_items(items: &[String]) -> String {
 fn format_decision(decision: &NextStep) -> String {
     match decision {
         NextStep::Verified => "Verified".to_string(),
-        NextStep::ReturnToDo { reason } => format!("ReturnToDo (raison: {reason})"),
-        NextStep::ReturnToItemize { reason } => format!("ReturnToItemize (raison: {reason})"),
-        NextStep::ReturnToAsk { reason } => format!("ReturnToAsk (raison: {reason})"),
-        NextStep::Blocked { reason } => format!("Blocked (raison: {reason})"),
+        NextStep::ReturnToDo { reason } => format!("ReturnToDo (reason: {reason})"),
+        NextStep::ReturnToItemize { reason } => format!("ReturnToItemize (reason: {reason})"),
+        NextStep::ReturnToAsk { reason } => format!("ReturnToAsk (reason: {reason})"),
+        NextStep::Blocked { reason } => format!("Blocked (reason: {reason})"),
     }
 }
 
-/// Rapport de vérification : listes d'évaluation puis décision déterministe.
-/// Le mot `Verified` n'apparaît que lorsque la décision est `Verified`.
+/// Verification report: evaluation lists then deterministic decision.
+/// The word `Verified` appears only when the decision is `Verified`.
 fn format_verify(evaluation: &Evaluation, decision: &NextStep) -> String {
     [
-        format!("candidat: {}", evaluation.candidate_sha),
-        format!("révision contrat: {}", evaluation.contract_revision),
+        format!("candidate: {}", evaluation.candidate_sha),
+        format!("contract revision: {}", evaluation.contract_revision),
         format!(
             "criteria_covered: {}",
             format_list_items(&evaluation.criteria_covered)

@@ -1,4 +1,4 @@
-//! Tests de parsing clap et tests fonctionnels de la CLI `picochili aidv`
+//! Clap parsing tests and functional tests of the `picochili aidv` CLI
 //! (lecture seule : list / show / tickets / verify / report).
 
 use std::path::{Path, PathBuf};
@@ -30,21 +30,21 @@ fn event(sequence: u64, kind: EventKind) -> Event {
     }
 }
 
-/// Construit une mission complète (Ask -> Itemize -> Do -> Verify -> Verified)
-/// avec contrat v1, un ticket et une preuve Passed couvrant AC-01 sur abc123.
+/// Builds a complete mission (Ask -> Itemize -> Do -> Verify -> Verified)
+/// with v1 contract, one ticket and one Passed evidence covering AC-01 at abc123.
 fn build_fixture_store(root: &Path) -> MissionStore {
     let contract = new_contract(
         MISSION_ID,
-        "Exporter les résultats filtrés en CSV",
+        "Export the filtered results to CSV",
         vec![Decision {
             id: "D1".to_string(),
-            text: "CSV UTF-8 avec séparateur point-virgule".to_string(),
+            text: "UTF-8 CSV with semicolon separator".to_string(),
         }],
         vec![],
         vec![],
         vec![Criterion {
             id: "AC-01".to_string(),
-            text: "Toutes les lignes filtrées sont exportées".to_string(),
+            text: "All filtered rows are exported".to_string(),
         }],
         vec![RequiredCheck {
             id: "check-1".to_string(),
@@ -52,12 +52,12 @@ fn build_fixture_store(root: &Path) -> MissionStore {
             command: Some("cargo test".to_string()),
         }],
     )
-    .expect("contrat valide");
+    .expect("valid contract");
 
     let ticket = Ticket {
         id: TICKET_ID.to_string(),
         mission_id: MISSION_ID.to_string(),
-        title: "Extraire la requête filtrée".to_string(),
+        title: "Extract the filtered query".to_string(),
         external_ref: None,
         depends_on: vec![],
         criteria_ids: vec!["AC-01".to_string()],
@@ -124,7 +124,7 @@ fn build_fixture_store(root: &Path) -> MissionStore {
         ),
     ];
 
-    let store = MissionStore::open(root).expect("ouverture du store");
+    let store = MissionStore::open(root).expect("opening du store");
     for ev in events {
         assert_eq!(
             store.append(ev).expect("append"),
@@ -143,7 +143,7 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert_eq!(store, Some(PathBuf::from("/tmp/x")));
             assert!(matches!(command, AidvCommand::List));
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
     let cli = Cli::try_parse_from(["picochili", "aidv", "--store", "/tmp/y", "list"])
@@ -153,7 +153,7 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert_eq!(store, Some(PathBuf::from("/tmp/y")));
             assert!(matches!(command, AidvCommand::List));
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
     let cli = Cli::try_parse_from(["picochili", "aidv", "show", "M1"]).expect("show M1");
@@ -165,7 +165,7 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert!(store.is_none());
             assert_eq!(mission_id, "M1");
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
     let cli = Cli::try_parse_from(["picochili", "aidv", "tickets", "M1"]).expect("tickets M1");
@@ -174,7 +174,7 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             command: AidvCommand::Tickets { mission_id },
             ..
         } => assert_eq!(mission_id, "M1"),
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
     let cli = Cli::try_parse_from(["picochili", "aidv", "verify", "M1", "deadbeef"])
@@ -187,10 +187,10 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert_eq!(mission_id, "M1");
             assert_eq!(sha, "deadbeef");
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
-    // report M17 → mission_id M17, sha absent par défaut.
+    // report M17 → mission_id M17, sha absent by default.
     let cli = Cli::try_parse_from(["picochili", "aidv", "report", "M17"]).expect("report M17");
     match cli.command {
         Command::Aidv {
@@ -201,10 +201,10 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert_eq!(mission_id, "M17");
             assert_eq!(sha, None);
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
-    // report M17 --sha abc → sha optionnel fixé.
+    // report M17 --sha abc → optional sha set.
     let cli = Cli::try_parse_from(["picochili", "aidv", "report", "M17", "--sha", "abc"])
         .expect("report M17 --sha abc");
     match cli.command {
@@ -215,7 +215,7 @@ fn clap_parses_aidv_subcommands_and_store_flag() {
             assert_eq!(mission_id, "M17");
             assert_eq!(sha.as_deref(), Some("abc"));
         }
-        other => panic!("commande inattendue: {other:?}"),
+        other => panic!("commande unexpected: {other:?}"),
     }
 
     assert!(Cli::try_parse_from(["picochili", "aidv", "inconnue"]).is_err());
@@ -232,7 +232,7 @@ fn list_returns_mission_id_and_exit_zero() {
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
     assert!(
         outcome.stdout.lines().any(|line| line == MISSION_ID),
-        "sortie: {}",
+        "output: {}",
         outcome.stdout
     );
 }
@@ -253,12 +253,12 @@ fn show_displays_state_phase_contract_and_counts() {
     assert!(outcome.stdout.contains(MISSION_ID), "{}", outcome.stdout);
     assert!(outcome.stdout.contains("Verified"), "{}", outcome.stdout);
     assert!(
-        outcome.stdout.contains("révision contrat: 1"),
+        outcome.stdout.contains("contract revision: 1"),
         "{}",
         outcome.stdout
     );
     assert!(outcome.stdout.contains("tickets: 1"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("preuves: 1"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("evidences: 1"), "{}", outcome.stdout);
     assert!(outcome.stdout.contains("phase:"), "{}", outcome.stdout);
 }
 
@@ -277,13 +277,13 @@ fn tickets_displays_ticket_id_state_dependencies_and_attempt() {
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
     assert!(
         outcome.stdout.contains(TICKET_ID),
-        "sortie: {}",
+        "output: {}",
         outcome.stdout
     );
     assert!(outcome.stdout.contains("Planned"), "{}", outcome.stdout);
     assert!(outcome.stdout.contains("AC-01"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("tentative: 1"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("dépendances:"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("attempt: 1"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("dependencies:"), "{}", outcome.stdout);
 }
 
 #[test]
@@ -311,22 +311,22 @@ fn verify_returns_zero_and_verified_for_matching_sha() {
         outcome.stdout
     );
     assert!(
-        outcome.stdout.contains("criteria_uncovered: aucun"),
+        outcome.stdout.contains("criteria_uncovered: none"),
         "{}",
         outcome.stdout
     );
     assert!(
-        outcome.stdout.contains("failed_checks: aucun"),
+        outcome.stdout.contains("failed_checks: none"),
         "{}",
         outcome.stdout
     );
     assert!(
-        outcome.stdout.contains("missing_checks: aucun"),
+        outcome.stdout.contains("missing_checks: none"),
         "{}",
         outcome.stdout
     );
     assert!(
-        outcome.stdout.contains("not_run_checks: aucun"),
+        outcome.stdout.contains("not_run_checks: none"),
         "{}",
         outcome.stdout
     );
@@ -371,7 +371,7 @@ fn verify_is_read_only_and_leaves_journal_unchanged() {
         .path()
         .join("missions")
         .join(format!("{MISSION_ID}.jsonl"));
-    let before = std::fs::read(&journal).expect("journal présent");
+    let before = std::fs::read(&journal).expect("journal present");
 
     let outcome = execute_aidv(
         &AidvCommand::Verify {
@@ -382,8 +382,8 @@ fn verify_is_read_only_and_leaves_journal_unchanged() {
     );
     assert_ne!(outcome.exit_code, 0);
 
-    let after = std::fs::read(&journal).expect("journal toujours présent");
-    assert_eq!(before, after, "verify ne doit pas écrire le journal");
+    let after = std::fs::read(&journal).expect("journal still present");
+    assert_eq!(before, after, "verify must not write the journal");
     let record = MissionStore::open(tmp.path())
         .unwrap()
         .replay(MISSION_ID)
@@ -407,15 +407,15 @@ fn report_displays_mission_state_tickets_decision_and_delivery() {
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
     let stdout = &outcome.stdout;
     assert!(stdout.contains("Mission: M1"), "{stdout}");
-    assert!(stdout.contains("État: Verified"), "{stdout}");
+    assert!(stdout.contains("State: Verified"), "{stdout}");
     assert!(stdout.contains("Tickets (1):"), "{stdout}");
     assert!(stdout.contains("T1"), "{stdout}");
     assert!(stdout.contains("AC-01"), "{stdout}");
-    assert!(stdout.contains("Critères couverts: AC-01"), "{stdout}");
-    assert!(stdout.contains("Décision: Verified"), "{stdout}");
-    assert!(stdout.contains("Livraison: LocalBranchVerified"), "{stdout}");
-    assert!(stdout.contains("Preuves: 1"), "{stdout}");
-    assert!(stdout.contains("SHA candidat: abc123"), "{stdout}");
+    assert!(stdout.contains("Criteria covered: AC-01"), "{stdout}");
+    assert!(stdout.contains("Decision: Verified"), "{stdout}");
+    assert!(stdout.contains("Delivery: LocalBranchVerified"), "{stdout}");
+    assert!(stdout.contains("Evidences: 1"), "{stdout}");
+    assert!(stdout.contains("Candidate SHA: abc123"), "{stdout}");
 }
 
 #[test]
@@ -430,13 +430,13 @@ fn report_with_sha_override_evaluates_that_candidate_with_code_zero() {
         },
         Some(tmp.path()),
     );
-    // Le rapport est toujours une lecture réussie : code 0.
+    // The report is always a successful read: code 0.
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
-    assert!(outcome.stdout.contains("SHA candidat: othersha"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("Décision: Blocked"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("Candidate SHA: othersha"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("Decision: Blocked"), "{}", outcome.stdout);
     assert!(
-        !outcome.stdout.contains("Décision: Verified"),
+        !outcome.stdout.contains("Decision: Verified"),
         "{}",
         outcome.stdout
     );
@@ -450,7 +450,7 @@ fn report_is_read_only_and_leaves_journal_unchanged() {
         .path()
         .join("missions")
         .join(format!("{MISSION_ID}.jsonl"));
-    let before = std::fs::read(&journal).expect("journal présent");
+    let before = std::fs::read(&journal).expect("journal present");
 
     let outcome = execute_aidv(
         &AidvCommand::Report {
@@ -461,8 +461,8 @@ fn report_is_read_only_and_leaves_journal_unchanged() {
     );
     assert_eq!(outcome.exit_code, 0);
 
-    let after = std::fs::read(&journal).expect("journal toujours présent");
-    assert_eq!(before, after, "report ne doit pas écrire le journal");
+    let after = std::fs::read(&journal).expect("journal still present");
+    assert_eq!(before, after, "report must not write the journal");
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn report_missing_mission_returns_storage_error_code_six() {
     assert_eq!(outcome.exit_code, 6, "stderr: {}", outcome.stderr);
     assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
     assert!(
-        outcome.stderr.contains("NOPE") && outcome.stderr.contains("introuvable"),
+        outcome.stderr.contains("NOPE") && outcome.stderr.contains("not found"),
         "{}",
         outcome.stderr
     );
@@ -500,27 +500,27 @@ fn report_invalid_mission_id_returns_usage_code_two() {
     );
     assert_eq!(outcome.exit_code, 2, "stderr: {}", outcome.stderr);
     assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
-    assert!(outcome.stderr.contains("invalide"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("invalid"), "{}", outcome.stderr);
 }
 
 #[test]
 fn missing_or_empty_store_lists_no_missions_with_code_zero() {
     let tmp = tempfile::tempdir().unwrap();
 
-    // Store absent : aucune mission, code 0, et aucun répertoire créé.
+    // Store absent: no mission, code 0, and no directory created.
     let missing = tmp.path().join("absent");
     let outcome = execute_aidv(&AidvCommand::List, Some(&missing));
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
-    assert!(outcome.stdout.contains("aucune mission"), "{}", outcome.stdout);
-    assert!(!missing.exists(), "list ne doit rien créer sur disque");
+    assert!(outcome.stdout.contains("no mission"), "{}", outcome.stdout);
+    assert!(!missing.exists(), "list must create nothing on disk");
 
-    // Store ouvert mais vide.
+    // Store opened but empty.
     let empty = tmp.path().join("aidv");
     MissionStore::open(&empty).unwrap();
     let outcome = execute_aidv(&AidvCommand::List, Some(&empty));
     assert_eq!(outcome.exit_code, 0);
-    assert!(outcome.stdout.contains("aucune mission"), "{}", outcome.stdout);
+    assert!(outcome.stdout.contains("no mission"), "{}", outcome.stdout);
 }
 
 #[test]
@@ -545,7 +545,7 @@ fn unknown_mission_returns_error_without_panic() {
         assert_ne!(outcome.exit_code, 0, "{command:?}");
         assert!(outcome.stdout.is_empty(), "{command:?}");
         assert!(
-            outcome.stderr.contains("NOPE") && outcome.stderr.contains("introuvable"),
+            outcome.stderr.contains("NOPE") && outcome.stderr.contains("not found"),
             "{command:?}: {}",
             outcome.stderr
         );
@@ -577,7 +577,7 @@ fn verify_without_contract_reports_error_on_stderr() {
     );
     assert_ne!(outcome.exit_code, 0);
     assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
-    assert!(outcome.stderr.contains("contrat"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("contract"), "{}", outcome.stderr);
 }
 
 #[test]

@@ -1,11 +1,11 @@
-//! Coder LLM minimal — **protocole « fichiers »** : le modèle reçoit le
-//! contexte du ticket (objectif du contrat, titre du ticket, fichiers du
-//! worktree, feedback de la tentative précédente) et rend un JSON
-//! `{"files":[{"path":"relatif","content":"…"}]}` ; la façade écrit ces
-//! fichiers dans le worktree (chemins relatifs sûrs uniquement), puis la boucle
-//! `coder` (commit + contrôles) prend le relais.
+//! Minimal LLM Coder — **"files" protocol**: the model receives the
+//! ticket context (contract goal, ticket title, worktree files, feedback from
+//! the previous attempt) and returns a JSON
+//! `{"files":[{"path":"relative","content":"..."}]}`; the facade writes these
+//! files into the worktree (safe relative paths only), then the `coder` loop
+//! (commit + checks) takes over.
 //!
-//! Ce n'est pas un agent à outils : v1 volontairement déterministe et auditable.
+//! This is not a tool-using agent: v1 deliberately deterministic and auditable.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -15,13 +15,13 @@ use crate::auto::ModelClient;
 use crate::coder::{CoderContext, CoderReport, TicketCoder};
 use crate::draft::DraftError;
 
-/// Profondeur maximale de parcours du worktree.
+/// Maximum traversal depth of the worktree.
 const MAX_DEPTH: usize = 6;
 
-/// Répertoires ignorés lors du parcours du worktree.
+/// Directories ignored when traversing the worktree.
 const IGNORED_DIRS: [&str; 3] = [".git", "target", "node_modules"];
 
-/// Implémentation `TicketCoder` s'appuyant sur un `ModelClient`.
+/// `TicketCoder` implementation backed by a `ModelClient`.
 pub struct LlmCoder<'a> {
     pub model: &'a dyn ModelClient,
     pub max_files: usize,
@@ -38,8 +38,8 @@ impl<'a> LlmCoder<'a> {
     }
 }
 
-/// Parcours récursif borné : ignore les symlinks et les répertoires techniques,
-/// ne panique jamais sur une erreur I/O (l'entrée est simplement ignorée).
+/// Bounded recursive traversal: ignores symlinks and technical directories,
+/// never panics on an I/O error (the entry is simply ignored).
 fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
     if depth == 0 {
         return;
@@ -82,9 +82,9 @@ fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-/// Liste récursivement les fichiers du worktree (hors `.git`, `target`,
-/// `node_modules`), chemins relatifs avec `/`, triés, bornée à `max_entries`
-/// (profondeur raisonnable, symlinks non suivis).
+/// Recursively lists the worktree files (excluding `.git`, `target`,
+/// `node_modules`), relative paths with `/`, sorted, bounded to `max_entries`
+/// (reasonable depth, symlinks not followed).
 pub fn list_worktree_files(worktree: &std::path::Path, max_entries: usize) -> Vec<String> {
     if max_entries == 0 {
         return Vec::new();
@@ -97,24 +97,24 @@ pub fn list_worktree_files(worktree: &std::path::Path, max_entries: usize) -> Ve
 }
 
 const CODER_SCHEMA: &str =
-    r#"{"files":[{"path":"relatif","content":"contenu complet"}]}"#;
+    r#"{"files":[{"path":"relative","content":"full content"}]}"#;
 
-/// Prompt du Coder : contexte du ticket, feedback éventuel, fichiers existants
-/// et schéma JSON strict.
+/// Coder prompt: ticket context, eventual feedback, existing files
+/// and strict JSON schema.
 pub fn coder_prompt(ctx: &CoderContext, files: &[String]) -> String {
     let goal_section = match &ctx.contract_goal {
-        Some(goal) => format!("Objectif du contrat :\n{goal}\n\n"),
+        Some(goal) => format!("Contract goal:\n{goal}\n\n"),
         None => String::new(),
     };
     let feedback_section = match &ctx.feedback {
         Some(feedback) => format!(
-            "Retour d'échec de la tentative précédente :\n{feedback}\n\n"
+            "Failure feedback from the previous attempt:\n{feedback}\n\n"
         ),
         None => String::new(),
     };
     let mut file_list = String::new();
     if files.is_empty() {
-        file_list.push_str("(aucun fichier)\n");
+        file_list.push_str("(no file)\n");
     } else {
         for file in files {
             file_list.push_str(&format!("- {file}\n"));
@@ -122,26 +122,26 @@ pub fn coder_prompt(ctx: &CoderContext, files: &[String]) -> String {
     }
 
     format!(
-        "Tu es l'agent Coder du protocole AIDV. Ta tâche : écrire dans le worktree les fichiers \
-         nécessaires pour satisfaire le ticket.\n\
+        "You are the Coder agent of the AIDV protocol. Your task: write in the worktree the files \
+         necessary to satisfy the ticket.\n\
          \n\
-         Mission : {mission_id}\n\
-         Ticket : {ticket_id} — {title}\n\
-         Tentative : {attempt}\n\
+         Mission: {mission_id}\n\
+         Ticket: {ticket_id} — {title}\n\
+         Attempt: {attempt}\n\
          \n\
          {goal_section}\
          {feedback_section}\
-         Fichiers existants dans le worktree :\n\
-         {file_list}\
+         Existing files in the worktree:\n\
+         {file_list}\n\
          \n\
-         Règles :\n\
-         - écris des fichiers complets, jamais des patchs ;\n\
-         - chemins relatifs uniquement, avec des « / », sans « .. », sans chemin absolu, \
-         sans lettre de lecteur ni backslash ;\n\
-         - n'écris que des fichiers utiles au ticket, rien hors du worktree ;\n\
+         Rules:\n\
+         - write complete files, never patches;\n\
+         - relative paths only, with \"/\", no \"..\", no absolute path, \
+         no drive letter or backslash;\n\
+         - write only files useful to the ticket, nothing outside the worktree;\n\
          \n\
-         Réponds UNIQUEMENT par un objet JSON strict, sans texte autour ni bloc de code, \
-         au format exact :\n\
+         Respond ONLY with a strict JSON object, no surrounding text or code block, \
+         in the exact format:\n\
          {schema}\n",
         mission_id = ctx.mission_id,
         ticket_id = ctx.ticket_id,
@@ -154,8 +154,8 @@ pub fn coder_prompt(ctx: &CoderContext, files: &[String]) -> String {
     )
 }
 
-/// Extrait le contenu d'un bloc fencé ``` … ``` (la première fence ouvre, la
-/// dernière ferme ; l'étiquette éventuelle `json` est ignorée).
+/// Extracts the content of a fenced ``` ... ``` block (the first fence opens,
+/// the last closes; an eventual `json` label is ignored).
 fn fenced_block(text: &str) -> Option<String> {
     let first = text.find("```")?;
     let after = &text[first + 3..];
@@ -172,9 +172,9 @@ fn fenced_block(text: &str) -> Option<String> {
     }
 }
 
-/// Nettoie une réponse modèle et retourne la première valeur JSON exploitable.
-/// Ordre : bloc fencé ``` éventuel, texte brut, puis sous-chaîne du premier
-/// `{` au dernier `}`. Vide/blanc → `EmptyResponse` ; aucun JSON valide →
+/// Cleans a model response and returns the first usable JSON value.
+/// Order: eventual fenced ``` block, raw text, then substring from the first
+/// `{` to the last `}`. Empty/blank → `EmptyResponse`; no valid JSON →
 /// `InvalidJson`.
 fn extract_json(response: &str) -> Result<Value, DraftError> {
     if response.trim().is_empty() {
@@ -202,61 +202,61 @@ fn extract_json(response: &str) -> Result<Value, DraftError> {
     Err(DraftError::InvalidJson(last_error))
 }
 
-/// Valide et normalise (trim) un chemin relatif sûr : non vide, sans backslash,
-/// sans racine `/`, sans lettre de lecteur, sans composant `..`.
+/// Validates and normalizes (trim) a safe relative path: non-empty, no
+/// backslash, no `/` root, no drive letter, no `..` component.
 fn validate_path(raw: &str) -> Result<String, DraftError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(DraftError::Schema("chemin de fichier vide".to_string()));
+        return Err(DraftError::Schema("empty file path".to_string()));
     }
     if trimmed.contains('\\') {
         return Err(DraftError::Schema(format!(
-            "chemin avec backslash refusé: {trimmed}"
+            "path with backslash refused: {trimmed}"
         )));
     }
     if trimmed.starts_with('/') {
         return Err(DraftError::Schema(format!(
-            "chemin absolu refusé: {trimmed}"
+            "absolute path refused: {trimmed}"
         )));
     }
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 2 && bytes[1] == b':' {
         return Err(DraftError::Schema(format!(
-            "chemin avec lettre de lecteur refusé: {trimmed}"
+            "path with drive letter refused: {trimmed}"
         )));
     }
     for component in trimmed.split('/') {
         if component == ".." {
             return Err(DraftError::Schema(format!(
-                "chemin avec « .. » refusé: {trimmed}"
+                "path with \"..\" refused: {trimmed}"
             )));
         }
     }
     Ok(trimmed.to_string())
 }
 
-/// Parse la réponse du Coder (tolérant aux blocs ```json ```, même logique que
-/// `draft` : vide → `EmptyResponse`, pas de JSON → `InvalidJson`, forme →
-/// `Schema`). Chaque `path` doit être relatif, non vide, sans composant `..`
-/// ni racine/lettre de lecteur ; `content` string. Retourne les éditions dans
-/// l'ordre (dédoublonnées : la dernière pour un même `path` gagne).
+/// Parses the Coder response (tolerant to ```json ``` blocks, same logic as
+/// `draft`: empty → `EmptyResponse`, no JSON → `InvalidJson`, shape →
+/// `Schema`). Each `path` must be relative, non-empty, without `..` component
+/// or root/drive letter; `content` string. Returns the edits in
+/// order (deduplicated: the last one for a same `path` wins).
 pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftError> {
     let root = extract_json(response)?;
     let object = root
         .as_object()
-        .ok_or_else(|| DraftError::Schema("un objet JSON racine est attendu".to_string()))?;
+        .ok_or_else(|| DraftError::Schema("a JSON root object is expected".to_string()))?;
     let items = match object.get("files") {
         Some(Value::Array(items)) => items,
         Some(_) => {
             return Err(DraftError::Schema(
-                "« files » doit être un tableau".to_string(),
+                "\"files\" must be an array".to_string(),
             ))
         }
-        None => return Err(DraftError::Schema("champ « files » manquant".to_string())),
+        None => return Err(DraftError::Schema("missing field \"files\"".to_string())),
     };
     if items.is_empty() {
         return Err(DraftError::Schema(
-            "« files » doit contenir au moins un fichier".to_string(),
+            "\"files\" must contain at least one file".to_string(),
         ));
     }
 
@@ -264,19 +264,19 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
     for item in items {
         if !item.is_object() {
             return Err(DraftError::Schema(
-                "« files » doit être un tableau d'objets".to_string(),
+                "\"files\" must be an array of objects".to_string(),
             ));
         }
         let path = match item.get("path") {
             Some(Value::String(raw)) => validate_path(raw)?,
             Some(_) => {
                 return Err(DraftError::Schema(
-                    "champ « path » doit être une chaîne".to_string(),
+                    "field \"path\" must be a string".to_string(),
                 ))
             }
             None => {
                 return Err(DraftError::Schema(
-                    "champ « path » manquant".to_string(),
+                    "missing field \"path\"".to_string(),
                 ))
             }
         };
@@ -284,12 +284,12 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
             Some(Value::String(raw)) => raw.clone(),
             Some(_) => {
                 return Err(DraftError::Schema(
-                    "champ « content » doit être une chaîne".to_string(),
+                    "field \"content\" must be a string".to_string(),
                 ))
             }
             None => {
                 return Err(DraftError::Schema(
-                    "champ « content » manquant".to_string(),
+                    "missing field \"content\"".to_string(),
                 ))
             }
         };
@@ -303,25 +303,25 @@ pub fn parse_file_edits(response: &str) -> Result<Vec<(String, String)>, DraftEr
 }
 
 impl<'a> TicketCoder for LlmCoder<'a> {
-    /// 1. `files = list_worktree_files(&ctx.worktree, 200)` ;
-    /// 2. `coder_prompt(ctx, &files)` → `self.model.complete` → `parse_file_edits` ;
-    /// 3. bornes : ≤ `max_files` éditions, chaque contenu ≤ `max_file_bytes`
-    ///    (sinon `Err` explicite) ;
-    /// 4. écrit chaque fichier sous `ctx.worktree.join(path)` en créant les
-    ///    répertoires parents (échec I/O → `Err`) ;
-    /// 5. `Ok(CoderReport { summary: format!("{} fichier(s) écrit(s)", n) })`.
+    /// 1. `files = list_worktree_files(&ctx.worktree, 200)`;
+    /// 2. `coder_prompt(ctx, &files)` → `self.model.complete` → `parse_file_edits`;
+    /// 3. bounds: ≤ `max_files` edits, each content ≤ `max_file_bytes`
+    ///    (otherwise explicit `Err`);
+    /// 4. writes each file under `ctx.worktree.join(path)` creating the
+    ///    parent directories (I/O failure → `Err`);
+    /// 5. `Ok(CoderReport { summary: format!("{} file(s) written", n) })`.
     fn implement(&self, ctx: &CoderContext) -> Result<CoderReport, String> {
         let files = list_worktree_files(&ctx.worktree, 200);
         let prompt = coder_prompt(ctx, &files);
         let response = self
             .model
             .complete(&prompt)
-            .map_err(|error| format!("modèle: {error}"))?;
+            .map_err(|error| format!("model: {error}"))?;
         let edits = parse_file_edits(&response).map_err(|error| format!("coder: {error}"))?;
 
         if edits.len() > self.max_files {
             return Err(format!(
-                "trop de fichiers: {} > max_files {}",
+                "too many files: {} > max_files {}",
                 edits.len(),
                 self.max_files
             ));
@@ -329,7 +329,7 @@ impl<'a> TicketCoder for LlmCoder<'a> {
         for (path, content) in &edits {
             if content.len() > self.max_file_bytes {
                 return Err(format!(
-                    "fichier « {path} » trop grand: {} octets > max_file_bytes {}",
+                    "file \"{path}\" too large: {} bytes > max_file_bytes {}",
                     content.len(),
                     self.max_file_bytes
                 ));
@@ -342,19 +342,19 @@ impl<'a> TicketCoder for LlmCoder<'a> {
                 .components()
                 .all(|component| matches!(component, Component::Normal(_)));
             if !safe {
-                return Err(format!("chemin refusé hors worktree: {path}"));
+                return Err(format!("path refused outside worktree: {path}"));
             }
             let target: PathBuf = ctx.worktree.join(relative);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("création des répertoires de {path}: {error}"))?;
+                    .map_err(|error| format!("creating directories for {path}: {error}"))?;
             }
             std::fs::write(&target, content)
-                .map_err(|error| format!("écriture de {path}: {error}"))?;
+                .map_err(|error| format!("writing {path}: {error}"))?;
         }
 
         Ok(CoderReport {
-            summary: format!("{} fichier(s) écrit(s)", edits.len()),
+            summary: format!("{} file(s) written", edits.len()),
         })
     }
 }

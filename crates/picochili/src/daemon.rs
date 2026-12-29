@@ -583,9 +583,9 @@ async fn run_tasks_command(
     }
 }
 
-/// Racine du dépôt utilisée par le flux AIDV : le dossier de travail du
-/// daemon (`config.workspace`) ; s'il est vide, on retombe sur le répertoire
-/// courant du processus.
+/// Repository root used by the AIDV flow: the daemon working directory
+/// (`config.workspace`); if empty, falls back to the process current
+/// directory.
 fn aidv_repo_root(config: &Config) -> PathBuf {
     if config.workspace.as_os_str().is_empty() {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -594,7 +594,7 @@ fn aidv_repo_root(config: &Config) -> PathBuf {
     }
 }
 
-/// Étiquette courte du dépôt (dernier composant du chemin).
+/// Short repository label (last path component).
 fn aidv_repo_label(repo_root: &Path) -> String {
     repo_root
         .file_name()
@@ -604,8 +604,8 @@ fn aidv_repo_label(repo_root: &Path) -> String {
         .to_string()
 }
 
-/// Racine des worktrees AIDV : `config.aidv.worktree_root` s'il est renseigné
-/// (relatif → résolu sous `data_dir`), sinon `<data_dir>/aidv/worktrees`.
+/// AIDV worktree root: `config.aidv.worktree_root` if set
+/// (relative → resolved under `data_dir`), otherwise `<data_dir>/aidv/worktrees`.
 fn aidv_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
     match config.aidv.worktree_root.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -620,15 +620,15 @@ fn aidv_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
     }
 }
 
-/// Vrai si le texte libre de la conversation doit être intercepté par la
-/// conversation AIDV naturelle (mode `Aidv`) plutôt que par un tour direct.
+/// True if the conversation's free text must be intercepted by the natural
+/// AIDV conversation (mode `Aidv`) rather than by a direct turn.
 fn aidv_should_intercept_text(mode: crate::aidv_mode::AidvMode) -> bool {
     mode == crate::aidv_mode::AidvMode::Aidv
 }
 
-/// Construit les options de conversation AIDV pour le daemon : store
-/// `<data_dir>/aidv`, dépôt de travail du daemon, racine des worktrees, clés
-/// de conversation et horodatage fourni par l'appelant.
+/// Builds the AIDV conversation options for the daemon: store
+/// `<data_dir>/aidv`, daemon working repository, worktree root, conversation
+/// keys and timestamp provided by the caller.
 fn aidv_chat_options(
     config: &Config,
     data_dir: &Path,
@@ -654,9 +654,9 @@ fn aidv_chat_options(
     }
 }
 
-/// Exécute un message texte libre en mode AIDV (`aidv_chat::handle_text`)
-/// hors du runtime async : les complétions par phase du turn runner sont
-/// synchrones. Une erreur est renvoyée comme réponse lisible `AIDV: ...`.
+/// Runs a free-form text message in AIDV mode (`aidv_chat::handle_text`)
+/// outside the async runtime: the turn runner per-phase completions are
+/// synchronous. An error is returned as a readable `AIDV: ...` reply.
 async fn aidv_chat_reply(
     config: Config,
     paths: RuntimePaths,
@@ -683,12 +683,12 @@ async fn aidv_chat_reply(
     {
         Ok(Ok(reply)) => reply,
         Ok(Err(message)) => format!("AIDV: {message}"),
-        Err(error) => format!("AIDV: tâche interrompue ({error})"),
+        Err(error) => format!("AIDV: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/feature <demande>` hors du runtime async (le runner modèle est
-/// synchrone) et renvoie le texte destiné au canal.
+/// Runs `/feature <request>` outside the async runtime (the model runner is
+/// synchronous) and returns the text destined for the channel.
 async fn aidv_feature_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -707,12 +707,12 @@ async fn aidv_feature_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv answer <mission> <question_id> <texte>`.
+/// Runs `/aidv answer <mission> <question_id> <text>`.
 async fn aidv_answer_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -729,12 +729,12 @@ async fn aidv_answer_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv go <mission> [reste]` : itemize par le modèle → phase Do.
+/// Runs `/aidv go <mission> [rest]`: itemize by the model → phase Do.
 async fn aidv_go_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -752,12 +752,12 @@ async fn aidv_go_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv draft <mission> [demande]` : rédige un brouillon hors journal.
+/// Runs `/aidv draft <mission> [request]`: writes a draft outside the journal.
 async fn aidv_draft_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -775,12 +775,12 @@ async fn aidv_draft_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv confirm <mission> [demande]` : enregistre le brouillon.
+/// Runs `/aidv confirm <mission> [request]`: records the draft.
 async fn aidv_confirm_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -798,12 +798,12 @@ async fn aidv_confirm_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv reject <mission> [raison]` : supprime le brouillon.
+/// Runs `/aidv reject <mission> [reason]`: removes the draft.
 async fn aidv_reject_reply(data_dir: PathBuf, mission_id: String, reason: String) -> String {
     match tokio::task::spawn_blocking(move || {
         let store_dir = data_dir.join("aidv");
@@ -812,12 +812,12 @@ async fn aidv_reject_reply(data_dir: PathBuf, mission_id: String, reason: String
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
-/// Exécute `/aidv run <mission>` : Do parallèle par vagues avec `LlmCoder`.
+/// Runs `/aidv run <mission>`: parallel Do by waves with `LlmCoder`.
 async fn aidv_run_reply(
     data_dir: PathBuf,
     repo_root: PathBuf,
@@ -839,8 +839,8 @@ async fn aidv_run_reply(
     .await
     {
         Ok(Ok(text)) => text,
-        Ok(Err(message)) => format!("erreur AIDV: {message}"),
-        Err(error) => format!("erreur AIDV: tâche interrompue ({error})"),
+        Ok(Err(message)) => format!("AIDV error: {message}"),
+        Err(error) => format!("AIDV error: task interrupted ({error})"),
     }
 }
 
@@ -975,7 +975,7 @@ impl TelegramHandler for DaemonTelegramHandler {
         let owner = self.broker.owner().to_string();
         let chat_id = self.chat_id;
         let outbox_tx = self.outbox_tx.clone();
-        // Clés identiques au bras `Command::Mode` : (owner, chat_key, dépôt).
+        // Keys identical to the `Command::Mode` arm: (owner, chat_key, repo).
         let aidv_owner = self.owner.clone();
         let chat_key = chat_id.to_string();
         let aidv_data_dir = self.config.data_dir.clone();
@@ -989,8 +989,8 @@ impl TelegramHandler for DaemonTelegramHandler {
         let aidv_config = self.config.clone();
         let aidv_paths = self.paths.clone();
         Box::pin(async move {
-            // Mode AIDV : le texte libre alimente la conversation naturelle
-            // au lieu de lancer un tour direct.
+            // AIDV mode: free text feeds the natural conversation
+            // instead of launching a direct turn.
             if aidv_should_intercept_text(aidv_mode) {
                 let reply = aidv_chat_reply(
                     aidv_config,
@@ -1118,7 +1118,7 @@ impl TelegramHandler for DaemonTelegramHandler {
             });
         let aidv_repo = aidv_repo_root(&self.config);
         let aidv_worktrees = aidv_worktree_root(&self.config, &data_dir);
-        // Identifiant de conversation pour la clé de mode `owner|chat|repo`.
+        // Conversation identifier for the mode key `owner|chat|repo`.
         let chat_key = chat_id.to_string();
         let cron_config = self.config.clone();
         let cron_paths = self.paths.clone();
@@ -1596,7 +1596,7 @@ impl TelegramHandler for DaemonTelegramHandler {
                     if request.is_empty() {
                         (
                             "aidv:feature".to_string(),
-                            "usage: /feature <demande>".to_string(),
+                            "usage: /feature <request>".to_string(),
                         )
                     } else {
                         let repo_key = aidv_repo.to_string_lossy().to_string();
@@ -2407,8 +2407,8 @@ impl ChatHandler for DaemonChatHandler {
         };
         let turn_tx = self.turn_tx.clone();
         let timeout = Duration::from_secs(self.reply_timeout_secs.max(1));
-        // Clés identiques au bras `Command::Mode` du handler chat : la session
-        // courante sert de clé de conversation.
+        // Keys identical to the `Command::Mode` arm of the chat handler: the current
+        // session serves as conversation key.
         let chat_key = self.current_session();
         let owner = self.owner.clone();
         let data_dir = self.config.data_dir.clone();
@@ -2418,8 +2418,8 @@ impl ChatHandler for DaemonChatHandler {
         let aidv_paths = self.paths.clone();
         let aidv_text = text.to_string();
         Box::pin(async move {
-            // Mode AIDV : le texte libre alimente la conversation naturelle
-            // au lieu de lancer un tour direct.
+            // AIDV mode: free text feeds the natural conversation
+            // instead of launching a direct turn.
             if aidv_should_intercept_text(aidv_mode) {
                 let reply = aidv_chat_reply(
                     aidv_config,
@@ -2460,8 +2460,8 @@ impl ChatHandler for DaemonChatHandler {
         let summary = self.status_summary();
         let current = self.current_session();
         let channel_name = self.channel_name.clone();
-        // Pour les canaux génériques, l'identifiant de conversation est la
-        // session courante (initialisée au nom du canal, changée par /new).
+        // For generic channels, the conversation identifier is the
+        // current session (initialized to the channel name, changed by /new).
         let chat_key = current.clone();
         let agents = self.agents.clone();
         let owner = self.owner.clone();
@@ -2678,7 +2678,7 @@ impl ChatHandler for DaemonChatHandler {
                 Command::Feature { request } => {
                     let request = request.trim().to_string();
                     if request.is_empty() {
-                        "usage: /feature <demande>".to_string()
+                        "usage: /feature <request>".to_string()
                     } else {
                         let repo_root = aidv_repo_root(&config);
                         let repo_key = repo_root.to_string_lossy().to_string();
@@ -6822,9 +6822,9 @@ successes_to_close = 4
         let shown = reply(&mut outbox_rx);
         assert!(shown.contains("mode: code"), "{shown}");
         assert!(shown.contains("require_gates: true"), "{shown}");
-        assert!(shown.contains("modèle ask: défaut"), "{shown}");
+        assert!(shown.contains("model ask: default"), "{shown}");
 
-        // /feature hors mode AIDV → garde, aucune mission créée.
+        // /feature outside AIDV mode → guard, no mission created.
         handler
             .on_command(Command::Feature {
                 request: "ajouter un export CSV".to_string(),
@@ -6843,7 +6843,7 @@ successes_to_close = 4
             })
             .await
             .unwrap();
-        assert!(reply(&mut outbox_rx).contains("mode AIDV activé"));
+        assert!(reply(&mut outbox_rx).contains("AIDV mode enabled"));
         let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
         assert_eq!(
             crate::aidv_mode::get_mode(
@@ -6892,7 +6892,7 @@ successes_to_close = 4
             &controls,
         );
 
-        // Garde hors mode AIDV.
+        // Guard outside AIDV mode.
         let reply = handler
             .on_command(Command::Feature {
                 request: "ajouter un export CSV".to_string(),
@@ -6905,7 +6905,7 @@ successes_to_close = 4
         );
         assert!(!paths.data_dir.join("aidv").join("missions").exists());
 
-        // /mode aidv active pour (owner, session courante, dépôt).
+        // /mode aidv enables for (owner, current session, repo).
         let activated = handler
             .on_command(Command::Mode {
                 args: "aidv".to_string(),
@@ -6915,7 +6915,7 @@ successes_to_close = 4
         assert!(
             activated
                 .as_deref()
-                .is_some_and(|text| text.contains("mode AIDV activé")),
+                .is_some_and(|text| text.contains("AIDV mode enabled")),
             "{activated:?}"
         );
         let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
@@ -7038,8 +7038,8 @@ successes_to_close = 4
             .await
             .unwrap();
         let activated = reply(&mut outbox_rx);
-        assert!(activated.contains("Mode AIDV activé"), "{activated}");
-        assert!(activated.contains(&format!("dépôt {repo_key}")), "{activated}");
+        assert!(activated.contains("AIDV mode enabled"), "{activated}");
+        assert!(activated.contains(&format!("repository {repo_key}")), "{activated}");
         assert_eq!(
             crate::aidv_mode::get_mode(&paths.data_dir, &owner, &chat, &repo_key),
             crate::aidv_mode::AidvMode::Aidv
@@ -7050,16 +7050,16 @@ successes_to_close = 4
             crate::aidv_mode::AidvMode::Code
         );
 
-        // /aidv rejoué → même style « déjà actif ».
+        // /aidv replayed → same "already active" style.
         handler
             .on_command(Command::Aidv {
                 args: "  ".to_string(),
             })
             .await
             .unwrap();
-        assert!(reply(&mut outbox_rx).contains("déjà actif"));
+        assert!(reply(&mut outbox_rx).contains("already active"));
 
-        // /aidv model → les 4 phases résolues, défaut au départ.
+        // /aidv model → the 4 resolved phases, default at start.
         handler
             .on_command(Command::Aidv {
                 args: "model".to_string(),
@@ -7068,10 +7068,10 @@ successes_to_close = 4
             .unwrap();
         let shown = reply(&mut outbox_rx);
         for phase in ["ask", "itemize", "do", "verify"] {
-            assert!(shown.contains(&format!("\n{phase}: défaut")), "{shown}");
+            assert!(shown.contains(&format!("\n{phase}: default")), "{shown}");
         }
 
-        // /aidv model ask provider/model → surcharge de la conversation.
+        // /aidv model ask provider/model → conversation override.
         handler
             .on_command(Command::Aidv {
                 args: "model ask provider/model".to_string(),
@@ -7091,7 +7091,7 @@ successes_to_close = 4
             Some("provider/model".to_string())
         );
 
-        // /aidv model signale l'override conversation.
+        // /aidv model signals the conversation override.
         handler
             .on_command(Command::Aidv {
                 args: "model".to_string(),
@@ -7100,12 +7100,12 @@ successes_to_close = 4
             .unwrap();
         let shown = reply(&mut outbox_rx);
         assert!(
-            shown.contains("ask: provider/model (override conversation)"),
+            shown.contains("ask: provider/model (conversation override)"),
             "{shown}"
         );
-        assert!(shown.contains("do: défaut"), "{shown}");
+        assert!(shown.contains("do: default"), "{shown}");
 
-        // /aidv model reset ask → confirmation, puis « aucun override ».
+        // /aidv model reset ask → confirmation, then "no override".
         handler
             .on_command(Command::Aidv {
                 args: "model reset ask".to_string(),
@@ -7113,7 +7113,7 @@ successes_to_close = 4
             .await
             .unwrap();
         let reset = reply(&mut outbox_rx);
-        assert!(reset.contains("Override du modèle ask supprimé"), "{reset}");
+        assert!(reset.contains("Override for model ask removed"), "{reset}");
         assert_eq!(
             crate::aidv_mode::get_phase_override(
                 &paths.data_dir,
@@ -7130,9 +7130,9 @@ successes_to_close = 4
             })
             .await
             .unwrap();
-        assert!(reply(&mut outbox_rx).contains("Aucun override"));
+        assert!(reply(&mut outbox_rx).contains("No model override"));
 
-        // Phase inconnue → aide claire, pas de surcharge écrite.
+        // Unknown phase → clear help, no override written.
         handler
             .on_command(Command::Aidv {
                 args: "model bogus x".to_string(),
@@ -7140,10 +7140,10 @@ successes_to_close = 4
             .await
             .unwrap();
         let invalid = reply(&mut outbox_rx);
-        assert!(invalid.contains("phase inconnue"), "{invalid}");
+        assert!(invalid.contains("unknown phase"), "{invalid}");
         assert!(invalid.contains("usage: /aidv model"), "{invalid}");
 
-        // Les commandes existantes restent routées vers la lecture seule.
+        // Existing commands remain routed to read-only.
         handler
             .on_command(Command::Aidv {
                 args: "list".to_string(),
@@ -7151,9 +7151,9 @@ successes_to_close = 4
             .await
             .unwrap();
         let listing = reply(&mut outbox_rx);
-        assert!(listing.contains("aucune mission"), "{listing}");
+        assert!(listing.contains("no mission"), "{listing}");
 
-        // /aidv off → retour direct, puis déjà désactivé.
+        // /aidv off → direct work, then already disabled.
         handler
             .on_command(Command::Aidv {
                 args: "off".to_string(),
@@ -7162,7 +7162,7 @@ successes_to_close = 4
             .unwrap();
         let off = reply(&mut outbox_rx);
         assert!(
-            off.contains("Mode AIDV désactivé (retour au travail direct)"),
+            off.contains("AIDV mode disabled (back to direct work)"),
             "{off}"
         );
         assert_eq!(
@@ -7175,7 +7175,7 @@ successes_to_close = 4
             })
             .await
             .unwrap();
-        assert!(reply(&mut outbox_rx).contains("déjà désactivé"));
+        assert!(reply(&mut outbox_rx).contains("already disabled"));
     }
 
     #[tokio::test]
@@ -7187,7 +7187,7 @@ successes_to_close = 4
         let owner = config.telegram.owner_id.to_string();
         let repo_key = aidv_repo_root(&config).to_string_lossy().to_string();
 
-        // /aidv utilise la session courante (« slack ») comme clé de chat.
+        // /aidv uses the current session ("slack") as chat key.
         let activated = handler
             .on_command(Command::Aidv {
                 args: String::new(),
@@ -7197,7 +7197,7 @@ successes_to_close = 4
         assert!(
             activated
                 .as_deref()
-                .is_some_and(|text| text.contains("Mode AIDV activé")),
+                .is_some_and(|text| text.contains("AIDV mode enabled")),
             "{activated:?}"
         );
         assert_eq!(
@@ -7205,7 +7205,7 @@ successes_to_close = 4
             crate::aidv_mode::AidvMode::Aidv
         );
 
-        // Surcharge de modèle et affichage via la même clé de conversation.
+        // Model override and display via the same conversation key.
         handler
             .on_command(Command::Aidv {
                 args: "model do openrouter/claude-do".to_string(),
@@ -7231,11 +7231,11 @@ successes_to_close = 4
         assert!(
             shown
                 .as_deref()
-                .is_some_and(|text| text.contains("do: openrouter/claude-do (override conversation)")),
+                .is_some_and(|text| text.contains("do: openrouter/claude-do (conversation override)")),
             "{shown:?}"
         );
 
-        // /aidv off depuis le handler chat.
+        // /aidv off from the chat handler.
         handler
             .on_command(Command::Aidv {
                 args: "off".to_string(),
@@ -7254,7 +7254,7 @@ successes_to_close = 4
         let config = test_config(tmp.path());
         let paths = RuntimePaths::from_config(&config);
 
-        // Helpers purs : routage et construction des ChatOptions.
+        // Pure helpers: routing and ChatOptions construction.
         assert!(aidv_should_intercept_text(crate::aidv_mode::AidvMode::Aidv));
         assert!(!aidv_should_intercept_text(crate::aidv_mode::AidvMode::Code));
 
@@ -7280,7 +7280,7 @@ successes_to_close = 4
         assert_eq!(opts.require_gates, config.aidv.require_gates);
         assert_eq!(opts.now_epoch_secs, 123_456);
 
-        // worktree_root configuré (relatif → résolu sous data_dir).
+        // configured worktree_root (relative → resolved under data_dir).
         let mut custom = config.clone();
         custom.aidv.worktree_root = Some("wt-custom".to_string());
         let custom_opts =
@@ -7291,13 +7291,13 @@ successes_to_close = 4
             aidv_chat_options(&custom, &paths.data_dir, "alice".into(), "chat-9".into(), 1);
         assert_eq!(abs_opts.worktree_root, tmp.path().join("abs-wt"));
 
-        // Handler Telegram : en mode Code, le texte part dans la file normale.
+        // Telegram handler: in Code mode, the text goes to the normal queue.
         let (mut telegram, mut outbox_rx) = test_telegram_aidv_handler(&config, &paths);
         let replies = telegram.on_text("travail direct").await.unwrap();
         assert!(replies.is_empty(), "{replies:?}");
         assert_eq!(telegram.queue.lock().unwrap().len(), 1);
 
-        // Mode AIDV activé pour les clés du handler (owner, chat_id, dépôt).
+        // AIDV mode enabled for the handler keys (owner, chat_id, repo).
         telegram
             .on_command(Command::Aidv {
                 args: String::new(),
@@ -7306,24 +7306,24 @@ successes_to_close = 4
             .unwrap();
         match outbox_rx.try_recv().unwrap() {
             OutboxCommand::Enqueue { text, .. } => {
-                assert!(text.contains("Mode AIDV activé"), "{text}");
+                assert!(text.contains("AIDV mode enabled"), "{text}");
             }
         }
-        // Le texte libre est intercepté : réponse AIDV, aucun tour mis en file.
-        // (Le workspace de test n'est pas un dépôt git → erreur immédiate sans
-        // appel modèle réel.)
+        // Free text is intercepted: AIDV reply, no turn queued.
+        // (The test workspace is not a git repository → immediate error without
+        // a real model call.)
         let replies = telegram.on_text("bonjour").await.unwrap();
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert!(replies[0].starts_with("AIDV:"), "{replies:?}");
         assert_eq!(telegram.queue.lock().unwrap().len(), 1);
-        // Le store a pu être ouvert, mais aucune mission n'est créée (échec git
-        // avant l'appel modèle Ask).
+        // The store may have been opened, but no mission is created (git failure
+        // before the Ask model call).
         let mission_files = std::fs::read_dir(paths.data_dir.join("aidv").join("missions"))
             .map(|entries| entries.flatten().count())
             .unwrap_or(0);
         assert_eq!(mission_files, 0);
 
-        // Handler chat : en mode Code, le texte part dans turn_tx comme avant.
+        // Chat handler: in Code mode, the text goes to turn_tx as before.
         let (mut chat, mut turn_rx) = test_chat_aidv_handler("slack", &config, &paths);
         let task = tokio::spawn(async move { chat.on_text("hello direct").await });
         let request = tokio::time::timeout(Duration::from_secs(5), turn_rx.recv())
@@ -7332,14 +7332,14 @@ successes_to_close = 4
             .unwrap();
         assert_eq!(request.prompt, "hello direct");
         let TurnNotify::ChatReply { reply } = request.notify else {
-            panic!("réponse ChatReply attendue");
+            panic!("ChatReply response expected");
         };
-        reply.send("réponse normale".to_string()).unwrap();
+        reply.send("normal reply".to_string()).unwrap();
         let replies = task.await.unwrap().unwrap();
-        assert_eq!(replies, vec!["réponse normale".to_string()]);
+        assert_eq!(replies, vec!["normal reply".to_string()]);
 
-        // Handler chat : en mode AIDV, le texte est intercepté et aucun tour
-        // direct n'est envoyé à turn_tx.
+        // Chat handler: in AIDV mode, the text is intercepted and no direct
+        // turn is sent to turn_tx.
         let (mut chat, mut turn_rx) = test_chat_aidv_handler("slack", &config, &paths);
         let activated = chat
             .on_command(Command::Aidv {
@@ -7350,13 +7350,13 @@ successes_to_close = 4
         assert!(
             activated
                 .as_deref()
-                .is_some_and(|text| text.contains("Mode AIDV activé")),
+                .is_some_and(|text| text.contains("AIDV mode enabled")),
             "{activated:?}"
         );
         let replies = chat.on_text("bonjour AIDV").await.unwrap();
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert!(replies[0].starts_with("AIDV:"), "{replies:?}");
-        assert!(turn_rx.try_recv().is_err(), "aucun tour direct en mode AIDV");
+        assert!(turn_rx.try_recv().is_err(), "no direct turn in AIDV mode");
     }
 }
 

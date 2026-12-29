@@ -1,16 +1,16 @@
-//! Adaptation CLI de la conversation AIDV naturelle (`picochili aidv chat`).
+//! CLI adaptation of the natural AIDV conversation (`picochili aidv chat`).
 //!
-//! Un message texte libre = un tour de conversation (`aidv_chat::handle_text`)
-//! avec la configuration courante : store `<data_dir>/aidv`, dépôt
-//! `config.workspace`, worktrees `config.aidv.worktree_root` (relatif résolu
-//! sous `data_dir`, sinon `<data_dir>/aidv/worktrees`), gates
-//! `config.aidv.require_gates`. Le modèle par phase est celui de production
-//! (`TurnRunnerPhaseModel`) avec un timeout de 300 s par phase.
+//! One free-form text message = one conversation turn (`aidv_chat::handle_text`)
+//! with the current configuration: store `<data_dir>/aidv`, repository
+//! `config.workspace`, worktrees `config.aidv.worktree_root` (relative resolved
+//! under `data_dir`, otherwise `<data_dir>/aidv/worktrees`), gates
+//! `config.aidv.require_gates`. The per-phase model is the production one
+//! (`TurnRunnerPhaseModel`) with a 300 s timeout per phase.
 //!
-//! La commande est explicite : elle fonctionne même si le mode AIDV de la
-//! conversation Telegram est inactif. L'état de la mission courante vit dans
-//! `<store_root>/current.json` sous la clé `owner|cli` (propriétaire = `USER`,
-//! repli `cli`), ce qui permet d'enchaîner les appels CLI successifs.
+//! The command is explicit: it works even if the AIDV mode of the Telegram
+//! conversation is inactive. The current mission state lives in
+//! `<store_root>/current.json` under the key `owner|cli` (owner = `USER`,
+//! fallback `cli`), which allows chaining successive CLI calls.
 
 #![forbid(unsafe_code)]
 
@@ -25,14 +25,14 @@ use crate::aidv_phase_model::TurnRunnerPhaseModel;
 use crate::config::Config;
 use crate::paths::RuntimePaths;
 
-/// Timeout par phase du modèle de production (secondes).
+/// Per-phase timeout of the production model (seconds).
 pub const CHAT_TIMEOUT_SECS: u64 = 300;
 
-/// Nom de la conversation CLI (clé `owner|cli` dans `current.json`).
+/// Name of the CLI conversation (key `owner|cli` in `current.json`).
 pub const CLI_CHAT: &str = "cli";
 
-/// Wrapper mince et testable autour de `aidv_chat::handle_text` : un tour de
-/// conversation avec le modèle et les options fournis par l'appelant.
+/// Thin and testable wrapper around `aidv_chat::handle_text`: one
+/// conversation turn with the model and options provided by the caller.
 pub fn chat_once(
     service: &MissionService,
     model: &dyn PhaseModel,
@@ -42,8 +42,8 @@ pub fn chat_once(
     handle_text(service, model, opts, text)
 }
 
-/// Racine des worktrees : `config.aidv.worktree_root` s'il est renseigné
-/// (relatif → résolu sous `data_dir`), sinon `<store_root>/worktrees`.
+/// Worktree root: `config.aidv.worktree_root` if set
+/// (relative → resolved under `data_dir`), otherwise `<store_root>/worktrees`.
 pub fn resolve_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
     match config.aidv.worktree_root.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -58,7 +58,7 @@ pub fn resolve_worktree_root(config: &Config, data_dir: &Path) -> PathBuf {
     }
 }
 
-/// Étiquette courte du dépôt : dernier composant du chemin, repli `repo`.
+/// Short repository label: last path component, fallback `repo`.
 fn repo_label_for(repo_root: &Path) -> String {
     repo_root
         .file_name()
@@ -75,11 +75,11 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Effectue un tour de conversation AIDV naturelle (`picochili aidv chat`)
-/// avec la configuration et les chemins fournis par l'appelant.
+/// Performs one natural AIDV conversation turn (`picochili aidv chat`)
+/// with the configuration and paths provided by the caller.
 ///
-/// Le message vide est refusé avant tout appel modèle ; la mission courante
-/// est persistée dans `<data_dir>/aidv/current.json`.
+/// An empty message is refused before any model call; the current mission
+/// is persisted in `<data_dir>/aidv/current.json`.
 pub fn run_aidv_chat(
     config: &Config,
     paths: &RuntimePaths,
@@ -88,7 +88,7 @@ pub fn run_aidv_chat(
 ) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("message vide (usage: picochili aidv chat <texte>)".to_string());
+        return Err("empty message (usage: picochili aidv chat <text>)".to_string());
     }
 
     let store_root = data_dir.join("aidv");

@@ -1,6 +1,6 @@
-//! Tests du câblage Telegram `/aidv` : bascule `/aidv` / `/aidv off`,
-//! `/aidv model` (affichage, surcharge par conversation, reset) et routage des
-//! commandes de contrôle avant le flux (`parse_aidv_flow`) et la lecture seule.
+//! Tests of the Telegram `/aidv` wiring: `/aidv` / `/aidv off` toggle,
+//! `/aidv model` (display, per-conversation override, reset) and routing of
+//! control commands before the flow (`parse_aidv_flow`) and read-only path.
 
 #![forbid(unsafe_code)]
 
@@ -51,7 +51,7 @@ fn test_config(extra: &str) -> Config {
 
 #[test]
 fn gateway_passes_raw_aidv_args_for_toggle_off_and_model() {
-    // Le parseur gateway livre les arguments bruts dans `Command::Aidv`.
+    // The gateway parser delivers the raw arguments in `Command::Aidv`.
     assert_eq!(
         parse_command("/aidv"),
         Some(Command::Aidv {
@@ -83,7 +83,7 @@ fn gateway_passes_raw_aidv_args_for_toggle_off_and_model() {
         })
     );
 
-    // Les commandes de contrôle sont bien reconnues...
+    // The control commands are well recognized...
     assert_eq!(parse_aidv_control(""), Some(AidvControlAction::On));
     assert_eq!(parse_aidv_control("off"), Some(AidvControlAction::Off));
     assert_eq!(
@@ -91,13 +91,13 @@ fn gateway_passes_raw_aidv_args_for_toggle_off_and_model() {
         Some(AidvControlAction::ModelShow)
     );
 
-    // ...et ne cannibalisent ni le flux ni la lecture seule.
+    // ...and cannibalize neither the flow nor the read-only path.
     for args in ["list", "show M1", "answer M1 Q1 oui", "go M1", "run M1"] {
         assert_eq!(parse_aidv_control(args), None, "{args}");
     }
     assert_eq!(parse_aidv_flow("off"), None);
     assert_eq!(parse_aidv_flow("model"), None);
-    // Sans route de contrôle, `off` / `model` retomberaient sur l'usage court.
+    // Without a control route, `off` / `model` would fall back to the short usage.
     assert_eq!(aidv_text_command("off", Path::new("/nonexistent")), AIDV_USAGE);
     assert_eq!(aidv_text_command("model", Path::new("/nonexistent")), AIDV_USAGE);
 }
@@ -108,7 +108,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
     let config = test_config("");
     let data_dir = tmp.path().join("data");
 
-    // `/aidv` active le mode pour le triplet (owner, chat, dépôt).
+    // `/aidv` enables the mode for the triplet (owner, chat, repo).
     let reply = aidv_control_reply(
         &config,
         &data_dir,
@@ -117,13 +117,13 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         REPO,
         &AidvControlAction::On,
     );
-    assert!(reply.contains("Mode AIDV activé"), "{reply}");
-    assert!(reply.contains(&format!("dépôt {REPO}")), "{reply}");
-    assert!(reply.contains("Écris simplement ta demande"), "{reply}");
+    assert!(reply.contains("AIDV mode enabled"), "{reply}");
+    assert!(reply.contains(&format!("repository {REPO}")), "{reply}");
+    assert!(reply.contains("Simply write your request"), "{reply}");
     assert!(reply.contains("/aidv off"), "{reply}");
     assert_eq!(get_mode(&data_dir, OWNER, CHAT, REPO), AidvMode::Aidv);
 
-    // `/aidv` rejoué : même style « déjà actif », aucune erreur.
+    // `/aidv` replayed: same "already active" style, no error.
     let again = aidv_control_reply(
         &config,
         &data_dir,
@@ -132,12 +132,12 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         REPO,
         &AidvControlAction::On,
     );
-    assert!(again.contains("déjà actif"), "{again}");
+    assert!(again.contains("already active"), "{again}");
     assert_eq!(get_mode(&data_dir, OWNER, CHAT, REPO), AidvMode::Aidv);
-    // Une autre conversation reste en mode Code.
+    // Another conversation stays in Code mode.
     assert_eq!(get_mode(&data_dir, OWNER, "other-chat", REPO), AidvMode::Code);
 
-    // `/aidv model` sans argument : les 4 phases, défaut par phase.
+    // `/aidv model` without argument: the 4 phases, default per phase.
     let shown = aidv_control_reply(
         &config,
         &data_dir,
@@ -147,11 +147,11 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         &AidvControlAction::ModelShow,
     );
     for phase in ["ask", "itemize", "do", "verify"] {
-        assert!(shown.contains(&format!("\n{phase}: défaut")), "{shown}");
+        assert!(shown.contains(&format!("\n{phase}: default")), "{shown}");
     }
-    assert!(!shown.contains("override conversation"), "{shown}");
+    assert!(!shown.contains("conversation override"), "{shown}");
 
-    // `/aidv model ask provider/model` : surcharge de la conversation.
+    // `/aidv model ask provider/model`: conversation override.
     let set = aidv_control_reply(
         &config,
         &data_dir,
@@ -170,8 +170,8 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         Some("provider/model".to_string())
     );
 
-    // Le modèle résolu est signalé comme override conversation ; les autres
-    // phases restent en défaut.
+    // The resolved model is signaled as a conversation override; the other
+    // phases stay at default.
     let shown = aidv_control_reply(
         &config,
         &data_dir,
@@ -181,11 +181,11 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         &AidvControlAction::ModelShow,
     );
     assert!(
-        shown.contains("ask: provider/model (override conversation)"),
+        shown.contains("ask: provider/model (conversation override)"),
         "{shown}"
     );
-    assert!(shown.contains("do: défaut"), "{shown}");
-    // Isolation : l'autre conversation garde le défaut.
+    assert!(shown.contains("do: default"), "{shown}");
+    // Isolation: the other conversation keeps the default.
     let other = aidv_control_reply(
         &config,
         &data_dir,
@@ -194,10 +194,10 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         REPO,
         &AidvControlAction::ModelShow,
     );
-    assert!(other.contains("ask: défaut"), "{other}");
-    assert!(!other.contains("override conversation"), "{other}");
+    assert!(other.contains("ask: default"), "{other}");
+    assert!(!other.contains("conversation override"), "{other}");
 
-    // Reset d'une phase sans surcharge → message explicite.
+    // Reset of a phase without override → explicit message.
     let none = aidv_control_reply(
         &config,
         &data_dir,
@@ -208,13 +208,13 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
             phase: AidvPhase::Do,
         },
     );
-    assert!(none.contains("Aucun override"), "{none}");
+    assert!(none.contains("No model override"), "{none}");
     assert_eq!(
         get_phase_override(&data_dir, OWNER, CHAT, REPO, AidvPhase::Do),
         None
     );
 
-    // Reset de la surcharge existante → confirmation et disparition.
+    // Reset of the existing override → confirmation and disappearance.
     let removed = aidv_control_reply(
         &config,
         &data_dir,
@@ -226,7 +226,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         },
     );
     assert!(
-        removed.contains("Override du modèle ask supprimé"),
+        removed.contains("Override for model ask removed"),
         "{removed}"
     );
     assert_eq!(
@@ -234,7 +234,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         None
     );
 
-    // Phase inconnue / spec invalide → motif lisible + aide de la commande.
+    // Unknown phase / invalid spec → readable reason + command help.
     for bad in [
         "model bogus x",
         "model ask",
@@ -243,7 +243,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         "model reset",
         "model reset bogus",
     ] {
-        let action = parse_aidv_control(bad).expect("action de contrôle");
+        let action = parse_aidv_control(bad).expect("control action");
         let text = aidv_control_reply(&config, &data_dir, OWNER, CHAT, REPO, &action);
         assert!(
             text.contains(AIDV_MODEL_USAGE),
@@ -252,7 +252,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         assert!(text.lines().count() >= 2, "{bad} → {text}");
     }
 
-    // `/aidv off` : retour au travail direct, puis déjà désactivé.
+    // `/aidv off`: back to direct work, then already disabled.
     let off = aidv_control_reply(
         &config,
         &data_dir,
@@ -262,7 +262,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         &AidvControlAction::Off,
     );
     assert!(
-        off.contains("Mode AIDV désactivé (retour au travail direct)"),
+        off.contains("AIDV mode disabled (back to direct work)"),
         "{off}"
     );
     assert_eq!(get_mode(&data_dir, OWNER, CHAT, REPO), AidvMode::Code);
@@ -274,7 +274,7 @@ fn toggle_off_and_model_reply_persist_per_conversation() {
         REPO,
         &AidvControlAction::Off,
     );
-    assert!(off_again.contains("déjà désactivé"), "{off_again}");
+    assert!(off_again.contains("already disabled"), "{off_again}");
 }
 
 #[test]
@@ -292,12 +292,12 @@ fn model_show_reports_config_override_and_conversation_override() {
         &AidvControlAction::ModelShow,
     );
     assert!(
-        shown.contains("itemize: openai-compatible/cfg-itemize (override config)"),
+        shown.contains("itemize: openai-compatible/cfg-itemize (config override)"),
         "{shown}"
     );
-    assert!(shown.contains("ask: défaut"), "{shown}");
+    assert!(shown.contains("ask: default"), "{shown}");
 
-    // La surcharge conversation a la priorité sur `[aidv.models]`.
+    // The conversation override has priority over `[aidv.models]`.
     set_phase_override(
         &data_dir,
         OWNER,
@@ -316,11 +316,11 @@ fn model_show_reports_config_override_and_conversation_override() {
         &AidvControlAction::ModelShow,
     );
     assert!(
-        shown.contains("itemize: openrouter/conv-itemize (override conversation)"),
+        shown.contains("itemize: openrouter/conv-itemize (conversation override)"),
         "{shown}"
     );
 
-    // Une surcharge sans provider reste affichée telle quelle.
+    // An override without provider is displayed as is.
     let set = aidv_control_reply(
         &config,
         &data_dir,
@@ -342,7 +342,7 @@ fn model_show_reports_config_override_and_conversation_override() {
         &AidvControlAction::ModelShow,
     );
     assert!(
-        shown.contains("verify: simple-model (override conversation)"),
+        shown.contains("verify: simple-model (conversation override)"),
         "{shown}"
     );
 }

@@ -1,6 +1,6 @@
-//! Tests d'intégration du cycle Ask mécanique (sans modèle) : ouverture de
-//! mission en phase `Ask`, questions/réponses, clôture par contrat + tickets
-//! vers `Do`, puis enchaînement avec `run_ticket` et `verify_mission`.
+//! Integration tests of the mechanical Ask cycle (no model): opening a
+//! mission in phase `Ask`, questions/answers, closing by contract + tickets
+//! to `Do`, then chaining with `run_ticket` and `verify_mission`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,8 +49,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -61,7 +61,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -91,21 +91,21 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Contrat minimal : 1 critère AC-01, 1 contrôle obligatoire « tests ».
+/// Minimal contract: 1 criterion AC-01, 1 mandatory check "tests".
 fn contract_for(mission_id: &str) -> Contract {
     new_contract(
         mission_id,
         "Objectif de test Ask",
         vec![],
-        vec!["hors périmètre".into()],
+        vec!["out of scope".into()],
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         vec![RequiredCheck {
             id: "tests".into(),
-            description: "contrôle tests".into(),
+            description: "tests check".into(),
             command: None,
         }],
     )
@@ -156,7 +156,7 @@ fn worktree_sha(path: &Path) -> String {
         .expect("head_sha du worktree")
 }
 
-/// Ouvre une mission Ask puis la clôt avec le contrat/ticket par défaut.
+/// Opens an Ask mission then closes it with the default contract/ticket.
 fn open_and_close_default(fx: &Fixture, svc: &MissionService) {
     svc.open_ask(M, "org/repo", "dev", &fx.base).unwrap();
     let c = contract_for(M);
@@ -183,21 +183,21 @@ fn cycle_ask_nominal_complet_jusqu_a_verified() {
     assert!(rec.answers.is_empty());
     assert_eq!(rec.last_sequence, 1);
 
-    let q1 = question("Q1", "Quels résultats conserver ?");
+    let q1 = question("Q1", "Which results to keep?");
     let q2 = question("Q2", "Quel droit appliquer ?");
     svc.ask_question(M, &q1).expect("question Q1");
     svc.ask_question(M, &q2).expect("question Q2");
-    svc.record_answer(M, &answer("Q1", "tous les résultats"))
-        .expect("réponse Q1");
-    svc.record_answer(M, &answer("Q2", "droit existant"))
-        .expect("réponse Q2");
+    svc.record_answer(M, &answer("Q1", "all results"))
+        .expect("Q1 answer");
+    svc.record_answer(M, &answer("Q2", "existing right"))
+        .expect("Q2 answer");
 
     let mid = svc.load(M).unwrap();
     assert_eq!(mid.state, MissionState::Ask);
     assert_eq!(mid.questions, vec![q1, q2]);
     assert_eq!(
         mid.answers,
-        vec![answer("Q1", "tous les résultats"), answer("Q2", "droit existant")]
+        vec![answer("Q1", "all results"), answer("Q2", "existing right")]
     );
     assert_eq!(mid.last_sequence, 5);
 
@@ -210,7 +210,7 @@ fn cycle_ask_nominal_complet_jusqu_a_verified() {
     assert_eq!(rec.tickets.len(), 1);
     assert_eq!(rec.tickets[0].id, "T01");
     assert_eq!(rec.tickets[0].state, TicketState::Planned);
-    // Contrat + ticket + 2 transitions depuis la dernière séquence Ask.
+    // Contract + ticket + 2 transitions since the last Ask sequence.
     assert_eq!(rec.last_sequence, 9);
 
     let wt = fx.worktree("T01");
@@ -239,13 +239,13 @@ fn cycle_ask_nominal_complet_jusqu_a_verified() {
     let fin = svc.load(M).unwrap();
     assert_eq!(fin.state, MissionState::Verified);
     assert_eq!(fin.tickets[0].state, TicketState::Accepted);
-    // Les questions/réponses de l'Ask restent dans le record final.
+    // Ask questions/answers remain in the endal record.
     assert_eq!(fin.questions.len(), 2);
     assert_eq!(fin.answers.len(), 2);
 }
 
 #[test]
-fn open_ask_refuse_un_journal_deja_non_vide() {
+fn open_ask_refuse_un_journal_deja_non_empty() {
     let fx = fixture();
     let svc = fx.open();
     let before = svc
@@ -254,10 +254,10 @@ fn open_ask_refuse_un_journal_deja_non_vide() {
 
     let err = svc
         .open_ask(M, "org/repo", "dev", &fx.base)
-        .expect_err("journal non vide");
+        .expect_err("non-empty journal");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(svc.load(M).unwrap(), before);
     assert_eq!(svc.store().load(M).unwrap().len(), 1);
@@ -278,10 +278,10 @@ fn ask_question_hors_phase_ask_refuse_sans_ecrire() {
         .expect_err("hors phase Ask");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 
-    // Journal inchangé et toujours rejouable proprement.
+    // Journal unchanged and still cleanly replayable.
     assert_eq!(svc.load(M).unwrap(), record_before);
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 }
@@ -298,11 +298,11 @@ fn record_answer_pour_question_inconnue_refuse_sans_ecrire() {
     let events_before = svc.store().load(M).unwrap();
 
     let err = svc
-        .record_answer(M, &answer("Q99", "réponse orpheline"))
+        .record_answer(M, &answer("Q99", "orphan answer"))
         .expect_err("question inconnue");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 
     assert_eq!(svc.load(M).unwrap(), record_before);
@@ -319,18 +319,18 @@ fn close_ask_ticket_manquant_un_critere_erreur_graph_sans_ecrire() {
     let events_before = svc.store().load(M).unwrap();
 
     let c = contract_for(M);
-    // Ticket Planned mais ne couvre aucun critère du contrat.
+    // Ticket Planned but covers no contract criterion.
     let t = ticket(M, "T01", TicketState::Planned, &[]);
     let err = svc
         .close_ask(M, &c, &[t])
-        .expect_err("critère non couvert");
+        .expect_err("uncovered criterion");
     assert!(
         matches!(
             err,
             ServiceError::Graph(GraphError::UncoveredCriteria(ref ids))
                 if ids == &vec!["AC-01".to_string()]
         ),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 
     let after = svc.load(M).unwrap();
@@ -354,10 +354,10 @@ fn close_ask_contrat_d_une_autre_mission_protocol_sans_ecrire() {
     let t = ticket(M, "T01", TicketState::Planned, &["AC-01"]);
     let err = svc
         .close_ask(M, &c, &[t])
-        .expect_err("contrat d'une autre mission");
+        .expect_err("contract of another mission");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
 
     assert_eq!(svc.load(M).unwrap(), record_before);
@@ -365,35 +365,35 @@ fn close_ask_contrat_d_une_autre_mission_protocol_sans_ecrire() {
 }
 
 #[test]
-fn reouverture_du_service_rejoue_le_cycle_ask() {
+fn reopening_du_service_rejoue_le_cycle_ask() {
     let fx = fixture();
     let rec_before = {
         let svc = fx.open();
         svc.open_ask(M, "org/repo", "dev", &fx.base).unwrap();
-        svc.ask_question(M, &question("Q1", "Première question ?"))
+        svc.ask_question(M, &question("Q1", "First question?"))
             .unwrap();
-        svc.ask_question(M, &question("Q2", "Seconde question ?"))
+        svc.ask_question(M, &question("Q2", "Second question?"))
             .unwrap();
-        svc.record_answer(M, &answer("Q1", "première réponse"))
+        svc.record_answer(M, &answer("Q1", "first answer"))
             .unwrap();
-        svc.record_answer(M, &answer("Q2", "seconde réponse"))
+        svc.record_answer(M, &answer("Q2", "second answer"))
             .unwrap();
         let c = contract_for(M);
         let t = ticket(M, "T01", TicketState::Planned, &["AC-01"]);
         svc.close_ask(M, &c, &[t]).expect("close_ask")
     };
 
-    // Nouvelle instance de service sur le même store (reprise).
+    // New service instance on the same store (resume).
     let reopened = MissionService::open(&fx.store_root, fx.config.clone()).unwrap();
     let rec_after = reopened.load(M).unwrap();
     assert_eq!(rec_before, rec_after);
     assert_eq!(rec_after.state, MissionState::Do);
     assert_eq!(rec_after.questions.len(), 2);
     assert_eq!(rec_after.questions[0].id, "Q1");
-    assert_eq!(rec_after.questions[1].text, "Seconde question ?");
+    assert_eq!(rec_after.questions[1].text, "Second question?");
     assert_eq!(rec_after.answers.len(), 2);
-    assert_eq!(rec_after.answers[0].answer, "première réponse");
-    assert_eq!(rec_after.answers[1].answer, "seconde réponse");
+    assert_eq!(rec_after.answers[0].answer, "first answer");
+    assert_eq!(rec_after.answers[1].answer, "second answer");
     assert_eq!(rec_after.contract.as_ref().unwrap().revision, 1);
     assert_eq!(rec_after.tickets.len(), 1);
     assert_eq!(rec_after.tickets[0].id, "T01");
@@ -407,7 +407,7 @@ fn evenements_ask_invalides_refuses_sans_ecrire() {
     svc.ask_question(M, &question("Q1", "Question valide"))
         .unwrap();
 
-    // Question avec id déjà pris.
+    // Question with an already used id.
     let events_before = svc.store().load(M).unwrap();
     let err = svc
         .ask_question(M, &question("Q1", "Doublon d'identifiant"))
@@ -415,31 +415,31 @@ fn evenements_ask_invalides_refuses_sans_ecrire() {
     assert!(matches!(err, ServiceError::Protocol(_)), "{err:?}");
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
-    // Question au texte vide (après trim).
+    // Question with empty text (after trim).
     let err = svc
         .ask_question(M, &question("Q2", "   "))
-        .expect_err("texte vide");
+        .expect_err("empty text");
     assert!(matches!(err, ServiceError::Protocol(_)), "{err:?}");
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
-    // Réponse vide.
+    // Empty answer.
     let err = svc
         .record_answer(M, &answer("Q1", "  "))
-        .expect_err("réponse vide");
+        .expect_err("empty answer");
     assert!(matches!(err, ServiceError::Protocol(_)), "{err:?}");
     assert_eq!(svc.store().load(M).unwrap(), events_before);
 
-    // Réponse valide puis seconde réponse à la même question.
-    svc.record_answer(M, &answer("Q1", "réponse valide"))
+    // Valid answer then second answer to the same question.
+    svc.record_answer(M, &answer("Q1", "valid answer"))
         .unwrap();
     let events_after_answer = svc.store().load(M).unwrap();
     let err = svc
-        .record_answer(M, &answer("Q1", "seconde réponse"))
-        .expect_err("réponse en double");
+        .record_answer(M, &answer("Q1", "second answer"))
+        .expect_err("duplicate answer");
     assert!(matches!(err, ServiceError::Protocol(_)), "{err:?}");
     assert_eq!(svc.store().load(M).unwrap(), events_after_answer);
 
-    // Le journal reste cohérent et rejouable.
+    // The journal stays consistent and replayable.
     let rec = svc.load(M).unwrap();
     assert_eq!(rec.state, MissionState::Ask);
     assert_eq!(rec.questions.len(), 1);

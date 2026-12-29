@@ -1,9 +1,9 @@
-//! Orchestration automatique AIDV : composition **modèle injecté** (`ModelClient`)
-//! → `draft` → journal (`ask_flow`/`close_ask`) → exécution (`run_ticket_with_coder`)
-//! → preuves finales sur le SHA intégré → `verify_mission` → rapport.
+//! AIDV automatic orchestration: composition of **injected model** (`ModelClient`)
+//! → `draft` → journal (`ask_flow`/`close_ask`) → execution (`run_ticket_with_coder`)
+//! → final evidences on the integrated SHA → `verify_mission` → report.
 //!
-//! Aucun réseau ici : le client de modèle est un trait ; les tests utilisent
-//! des réponses JSON canées.
+//! No network here: the model client is a trait; tests use
+//! canned JSON responses.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ use crate::{
     append_engine_event, unique_evidence_id, CheckRun, MissionService, ServiceError,
 };
 
-/// Complétion texte unique (prompt → réponse texte du modèle).
+/// Single text completion (prompt → model text response).
 pub trait ModelClient: Send + Sync {
     fn complete(&self, prompt: &str) -> Result<String, String>;
 }
@@ -43,17 +43,17 @@ pub struct TicketRunSummary {
 #[derive(Debug, Clone)]
 pub struct AutoRunOutcome {
     pub ticket_runs: Vec<TicketRunSummary>,
-    /// SHA du dernier ticket accepté (candidat intégré).
+    /// SHA of the last accepted ticket (integrated candidate).
     pub final_sha: Option<String>,
-    /// Décision du moteur si la vérification a été lancée (tous tickets acceptés).
+    /// Engine decision if verification was launched (all tickets accepted).
     pub next_step: Option<NextStep>,
     pub verified: bool,
-    /// Rendu `report::render_text` du rapport final.
+    /// `report::render_text` rendering of the final report.
     pub report_text: String,
 }
 
-/// Horodatage `unix:<secs>` pour les preuves au niveau mission (même schéma
-/// que les preuves de ticket construites dans `lib.rs`).
+/// `unix:<secs>` timestamp for mission-level evidences (same schema
+/// as ticket evidences built in `lib.rs`).
 fn now_unix_timestamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -62,10 +62,10 @@ fn now_unix_timestamp() -> String {
     format!("unix:{secs}")
 }
 
-/// Construit les `CheckRun` depuis les `required_checks` du contrat : chaque
-/// check avec `command: Some(cmd)` (non vide) devient
-/// `argv = ["/bin/sh", "-c", cmd]`, `env = []`, `criteria_ids` = tous les
-/// critères du contrat (dans l'ordre). Les checks sans commande sont omis.
+/// Builds the `CheckRun`s from the contract's `required_checks`: each
+/// check with `command: Some(cmd)` (non-empty) becomes
+/// `argv = ["/bin/sh", "-c", cmd]`, `env = []`, `criteria_ids` = all the
+/// contract criteria (in order). Checks without command are omitted.
 pub fn checks_from_contract(contract: &Contract) -> Vec<CheckRun> {
     let criteria_ids: Vec<String> = contract
         .criteria
@@ -92,10 +92,10 @@ pub fn checks_from_contract(contract: &Contract) -> Vec<CheckRun> {
 }
 
 impl MissionService {
-    /// `open_ask` puis Ask par le modèle : `draft::ask_questions_prompt` →
-    /// `model.complete` → `draft::parse_questions` → `ask_question` pour
-    /// chacune. Erreurs modèle/draft → `ServiceError::Protocol`. Retourne les
-    /// questions posées, dans l'ordre.
+    /// `open_ask` then Ask by the model: `draft::ask_questions_prompt` →
+    /// `model.complete` → `draft::parse_questions` → `ask_question` for
+    /// each one. Model/draft errors → `ServiceError::Protocol`. Returns the
+    /// asked questions, in order.
     #[allow(clippy::too_many_arguments)]
     pub fn auto_ask(
         &self,
@@ -118,7 +118,7 @@ impl MissionService {
         let prompt = ask_questions_prompt(&ctx);
         let response = model
             .complete(&prompt)
-            .map_err(|e| ServiceError::Protocol(format!("modèle: {e}")))?;
+            .map_err(|e| ServiceError::Protocol(format!("model: {e}")))?;
         let questions = parse_questions(&response)
             .map_err(|e| ServiceError::Protocol(format!("draft: {e}")))?;
 
@@ -128,11 +128,11 @@ impl MissionService {
         Ok(questions)
     }
 
-    /// Mission en phase `Ask` (avec `record.questions` / `record.answers` déjà
-    /// journalisés) : contrat par le modèle (`contract_prompt` → `complete` →
-    /// `parse_contract`), tickets par le modèle (`tickets_prompt` → `complete`
-    /// → `parse_tickets`), puis `close_ask` → `MissionRecord` en phase `Do`.
-    /// Erreurs modèle/draft → `Protocol`.
+    /// Mission in phase `Ask` (with `record.questions` / `record.answers`
+    /// already journaled): contract by the model (`contract_prompt` → `complete`
+    /// → `parse_contract`), tickets by the model (`tickets_prompt` → `complete`
+    /// → `parse_tickets`), then `close_ask` → `MissionRecord` in phase `Do`.
+    /// Model/draft errors → `Protocol`.
     pub fn auto_itemize(
         &self,
         mission_id: &str,
@@ -143,7 +143,7 @@ impl MissionService {
         let record = self.load(mission_id)?;
         if record.state != MissionState::Ask {
             return Err(ServiceError::Protocol(format!(
-                "auto_itemize exige la phase Ask, état courant {:?}",
+                "auto_itemize requires phase Ask, current state {:?}",
                 record.state
             )));
         }
@@ -157,44 +157,44 @@ impl MissionService {
         let contract_prompt_text = contract_prompt(&ctx, &record.questions, &record.answers);
         let contract_response = model
             .complete(&contract_prompt_text)
-            .map_err(|e| ServiceError::Protocol(format!("modèle: {e}")))?;
+            .map_err(|e| ServiceError::Protocol(format!("model: {e}")))?;
         let contract = parse_contract(&contract_response, mission_id)
             .map_err(|e| ServiceError::Protocol(format!("draft: {e}")))?;
 
         let tickets_prompt_text = tickets_prompt(&ctx, &contract);
         let tickets_response = model
             .complete(&tickets_prompt_text)
-            .map_err(|e| ServiceError::Protocol(format!("modèle: {e}")))?;
+            .map_err(|e| ServiceError::Protocol(format!("model: {e}")))?;
         let tickets = parse_tickets(&tickets_response, mission_id, &contract)
             .map_err(|e| ServiceError::Protocol(format!("draft: {e}")))?;
 
         self.close_ask(mission_id, &contract, &tickets)
     }
 
-    /// Exécute tous les tickets d'une mission en phase `Do` :
-    /// - ordre = `graph::topological_order(&record.tickets)` ;
-    /// - contrat requis ; `checks = checks_from_contract(contract)` non vide
-    ///   sinon `Protocol` ; au moins un ticket sinon `Protocol` ;
-    /// - chaîne : `base = record.base_sha` ; pour chaque ticket dans l'ordre :
-    ///   si déjà `Accepted`, on enchaîne sur son `candidate_sha` ;
-    ///   sinon branche `aidv-<mission_id>-<ticket_id>` (noms de branche sûrs :
-    ///   réutilise `pico_tools::git_ops::validate_branch_name` pour vérifier),
+    /// Runs all the tickets of a mission in phase `Do`:
+    /// - order = `graph::topological_order(&record.tickets)`;
+    /// - contract required; `checks = checks_from_contract(contract)` non-empty
+    ///   otherwise `Protocol`; at least one ticket otherwise `Protocol`;
+    /// - chain: `base = record.base_sha`; for each ticket in order:
+    ///   if already `Accepted`, continue on its `candidate_sha`;
+    ///   otherwise branch `aidv-<mission_id>-<ticket_id>` (safe branch names:
+    ///   reuses `pico_tools::git_ops::validate_branch_name` to check),
     ///   worktree `config.worktree_root.join(format!("{mission_id}-{ticket_id}"))`,
-    ///   `run_ticket_with_coder(…, coder, max_attempts)` ; si non accepté
-    ///   (échec/bloqué) → arrêt immédiat (les tickets suivants ne tournent pas) ;
-    ///   sinon `base = candidate_sha` ;
-    /// - si tous acceptés : preuves finales sur le SHA intégré (`base` final) :
-    ///   exécute chaque `check` de `checks` dans le worktree du dernier ticket
-    ///   accepté via `pico_tools::sandbox::{probe_sandbox, run_isolated}` et
-    ///   journalise une `Evidence` **au niveau mission** (`ticket_id: None`,
-    ///   `contract_revision` courant, `sha` = SHA intégré, `result`
-    ///   Passed/Failed/NotRun, id unique, `artifact_ref = "log://<id>"`,
-    ///   `timestamp = unix:<secs>`) ; puis `verify_mission(mission_id, &sha)`
-    ///   → `next_step` / `verified` ; si l'isolation est indisponible →
-    ///   preuves `NotRun` (le moteur décidera `Blocked`) ;
+    ///   `run_ticket_with_coder(..., coder, max_attempts)`; if not accepted
+    ///   (failure/blocked) → immediate stop (following tickets do not run);
+    ///   otherwise `base = candidate_sha`;
+    /// - if all accepted: final evidences on the integrated SHA (final `base`):
+    ///   executes each `check` of `checks` in the worktree of the last accepted
+    ///   ticket via `pico_tools::sandbox::{probe_sandbox, run_isolated}` and
+    ///   journals an `Evidence` **at mission level** (`ticket_id: None`,
+    ///   current `contract_revision`, `sha` = integrated SHA, `result`
+    ///   Passed/Failed/NotRun, unique id, `artifact_ref = "log://<id>"`,
+    ///   `timestamp = unix:<secs>`); then `verify_mission(mission_id, &sha)`
+    ///   → `next_step` / `verified`; if isolation is unavailable →
+    ///   `NotRun` evidences (the engine will decide `Blocked`);
     /// - `report_text` = `report::render_text(&self.report(mission_id, Some(&sha))?)`.
-    /// Sans tous les tickets acceptés : pas d'appel à `verify_mission`,
-    /// `next_step: None`, `verified: false`, `report_text` du rapport courant
+    /// Without all tickets accepted: no call to `verify_mission`,
+    /// `next_step: None`, `verified: false`, `report_text` of the current report
     /// (`self.report(mission_id, None)`).
     pub fn auto_run_tickets(
         &self,
@@ -202,33 +202,33 @@ impl MissionService {
         coder: &dyn TicketCoder,
         max_attempts: u32,
     ) -> Result<AutoRunOutcome, ServiceError> {
-        // (a) Préconditions protocolaires.
+        // (a) Protocol preconditions.
         let record = self.load(mission_id)?;
         if record.state != MissionState::Do {
             return Err(ServiceError::Protocol(format!(
-                "auto_run_tickets exige la phase Do, état courant {:?}",
+                "auto_run_tickets requires phase Do, current state {:?}",
                 record.state
             )));
         }
         let contract = record.contract.as_ref().ok_or_else(|| {
             ServiceError::Protocol(format!(
-                "mission {mission_id} sans contrat : impossible d'exécuter les tickets"
+                "mission {mission_id} without contract: cannot execute the tickets"
             ))
         })?;
         let checks = checks_from_contract(contract);
         if checks.is_empty() {
             return Err(ServiceError::Protocol(format!(
-                "mission {mission_id} : aucun contrôle exécutable dans le contrat"
+                "mission {mission_id}: no executable check in the contract"
             )));
         }
         if record.tickets.is_empty() {
             return Err(ServiceError::Protocol(format!(
-                "mission {mission_id} : aucun ticket à exécuter"
+                "mission {mission_id}: no ticket to execute"
             )));
         }
         let order = topological_order(&record.tickets)?;
 
-        // (b) Chaîne d'exécution dans l'ordre topologique.
+        // (b) Execution chain in topological order.
         let mut base = record.base_sha.clone();
         let mut last_accepted_sha: Option<String> = None;
         let mut last_worktree: Option<PathBuf> = None;
@@ -243,15 +243,15 @@ impl MissionService {
                 .find(|t| &t.id == ticket_id)
                 .ok_or_else(|| {
                     ServiceError::Protocol(format!(
-                        "ticket inconnu dans la mission {mission_id}: {ticket_id}"
+                        "unknown ticket in mission {mission_id}: {ticket_id}"
                     ))
                 })?;
 
             if ticket.state == TicketState::Accepted {
-                // Ticket déjà accepté : on enchaîne sur son SHA candidat.
+                // Ticket already accepted: continue on its candidate SHA.
                 let sha = ticket.candidate_sha.clone().ok_or_else(|| {
                     ServiceError::Protocol(format!(
-                        "ticket {ticket_id} accepté sans SHA candidat dans {mission_id}"
+                        "ticket {ticket_id} accepted without candidate SHA in {mission_id}"
                     ))
                 })?;
                 base = sha.clone();
@@ -276,7 +276,7 @@ impl MissionService {
                 continue;
             }
 
-            // Exécution du ticket dans son worktree dédié depuis `base`.
+            // Execution of the ticket in its dedicated worktree from `base`.
             let branch = format!("aidv-{mission_id}-{ticket_id}");
             validate_branch_name(&branch)?;
             let worktree = self
@@ -294,7 +294,7 @@ impl MissionService {
                 max_attempts,
             )?;
 
-            // Rechargement pour lire l'état réellement journalisé du ticket.
+            // Reload to read the actually journaled state of the ticket.
             let after = self.load(mission_id)?;
             let finished = after.tickets.iter().find(|t| &t.id == ticket_id);
             let attempts = finished.map(|t| t.attempt).unwrap_or(0);
@@ -317,18 +317,18 @@ impl MissionService {
             last_worktree = Some(worktree);
         }
 
-        // (c) Tous acceptés : preuves mission-level sur le SHA intégré, puis
-        // vérification et rapport au SHA candidat.
+        // (c) All accepted: mission-level evidences on the integrated SHA, then
+        // verification and report at the candidate SHA.
         if all_accepted {
             let worktree = last_worktree.ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "mission {mission_id} : worktree introuvable pour les preuves finales"
+                    "mission {mission_id}: worktree not found for the final evidences"
                 ))
             })?;
             let record_for_evidence = self.load(mission_id)?;
             let contract = record_for_evidence.contract.as_ref().ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "mission {mission_id} sans contrat : impossible d'enregistrer les preuves finales"
+                    "mission {mission_id} without contract: cannot record the final evidences"
                 ))
             })?;
             let mut used_ids: BTreeSet<String> = record_for_evidence
@@ -401,7 +401,7 @@ impl MissionService {
             });
         }
 
-        // (d) Échec ou blocage : pas de vérification, rapport courant.
+        // (d) Failure or blockage: no verification, current report.
         let report = self.report(mission_id, None)?;
         Ok(AutoRunOutcome {
             ticket_runs,
