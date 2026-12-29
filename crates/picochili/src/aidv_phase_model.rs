@@ -1,9 +1,9 @@
-//! Implémentation de production de `aidv_chat::PhaseModel` : pour chaque phase
-//! (`ask`/`itemize`/`do`/`verify`), un `DaemonTurnRunner` construit avec la
-//! configuration dont le modèle par défaut a été résolu pour cette phase
-//! (surcharge conversation → `[aidv.models]` → défaut), puis un tour texte
-//! unique dans le pipeline de tour habituel (`execute_turn_streaming` en
-//! lecture seule, sur thread dédié).
+//! Production implementation of `aidv_chat::PhaseModel`: for each phase
+//! (`ask`/`itemize`/`do`/`verify`), a `DaemonTurnRunner` built with the
+//! configuration whose default model has been resolved for that phase
+//! (conversation override → `[aidv.models]` → default), then a single text
+//! turn in the usual turn pipeline (`execute_turn_streaming` read-only,
+//! on a dedicated thread).
 
 use std::path::PathBuf;
 
@@ -13,14 +13,14 @@ use crate::config::Config;
 use crate::paths::RuntimePaths;
 use crate::turn_runner::{DaemonTurnRunner, ReadOnlyTurnRunner};
 
-/// Modèle par phase en production (Telegram / CLI).
+/// Per-phase model in production (Telegram / CLI).
 pub struct TurnRunnerPhaseModel {
     pub config: Config,
     pub paths: RuntimePaths,
     pub data_dir: PathBuf,
     pub owner: String,
     pub chat: String,
-    /// Clé de dépôt (chemin canonique ou libellé) utilisée pour les surcharges.
+    /// Repository key (canonical path or label) used for overrides.
     pub repo: String,
     pub timeout_secs: u64,
 }

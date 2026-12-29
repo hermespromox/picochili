@@ -1,4 +1,4 @@
-//! Tests du protocole d'avis de vérification : prompt et parser JSON déterministes.
+//! Verification advisory protocol tests: deterministic prompt and JSON parser.
 
 use pico_aidv::contract::new_contract;
 use pico_aidv::model::{
@@ -15,7 +15,7 @@ fn sample_contract() -> Contract {
             id: "D1".to_string(),
             text: "Sortie sur stdout".to_string(),
         }],
-        vec!["Pas de fichier de configuration".to_string()],
+        vec!["No configuration file".to_string()],
         vec!["Rust stable".to_string()],
         vec![
             Criterion {
@@ -33,7 +33,7 @@ fn sample_contract() -> Contract {
             command: Some("cargo test".to_string()),
         }],
     )
-    .expect("contrat de base valide")
+    .expect("valid base contract")
 }
 
 fn sample_evidence(
@@ -64,7 +64,7 @@ const SAMPLE_ADVISORY_JSON: &str = r#"{
   "approve": true,
   "reviewed_criteria": ["AC-01", "AC-02"],
   "uncovered_criteria": [],
-  "risks": ["couverture des commandes CLI à surveiller"],
+  "risks": ["CLI command coverage to watch"],
   "summary": "Toutes les preuves sont Passed au SHA candidat."
 }"#;
 
@@ -86,7 +86,7 @@ fn verify_prompt_contains_contract_evidence_and_instructions() {
             CANDIDATE_SHA,
             1,
             CheckResult::Failed {
-                expected: "aucun avertissement".to_string(),
+                expected: "no warning".to_string(),
                 observed: "warning: unused variable".to_string(),
             },
             vec!["AC-02"],
@@ -116,7 +116,7 @@ fn parse_advisory_nominal_json() {
             approve: true,
             reviewed_criteria: vec!["AC-01".to_string(), "AC-02".to_string()],
             uncovered_criteria: Vec::new(),
-            risks: vec!["couverture des commandes CLI à surveiller".to_string()],
+            risks: vec!["CLI command coverage to watch".to_string()],
             summary: "Toutes les preuves sont Passed au SHA candidat.".to_string(),
         }
     );
@@ -127,13 +127,13 @@ fn parse_advisory_accepts_fences_and_surrounding_text() {
     let response = format!(
         "Voici mon avis :\n```json\n{SAMPLE_ADVISORY_JSON}\n```\nFin de l'avis."
     );
-    let advisory = parse_verify_advisory(&response).expect("fences tolérées");
+    let advisory = parse_verify_advisory(&response).expect("fences tolerated");
     assert!(advisory.approve);
     assert_eq!(advisory.reviewed_criteria, vec!["AC-01", "AC-02"]);
     assert_eq!(advisory.summary, "Toutes les preuves sont Passed au SHA candidat.");
 
-    let inline = format!("Avis : {SAMPLE_ADVISORY_JSON} merci");
-    let advisory = parse_verify_advisory(&inline).expect("texte autour toléré");
+    let inline = format!("Avis : {SAMPLE_ADVISORY_JSON} thanks");
+    let advisory = parse_verify_advisory(&inline).expect("surrounding text tolerated");
     assert!(advisory.approve);
 }
 
@@ -148,9 +148,9 @@ fn parse_advisory_empty_response() {
 
 #[test]
 fn parse_advisory_non_json_text() {
-    match parse_verify_advisory("je refuse, pas de JSON ici") {
+    match parse_verify_advisory("I refuse, no JSON here") {
         Err(DraftError::InvalidJson(_)) => {}
-        other => panic!("InvalidJson attendu, obtenu {other:?}"),
+        other => panic!("expected InvalidJson, got {other:?}"),
     }
 }
 
@@ -159,19 +159,19 @@ fn parse_advisory_approve_missing_or_non_bool() {
     let missing = r#"{"summary":"ok"}"#;
     match parse_verify_advisory(missing) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let string_bool = r#"{"approve":"true","summary":"ok"}"#;
     match parse_verify_advisory(string_bool) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let null_approve = r#"{"approve":null,"summary":"ok"}"#;
     match parse_verify_advisory(null_approve) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 }
 
@@ -180,31 +180,31 @@ fn parse_advisory_empty_summary_is_schema_error() {
     let empty = r#"{"approve":true,"summary":"   "}"#;
     match parse_verify_advisory(empty) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let missing = r#"{"approve":true}"#;
     match parse_verify_advisory(missing) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let wrong_type = r#"{"approve":true,"summary":42}"#;
     match parse_verify_advisory(wrong_type) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 }
 
 #[test]
 fn parse_advisory_absent_lists_become_empty_vecs() {
-    let minimal = r#"{"approve":false,"summary":"refusé faute de preuves"}"#;
-    let advisory = parse_verify_advisory(minimal).expect("listes absentes acceptées");
+    let minimal = r#"{"approve":false,"summary":"refused for lack of evidence"}"#;
+    let advisory = parse_verify_advisory(minimal).expect("absent lists accepted");
     assert!(!advisory.approve);
     assert!(advisory.reviewed_criteria.is_empty());
     assert!(advisory.uncovered_criteria.is_empty());
     assert!(advisory.risks.is_empty());
-    assert_eq!(advisory.summary, "refusé faute de preuves");
+    assert_eq!(advisory.summary, "refused for lack of evidence");
 }
 
 #[test]
@@ -212,25 +212,25 @@ fn parse_advisory_list_items_must_be_non_empty_strings() {
     let bad_item_type = r#"{"approve":true,"summary":"ok","risks":[42]}"#;
     match parse_verify_advisory(bad_item_type) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let empty_item = r#"{"approve":true,"summary":"ok","reviewed_criteria":[""]}"#;
     match parse_verify_advisory(empty_item) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let blank_risk = r#"{"approve":true,"summary":"ok","risks":["   "]}"#;
     match parse_verify_advisory(blank_risk) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 
     let not_array = r#"{"approve":true,"summary":"ok","uncovered_criteria":"AC-02"}"#;
     match parse_verify_advisory(not_array) {
         Err(DraftError::Schema(_)) => {}
-        other => panic!("Schema attendu, obtenu {other:?}"),
+        other => panic!("expected Schema, got {other:?}"),
     }
 }
 
@@ -241,9 +241,9 @@ fn parse_advisory_with_uncovered_criteria() {
       "reviewed_criteria": [" AC-01 "],
       "uncovered_criteria": ["AC-02"],
       "risks": [],
-      "summary": "Critère AC-02 non couvert."
+      "summary": "Criterion AC-02 not covered."
     }"#;
-    let advisory = parse_verify_advisory(response).expect("uncovered_criteria accepté");
+    let advisory = parse_verify_advisory(response).expect("uncovered_criteria accepted");
     assert!(!advisory.approve);
     assert_eq!(advisory.reviewed_criteria, vec!["AC-01"]);
     assert_eq!(advisory.uncovered_criteria, vec!["AC-02"]);

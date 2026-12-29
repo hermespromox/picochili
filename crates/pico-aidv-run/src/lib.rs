@@ -1,13 +1,13 @@
-//! Façade d'orchestration AIDV : relie le moteur pur (`pico-aidv`), la
-//! persistance (`pico_store::missions::MissionStore`), les opérations git
-//! (`pico_tools::git_ops`) et l'exécuteur isolé (`pico_tools::sandbox`).
+//! AIDV orchestration facade: connects the pure engine (`pico-aidv`), the
+//! persistence layer (`pico_store::missions::MissionStore`), the git operations
+//! (`pico_tools::git_ops`) and the isolated executor (`pico_tools::sandbox`).
 //!
-//! C'est ici que le protocole devient mécaniquement exécutable :
-//! `start_mission` franchit la barrière Itemize, `run_ticket` fait tourner un
-//! ticket dans son worktree sous isolation et journalise les preuves,
-//! `verify_mission` applique la table de décision et fait les transitions.
+//! This is where the protocol becomes mechanically executable:
+//! `start_mission` crosses the Itemize gate, `run_ticket` runs a ticket in its
+//! worktree under isolation and records the evidences, `verify_mission` applies
+//! the decision table and performs the transitions.
 //!
-//! Aucun modèle, aucun réseau : uniquement du déterministe et testable.
+//! No model, no network: purely deterministic and testable.
 
 #![forbid(unsafe_code)]
 
@@ -45,7 +45,7 @@ pub enum ServiceError {
     Sandbox(SandboxError),
     Contract(ContractError),
     Graph(GraphError),
-    /// État ou paramètre incompatible avec la phase courante.
+    /// State or parameter incompatible with the current phase.
     Protocol(String),
 }
 
@@ -82,36 +82,36 @@ impl From<GraphError> for ServiceError {
     }
 }
 
-/// Configuration du service.
+/// Service configuration.
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
-    /// Dépôt principal (où créer branches/worktrees).
+    /// Main repository (where branches/worktrees are created).
     pub repo_root: PathBuf,
-    /// Répertoire racine où sont créés les worktrees des tickets.
+    /// Root directory where the ticket worktrees are created.
     pub worktree_root: PathBuf,
     pub git: GitWriteConfig,
     pub sandbox: SandboxConfig,
 }
 
-/// Un contrôle obligatoire à exécuter pour un ticket.
+/// A mandatory check to execute for a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRun {
     pub check_id: String,
-    /// argv direct (aucun shell) ; ex. ["/bin/sh", "-c", "test -f README.md"].
+    /// Direct argv (no shell); e.g. ["/bin/sh", "-c", "test -f README.md"].
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
-    /// Critères du contrat couverts par cette preuve.
+    /// Contract criteria covered by this evidence.
     pub criteria_ids: Vec<CriteriaId>,
 }
 
-/// Résultat d'un run de ticket.
+/// Result of a ticket run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketRunOutcome {
     pub ticket_state: TicketState,
     pub evidence_ids: Vec<String>,
-    /// Tous les contrôles exécutés sont passés.
+    /// All executed checks passed.
     pub passed: bool,
-    /// Isolation indisponible : ticket bloqué, aucune exécution.
+    /// Isolation unavailable: ticket blocked, no execution.
     pub blocked: bool,
 }
 
@@ -120,9 +120,9 @@ pub struct MissionService {
     config: ServiceConfig,
 }
 
-/// Ajoute un événement moteur au journal en avançant la séquence.
-/// Tout autre résultat que `Appended` (doublon ignoré) est une violation du
-/// protocole pour la façade : l'événement attendu n'a pas été écrit.
+/// Appends an engine event to the journal, advancing the sequence.
+/// Any outcome other than `Appended` (duplicate ignored) is a protocol
+/// violation for the facade: the expected event was not written.
 fn append_engine_event(
     store: &MissionStore,
     mission_id: &str,
@@ -144,13 +144,13 @@ fn append_engine_event(
             Ok(())
         }
         AppendOutcome::DuplicateIgnored => Err(ServiceError::Protocol(format!(
-            "événement ignoré comme doublon à la séquence {sequence} pour {mission_id}"
+            "event ignored as duplicate at sequence {sequence} for {mission_id}"
         ))),
     }
 }
 
-/// Identifiant de preuve unique dans le journal : préfixe stable
-/// `ev:<mission>:<ticket>:<check>:<sha8>`, suffixe `-N` en cas de collision.
+/// Unique evidence identifier in the journal: stable prefix
+/// `ev:<mission>:<ticket>:<check>:<sha8>`, suffix `-N` in case of collision.
 fn unique_evidence_id(
     used: &mut BTreeSet<String>,
     mission_id: &str,
@@ -170,8 +170,8 @@ fn unique_evidence_id(
     candidate
 }
 
-/// Horodatage `unix:<secs>` (jamais de panique si l'horloge est antérieure à
-/// l'epoch : on retombe alors sur 0).
+/// `unix:<secs>` timestamp (never panics if the clock is before the
+/// epoch: falls back to 0).
 fn now_unix_timestamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -180,7 +180,7 @@ fn now_unix_timestamp() -> String {
     format!("unix:{secs}")
 }
 
-/// Construit une preuve complète pour un contrôle d'un ticket.
+/// Builds a complete evidence for a check of a ticket.
 fn build_evidence(
     id: String,
     mission_id: &str,
@@ -205,7 +205,7 @@ fn build_evidence(
 }
 
 impl MissionService {
-    /// Ouvre le store de missions et prépare le service.
+    /// Opens the mission store and prepares the service.
     pub fn open(store_root: impl AsRef<Path>, config: ServiceConfig) -> Result<Self, ServiceError> {
         let store = MissionStore::open(store_root)?;
         Ok(Self { store, config })
@@ -219,22 +219,22 @@ impl MissionService {
         &self.config
     }
 
-    /// Charge et rejoue la mission.
+    /// Loads and replays the mission.
     pub fn load(&self, mission_id: &str) -> Result<MissionRecord, ServiceError> {
         Ok(self.store.replay(mission_id)?)
     }
 
-    /// Démarre une mission AIDV et franchit la barrière Itemize :
-    /// 1. valide `contract` (mission_id doit être `mission_id`, revision == 1,
-    ///    `validate_contract`) ; tous les tickets doivent avoir
-    ///    `mission_id == mission_id` et être `TicketState::Planned` ;
-    /// 2. valide le graphe complet (`validate_graph(tickets, contract)` —
-    ///    cycles, deps inconnues, critères non couverts) — **avant toute
-    ///    écriture** : si la validation échoue, le journal reste intact ;
-    /// 3. journalise dans l'ordre : MissionCreated (mode Aidv, repo, owner,
+    /// Starts an AIDV mission and crosses the Itemize gate:
+    /// 1. validates `contract` (mission_id must be `mission_id`, revision == 1,
+    ///    `validate_contract`); all tickets must have
+    ///    `mission_id == mission_id` and be `TicketState::Planned`;
+    /// 2. validates the complete graph (`validate_graph(tickets, contract)` —
+    ///    cycles, unknown deps, uncovered criteria) — **before any
+    ///    write**: if validation fails, the journal stays intact;
+    /// 3. journals in order: MissionCreated (mode Aidv, repo, owner,
     ///    base_sha), MissionTransitioned(Itemize), ContractRecorded,
-    ///    TicketUpserted pour chaque ticket, MissionTransitioned(Do) ;
-    /// 4. retourne le `MissionRecord` rejoué.
+    ///    TicketUpserted for each ticket, MissionTransitioned(Do);
+    /// 4. returns the replayed `MissionRecord`.
     pub fn start_mission(
         &self,
         mission_id: &str,
@@ -244,17 +244,17 @@ impl MissionService {
         contract: &Contract,
         tickets: &[Ticket],
     ) -> Result<MissionRecord, ServiceError> {
-        // (a) Validation complète AVANT toute écriture : la barrière Itemize
-        // est franchie tout ou rien, le journal reste intact si elle échoue.
+        // (a) Full validation BEFORE any write: the Itemize gate
+        // is crossed all-or-nothing, the journal stays intact if it fails.
         if contract.mission_id != mission_id {
             return Err(ServiceError::Protocol(format!(
-                "mission_id du contrat ({}) différent de la mission ({mission_id})",
+                "contract mission_id ({}) differs from the mission ({mission_id})",
                 contract.mission_id
             )));
         }
         if contract.revision != 1 {
             return Err(ServiceError::Protocol(format!(
-                "un démarrage de mission exige la révision 1 du contrat, trouvé {}",
+                "starting a mission requires contract revision 1, found {}",
                 contract.revision
             )));
         }
@@ -263,30 +263,30 @@ impl MissionService {
         for ticket in tickets {
             if ticket.mission_id != mission_id {
                 return Err(ServiceError::Protocol(format!(
-                    "ticket {} rattaché à la mission {} au lieu de {mission_id}",
+                    "ticket {} attached to mission {} instead of {mission_id}",
                     ticket.id, ticket.mission_id
                 )));
             }
             if ticket.state != TicketState::Planned {
                 return Err(ServiceError::Protocol(format!(
-                    "ticket {} doit être Planned au démarrage, trouvé {:?}",
+                    "ticket {} must be Planned at startup, found {:?}",
                     ticket.id, ticket.state
                 )));
             }
         }
         validate_graph(tickets, contract)?;
 
-        // (b) Journal vierge exigé : un démarrage ne réécrit pas une mission.
+        // (b) Blank journal required: a startup never rewrites a mission.
         let events = self.store.load(mission_id)?;
         if !events.is_empty() {
             return Err(ServiceError::Protocol(format!(
-                "la mission {mission_id} possède déjà un journal ({} événements)",
+                "mission {mission_id} already has a journal ({} events)",
                 events.len()
             )));
         }
         let mut next_seq = next_sequence(&events);
 
-        // (c) Écriture ordonnée du démarrage complet.
+        // (c) Ordered write of the complete startup.
         append_engine_event(
             &self.store,
             mission_id,
@@ -333,36 +333,36 @@ impl MissionService {
             },
         )?;
 
-        // (d) Rejeu pour retourner l'état réellement persisté.
+        // (d) Replay to return the actually persisted state.
         Ok(self.store.replay(mission_id)?)
     }
 
-    /// Exécute un ticket prêt (`TicketState::Ready`) dans un worktree isolé :
-    /// 1. la mission doit être en phase `Do`, le ticket exister ; un ticket
-    ///    `Planned` ou `Open` (issu d'Itemize) est promu par les transitions
-    ///    légales `Planned → Open → Ready` ; tout autre état que `Ready` (hors
-    ///    promotion) est refusé (`Protocol`) ;
-    /// 2. `git add_worktree(worktree_path, branch, Some(base))` (branche créée
-    ///    depuis `base`) ; SHA candidat = head du worktree ;
-    /// 3. journalise TicketUpserted(Running, attempt+1, worktree=path,
-    ///    candidate_sha=sha) ;
-    /// 4. pour chaque `CheckRun` dans l'ordre :
-    ///    - si `probe_sandbox().available == false` : preuve `NotRun` pour ce
-    ///      check, ticket → `Blocked`, `blocked = true`, retour immédiat sans
-    ///      exécuter la suite (fail-closed) ;
-    ///    - sinon `run_isolated(worktree, argv, env, sandbox)` : exit 0 sans
-    ///      timeout → `Passed` ; timeout ou exit != 0 → `Failed{expected:
-    ///      "exit 0", observed: ...}` ;
-    ///    - `Evidence` : id unique dans le journal (préfixe stable, suffixe si
+    /// Runs a ready ticket (`TicketState::Ready`) in an isolated worktree:
+    /// 1. the mission must be in phase `Do`, the ticket must exist; a ticket
+    ///    that is `Planned` or `Open` (coming from Itemize) is promoted via
+    ///    the legal transitions `Planned → Open → Ready`; any state other than
+    ///    `Ready` (outside promotion) is refused (`Protocol`);
+    /// 2. `git add_worktree(worktree_path, branch, Some(base))` (branch created
+    ///    from `base`); candidate SHA = worktree head;
+    /// 3. journals TicketUpserted(Running, attempt+1, worktree=path,
+    ///    candidate_sha=sha);
+    /// 4. for each `CheckRun` in order:
+    ///    - if `probe_sandbox().available == false`: `NotRun` evidence for this
+    ///      check, ticket → `Blocked`, `blocked = true`, immediate return
+    ///      without executing the rest (fail-closed);
+    ///    - otherwise `run_isolated(worktree, argv, env, sandbox)`: exit 0
+    ///      without timeout → `Passed`; timeout or exit != 0 → `Failed{expected:
+    ///      "exit 0", observed: ...}`;
+    ///    - `Evidence`: unique id in the journal (stable prefix, suffix on
     ///      collision), mission_id, ticket_id Some, contract_revision =
-    ///      contrat courant, sha = SHA candidat, check_id, criteria_ids,
+    ///      current contract, sha = candidate SHA, check_id, criteria_ids,
     ///      artifact_ref = `log://<evidence_id>`, timestamp = `unix:<secs>`
-    ///      (SystemTime depuis epoch), `EvidenceRecorded` ;
-    ///    - journalise TicketUpserted(Checking, candidate_sha=sha) avant la
-    ///      transition finale ;
-    /// 5. ticket : `Checking` → `Accepted` si tous les contrôles sont passés,
-    ///    sinon `Ready` (le diagnostic vit dans les preuves Failed) ;
-    ///    retourne `TicketRunOutcome`.
+    ///      (SystemTime since epoch), `EvidenceRecorded`;
+    ///    - journals TicketUpserted(Checking, candidate_sha=sha) before the
+    ///      final transition;
+    /// 5. ticket: `Checking` → `Accepted` if all checks passed, otherwise
+    ///    `Ready` (the diagnostic lives in the Failed evidences);
+    ///    returns `TicketRunOutcome`.
     pub fn run_ticket(
         &self,
         mission_id: &str,
@@ -372,11 +372,11 @@ impl MissionService {
         base: &str,
         checks: &[CheckRun],
     ) -> Result<TicketRunOutcome, ServiceError> {
-        // (a) Préconditions protocolaires.
+        // (a) Protocol preconditions.
         let record = self.store.replay(mission_id)?;
         if record.state != MissionState::Do {
             return Err(ServiceError::Protocol(format!(
-                "run_ticket exige la phase Do, état courant {:?}",
+                "run_ticket requires phase Do, current state {:?}",
                 record.state
             )));
         }
@@ -385,31 +385,31 @@ impl MissionService {
             .iter()
             .find(|t| t.id == ticket_id)
             .ok_or_else(|| {
-                ServiceError::Protocol(format!("ticket inconnu dans la mission {mission_id}: {ticket_id}"))
+                ServiceError::Protocol(format!("unknown ticket in mission {mission_id}: {ticket_id}"))
             })?;
-        // Un ticket est exécutable s'il est déjà `Ready`, ou s'il est encore
-        // `Planned`/`Open` (issu d'Itemize) : la façade le promeut alors par
-        // les transitions légales Planned → Open → Ready avant de le lancer.
-        // Tout autre état est refusé (Protocol).
+        // A ticket is executable if it is already `Ready`, or still
+        // `Planned`/`Open` (coming from Itemize): the facade then promotes it
+        // via the legal transitions Planned → Open → Ready before launching it.
+        // Any other state is refused (Protocol).
         if !matches!(
             ticket.state,
             TicketState::Planned | TicketState::Open | TicketState::Ready
         ) {
             return Err(ServiceError::Protocol(format!(
-                "ticket {ticket_id} non prêt (état {:?}, attendu Planned, Open ou Ready)",
+                "ticket {ticket_id} not ready (state {:?}, expected Planned, Open or Ready)",
                 ticket.state
             )));
         }
         let contract = record.contract.as_ref().ok_or_else(|| {
             ServiceError::Protocol(format!(
-                "mission {mission_id} sans contrat : impossible d'enregistrer des preuves"
+                "mission {mission_id} without contract: cannot record evidences"
             ))
         })?;
         let worktree_str = worktree_path.to_str().ok_or_else(|| {
-            ServiceError::Protocol("chemin de worktree non UTF-8".to_string())
+            ServiceError::Protocol("non-UTF-8 worktree path".to_string())
         })?;
 
-        // (b) Worktree et SHA candidat.
+        // (b) Worktree and candidate SHA.
         let repo = GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
         repo.add_worktree(worktree_path, branch, Some(base))?;
         let workspace = GitWorkspace::new(worktree_path, self.config.git.clone());
@@ -417,8 +417,8 @@ impl MissionService {
 
         let mut next_seq = record.last_sequence + 1;
 
-        // Promotion éventuelle vers Ready, en respectant les transitions
-        // légales (Planned → Open → Ready).
+        // Possible promotion to Ready, respecting the legal
+        // transitions (Planned → Open → Ready).
         let mut current = ticket.clone();
         if current.state == TicketState::Planned {
             current.state = TicketState::Open;
@@ -443,7 +443,7 @@ impl MissionService {
             )?;
         }
 
-        // (d) Ticket → Running (tous les champs recopiés, attempt incrémenté).
+        // (d) Ticket → Running (all fields copied, attempt incremented).
         let mut running = current.clone();
         running.state = TicketState::Running;
         running.attempt = running.attempt.saturating_add(1);
@@ -458,7 +458,7 @@ impl MissionService {
             },
         )?;
 
-        // (e) Exécution des contrôles sous isolation et journalisation des preuves.
+        // (e) Execution of checks under isolation and recording of evidences.
         let mut used_ids: BTreeSet<String> =
             record.evidences.iter().map(|ev| ev.id.clone()).collect();
         let mut evidence_ids: Vec<String> = Vec::new();
@@ -467,8 +467,8 @@ impl MissionService {
         for check in checks {
             let probe = probe_sandbox();
             if !probe.available {
-                // Fail-closed : aucune exécution, preuve NotRun puis ticket
-                // bloqué, retour immédiat.
+                // Fail-closed: no execution, NotRun evidence then blocked
+                // ticket, immediate return.
                 let reason = probe.detail.clone();
                 let id = unique_evidence_id(
                     &mut used_ids,
@@ -559,7 +559,7 @@ impl MissionService {
             evidence_ids.push(id);
         }
 
-        // Ticket → Checking puis Accepté / Retour Ready selon les résultats.
+        // Ticket → Checking then Accepted / Back to Ready according to results.
         let mut checking = running.clone();
         checking.state = TicketState::Checking;
         append_engine_event(
@@ -595,17 +595,17 @@ impl MissionService {
         })
     }
 
-    /// Applique la table de décision sur le candidat `candidate_sha` et fait
-    /// les transitions :
-    /// 1. charge la mission (contrat requis, sinon `Protocol`) ;
-    /// 2. si l'état courant est `Do`, transition vers `Verify` ;
-    /// 3. `evaluate_mission(contract, evidences, candidate_sha)` puis `decide` ;
-    /// 4. `Verified` → transition `Verify` → `Verified` ;
-    ///    `ReturnToDo{..}` → transition `Verify` → `Do` ;
-    ///    `Blocked{reason}` → transition `Verify` → `Blocked{phase: Verify, ..}` ;
-    ///    autre (`ReturnToItemize`/`ReturnToAsk`, jamais produits par `decide`)
-    ///    → `Protocol(...)` ;
-    /// 5. retourne `(Evaluation, NextStep)`.
+    /// Applies the decision table to candidate `candidate_sha` and performs
+    /// the transitions:
+    /// 1. loads the mission (contract required, otherwise `Protocol`);
+    /// 2. if the current state is `Do`, transitions to `Verify`;
+    /// 3. `evaluate_mission(contract, evidences, candidate_sha)` then `decide`;
+    /// 4. `Verified` → transition `Verify` → `Verified`;
+    ///    `ReturnToDo{..}` → transition `Verify` → `Do`;
+    ///    `Blocked{reason}` → transition `Verify` → `Blocked{phase: Verify, ..}`;
+    ///    other (`ReturnToItemize`/`ReturnToAsk`, never produced by `decide`)
+    ///    → `Protocol(...)`;
+    /// 5. returns `(Evaluation, NextStep)`.
     pub fn verify_mission(
         &self,
         mission_id: &str,
@@ -614,7 +614,7 @@ impl MissionService {
         let record = self.store.replay(mission_id)?;
         let contract = record.contract.as_ref().ok_or_else(|| {
             ServiceError::Protocol(format!(
-                "mission {mission_id} sans contrat : Verify impossible"
+                "mission {mission_id} without contract: Verify impossible"
             ))
         })?;
 
@@ -633,7 +633,7 @@ impl MissionService {
             MissionState::Verify => {}
             other => {
                 return Err(ServiceError::Protocol(format!(
-                    "Verify exige une mission en phase Do ou Verify, état courant {:?}",
+                    "Verify requires a mission in phase Do or Verify, current state {:?}",
                     other
                 )));
             }
@@ -651,12 +651,12 @@ impl MissionService {
             },
             NextStep::ReturnToItemize { reason } => {
                 return Err(ServiceError::Protocol(format!(
-                    "décision ReturnToItemize non prise en charge par la façade: {reason}"
+                    "ReturnToItemize decision not supported by the facade: {reason}"
                 )));
             }
             NextStep::ReturnToAsk { reason } => {
                 return Err(ServiceError::Protocol(format!(
-                    "décision ReturnToAsk non prise en charge par la façade: {reason}"
+                    "ReturnToAsk decision not supported by the facade: {reason}"
                 )));
             }
         };
@@ -671,9 +671,9 @@ impl MissionService {
         Ok((evaluation, next_step))
     }
 
-    /// Construit le rapport d'une mission (lecture seule) via
-    /// `report::build_report`. `candidate_sha` None → SHA par défaut du
-    /// rapport (dernière preuve / record).
+    /// Builds a mission report (read-only) via
+    /// `report::build_report`. `candidate_sha` None → default report SHA
+    /// (last evidence / record).
     pub fn report(
         &self,
         mission_id: &str,

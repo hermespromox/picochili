@@ -1,6 +1,6 @@
-//! Tests d'intégration des gates AIDV Telegram (`/aidv draft`, `/aidv confirm`,
-//! `/aidv reject`) et du lancement du Do parallèle (`/aidv run`) avec un
-//! `ModelClient` cané et un vrai dépôt git temporaire.
+//! Integration tests of the Telegram AIDV gates (`/aidv draft`, `/aidv confirm`,
+//! `/aidv reject`) and parallel Do launch (`/aidv run`) with a
+//! canned `ModelClient` and a real temporary git repository.
 
 #![forbid(unsafe_code)]
 
@@ -18,36 +18,36 @@ use picochili::aidv_flow::{
 
 const ASK_RESPONSE: &str = r#"{
   "questions": [
-    {"id": "Q1", "text": "Quel format de sortie veux-tu ?"},
-    {"id": "Q2", "text": "Quel périmètre de filtres ?"}
+    {"id": "Q1", "text": "Which output format do you want?"},
+    {"id": "Q2", "text": "Which filter scope?"}
   ]
 }"#;
 
 const CONTRACT_RESPONSE: &str = r#"{
-  "goal": "Exporter les résultats filtrés en CSV",
+  "goal": "Export the filtered results to CSV",
   "decisions": [{"id": "D1", "text": "CSV UTF-8 avec point-virgule"}],
   "exclusions": [],
   "assumptions": [],
-  "criteria": [{"id": "AC-01", "text": "Les lignes filtrées sont exportées en CSV"}],
+  "criteria": [{"id": "AC-01", "text": "Filtered rows are exported to CSV"}],
   "required_checks": [
     {"id": "tests", "description": "La suite de tests passe", "command": "cargo test"}
   ]
 }"#;
 
 const CONTRACT_HELLO_RESPONSE: &str = r#"{
-  "goal": "Créer le fichier hello.txt",
-  "decisions": [{"id": "D1", "text": "Contenu minimal"}],
+  "goal": "Create the hello.txt file",
+  "decisions": [{"id": "D1", "text": "Minimal content"}],
   "exclusions": [],
   "assumptions": [],
-  "criteria": [{"id": "AC-01", "text": "hello.txt existe"}],
+  "criteria": [{"id": "AC-01", "text": "hello.txt exists"}],
   "required_checks": [
-    {"id": "tests", "description": "hello.txt existe", "command": "test -f hello.txt"}
+    {"id": "tests", "description": "hello.txt exists", "command": "test -f hello.txt"}
   ]
 }"#;
 
 const TICKETS_RESPONSE: &str = r#"{
   "tickets": [
-    {"id": "T1", "title": "Implémenter l'export CSV", "depends_on": [], "criteria_ids": ["AC-01"]}
+    {"id": "T1", "title": "Implement the CSV export", "depends_on": [], "criteria_ids": ["AC-01"]}
   ]
 }"#;
 
@@ -55,7 +55,7 @@ const CODER_HELLO_RESPONSE: &str = r#"{
   "files": [{"path": "hello.txt", "content": "hi"}]
 }"#;
 
-/// Modèle cané : chaque appel consomme la prochaine réponse de la file.
+/// Canned model: each call consumes the next response from the queue.
 struct FakeModel {
     responses: Mutex<VecDeque<String>>,
     prompts: Mutex<Vec<String>>,
@@ -81,7 +81,7 @@ impl ModelClient for FakeModel {
             .lock()
             .unwrap()
             .pop_front()
-            .ok_or_else(|| "aucune réponse canée disponible".to_string())
+            .ok_or_else(|| "no canned response available".to_string())
     }
 }
 
@@ -94,20 +94,20 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn init_repo(repo: &Path) {
     git(repo, &["init", "-q", "-b", "main"]);
     git(repo, &["config", "user.email", "test@example.com"]);
     git(repo, &["config", "user.name", "Test"]);
-    fs::write(repo.join("README.md"), "# dépôt de test AIDV\n").unwrap();
+    fs::write(repo.join("README.md"), "# AIDV test repository\n").unwrap();
     git(repo, &["add", "README.md"]);
     git(repo, &["commit", "-q", "-m", "commit initial"]);
 }
 
-/// Crée une mission Ask avec deux questions posées (aucune réponse).
+/// Creates an Ask mission with two asked questions (no answer).
 fn create_ask_mission(service: &pico_aidv_run::MissionService, repo: &Path) -> String {
     let ask_model = FakeModel::new(&[ASK_RESPONSE]);
     let text = feature_start(
@@ -119,16 +119,16 @@ fn create_ask_mission(service: &pico_aidv_run::MissionService, repo: &Path) -> S
         "Ajouter un export CSV",
     )
     .expect("feature_start");
-    assert!(text.contains("Q1"), "texte: {text}");
+    assert!(text.contains("Q1"), "text: {text}");
     service.store().list_missions().expect("liste missions")[0].clone()
 }
 
-/// Crée une mission Ask avec les deux réponses enregistrées.
+/// Creates an Ask mission with both answers recorded.
 fn create_answered_mission(service: &pico_aidv_run::MissionService, repo: &Path) -> String {
     let mission_id = create_ask_mission(service, repo);
-    answer_record(service, &mission_id, "Q1", "CSV UTF-8").expect("réponse Q1");
-    answer_record(service, &mission_id, "Q2", "Uniquement les lignes validées")
-        .expect("réponse Q2");
+    answer_record(service, &mission_id, "Q1", "CSV UTF-8").expect("Q1 answer");
+    answer_record(service, &mission_id, "Q2", "Only validated rows")
+        .expect("Q2 answer");
     mission_id
 }
 
@@ -152,7 +152,7 @@ fn cycle_gated_complet_ask_itemize_do() {
 
     let mission_id = create_answered_mission(&service, repo.path());
 
-    // (1) /aidv draft en phase Ask : brouillon de contrat hors journal.
+    // (1) /aidv draft in phase Ask: contract draft outside the journal.
     let draft_model = FakeModel::new(&[CONTRACT_RESPONSE]);
     let draft_text = draft_start(
         &service,
@@ -161,29 +161,29 @@ fn cycle_gated_complet_ask_itemize_do() {
         &mission_id,
         "Ajouter un export CSV",
     )
-    .expect("draft_start contrat");
+    .expect("draft_start contract");
     assert_eq!(draft_model.prompts().len(), 1);
     assert!(
-        draft_model.prompts()[0].contains("rédiger le contrat"),
-        "prompt contrat attendu"
+        draft_model.prompts()[0].contains("write the mission acceptance contract"),
+        "contract prompt expected"
     );
     assert!(
-        draft_text.contains("Exporter les résultats filtrés en CSV"),
-        "texte: {draft_text}"
+        draft_text.contains("Export the filtered results to CSV"),
+        "text: {draft_text}"
     );
-    assert!(draft_text.contains("D1"), "texte: {draft_text}");
-    assert!(draft_text.contains("AC-01"), "texte: {draft_text}");
-    assert!(draft_text.contains("Contrôles"), "texte: {draft_text}");
-    assert!(draft_text.contains("confirm"), "texte: {draft_text}");
+    assert!(draft_text.contains("D1"), "text: {draft_text}");
+    assert!(draft_text.contains("AC-01"), "text: {draft_text}");
+    assert!(draft_text.contains("Mandatory checks"), "text: {draft_text}");
+    assert!(draft_text.contains("confirm"), "text: {draft_text}");
 
-    let record = service.load(&mission_id).expect("record Ask");
-    assert_eq!(record.state, MissionState::Ask, "draft ne change pas l'état");
-    assert!(record.contract.is_none(), "draft n'écrit pas le contrat");
-    let draft = fs::read_to_string(draft_file(store.path(), &mission_id)).expect("brouillon");
-    let draft_json: serde_json::Value = serde_json::from_str(&draft).expect("JSON brouillon");
+    let record = service.load(&mission_id).expect("Ask record");
+    assert_eq!(record.state, MissionState::Ask, "draft does not change the state");
+    assert!(record.contract.is_none(), "draft does not write the contract");
+    let draft = fs::read_to_string(draft_file(store.path(), &mission_id)).expect("draft");
+    let draft_json: serde_json::Value = serde_json::from_str(&draft).expect("draft JSON");
     assert_eq!(draft_json["kind"], "contract");
 
-    // (2) /aidv confirm : contrat enregistré → Itemize + brouillon de plan.
+    // (2) /aidv confirm: contract recorded → Itemize + plan draft.
     let confirm_model = FakeModel::new(&[TICKETS_RESPONSE]);
     let confirm_text = confirm_start(
         &service,
@@ -192,56 +192,56 @@ fn cycle_gated_complet_ask_itemize_do() {
         &mission_id,
         "Ajouter un export CSV",
     )
-    .expect("confirm_start contrat");
+    .expect("confirm_start contract");
     assert_eq!(confirm_model.prompts().len(), 1);
     assert!(
-        confirm_model.prompts()[0].contains("découper le contrat"),
-        "prompt tickets attendu"
+        confirm_model.prompts()[0].contains("split the contract into"),
+        "tickets prompt expected"
     );
     assert!(
-        confirm_text.contains("Contrat enregistré (phase Itemize)"),
-        "texte: {confirm_text}"
+        confirm_text.contains("Contract recorded (phase Itemize)"),
+        "text: {confirm_text}"
     );
-    assert!(confirm_text.contains("T1"), "texte: {confirm_text}");
+    assert!(confirm_text.contains("T1"), "text: {confirm_text}");
     assert!(
         confirm_text.contains(&format!("/aidv confirm {mission_id}")),
-        "texte: {confirm_text}"
+        "text: {confirm_text}"
     );
 
-    let record = service.load(&mission_id).expect("record Itemize");
+    let record = service.load(&mission_id).expect("Itemize record");
     assert_eq!(record.state, MissionState::Itemize);
     assert_eq!(
         record.contract.as_ref().map(|c| c.goal.as_str()),
-        Some("Exporter les résultats filtrés en CSV")
+        Some("Export the filtered results to CSV")
     );
     assert!(record.tickets.is_empty());
-    let draft = fs::read_to_string(draft_file(store.path(), &mission_id)).expect("brouillon plan");
-    let draft_json: serde_json::Value = serde_json::from_str(&draft).expect("JSON brouillon");
+    let draft = fs::read_to_string(draft_file(store.path(), &mission_id)).expect("plan draft");
+    let draft_json: serde_json::Value = serde_json::from_str(&draft).expect("draft JSON");
     assert_eq!(draft_json["kind"], "tickets");
 
-    // (3) /aidv confirm du plan : tickets enregistrés → Do.
+    // (3) /aidv confirm of the plan: tickets recorded → Do.
     let no_model = FakeModel::new(&[]);
     let plan_text = confirm_start(&service, store.path(), &no_model, &mission_id, "")
         .expect("confirm_start tickets");
     assert!(
-        plan_text.contains("Plan enregistré (phase Do)"),
-        "texte: {plan_text}"
+        plan_text.contains("Plan recorded (phase Do)"),
+        "text: {plan_text}"
     );
     assert!(
         plan_text.contains(&format!("/aidv run {mission_id}")),
-        "texte: {plan_text}"
+        "text: {plan_text}"
     );
 
-    let record = service.load(&mission_id).expect("record Do");
+    let record = service.load(&mission_id).expect("Do record");
     assert_eq!(record.state, MissionState::Do);
     assert_eq!(record.tickets.len(), 1);
     assert_eq!(record.tickets[0].id, "T1");
-    assert!(!draft_file(store.path(), &mission_id).exists(), "brouillon supprimé");
+    assert!(!draft_file(store.path(), &mission_id).exists(), "draft removed");
 
-    // (4) draft_start sur mission en Do → erreur lisible.
+    // (4) draft_start on mission in Do → readable error.
     let late_err = draft_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("draft refusé en Do");
-    assert!(late_err.contains("plan déjà enregistré"), "{late_err}");
+        .expect_err("draft refused in Do");
+    assert!(late_err.contains("plan already recorded"), "{late_err}");
     assert!(late_err.contains(&format!("/aidv run {mission_id}")), "{late_err}");
 }
 
@@ -256,14 +256,14 @@ fn draft_sans_reponses_renvoie_une_erreur_claire() {
     let mission_id = create_ask_mission(&service, repo.path());
     let model = FakeModel::new(&[]);
     let err = draft_start(&service, store.path(), &model, &mission_id, "Ajouter un export CSV")
-        .expect_err("draft sans réponses refusé");
-    assert!(err.contains("réponds d'abord aux questions"), "{err}");
-    assert!(model.prompts().is_empty(), "aucun appel modèle attendu");
+        .expect_err("draft without answers refused");
+    assert!(err.contains("answer the mission"), "{err}");
+    assert!(model.prompts().is_empty(), "no model call expected");
     assert!(!draft_file(store.path(), &mission_id).exists());
 }
 
 #[test]
-fn confirm_sans_brouillon_renvoie_une_erreur_claire() {
+fn confirm_sans_draft_renvoie_une_erreur_claire() {
     let repo = tempfile::tempdir().unwrap();
     let wt = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -272,15 +272,15 @@ fn confirm_sans_brouillon_renvoie_une_erreur_claire() {
 
     let mission_id = create_answered_mission(&service, repo.path());
     let err = confirm_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("confirm sans brouillon refusé");
-    assert!(err.contains("aucun brouillon"), "{err}");
+        .expect_err("confirm without draft refused");
+    assert!(err.contains("no draft"), "{err}");
     assert!(err.contains(&format!("/aidv draft {mission_id}")), "{err}");
-    let record = service.load(&mission_id).expect("record Ask");
+    let record = service.load(&mission_id).expect("Ask record");
     assert_eq!(record.state, MissionState::Ask);
 }
 
 #[test]
-fn reject_supprime_le_brouillon_puis_draft_utilise_la_raison() {
+fn reject_supprime_le_draft_puis_draft_utilise_la_reason() {
     let repo = tempfile::tempdir().unwrap();
     let wt = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -296,20 +296,20 @@ fn reject_supprime_le_brouillon_puis_draft_utilise_la_raison() {
         &mission_id,
         "Ajouter un export CSV",
     )
-    .expect("draft initial");
+    .expect("initial draft");
     assert!(draft_file(store.path(), &mission_id).exists());
 
-    let reject_text = reject_start(store.path(), &mission_id, "objectif trop vague")
+    let reject_text = reject_start(store.path(), &mission_id, "too vague goal")
         .expect("reject_start");
-    assert!(reject_text.contains("Brouillon rejeté"), "{reject_text}");
-    assert!(!draft_file(store.path(), &mission_id).exists(), "brouillon supprimé");
-    assert!(reject_file(store.path(), &mission_id).exists(), "raison enregistrée");
+    assert!(reject_text.contains("Draft rejected"), "{reject_text}");
+    assert!(!draft_file(store.path(), &mission_id).exists(), "draft removed");
+    assert!(reject_file(store.path(), &mission_id).exists(), "reason recorded");
 
     let err = confirm_start(&service, store.path(), &FakeModel::new(&[]), &mission_id, "")
-        .expect_err("confirm après reject refusé");
-    assert!(err.contains("aucun brouillon"), "{err}");
+        .expect_err("confirm after reject refused");
+    assert!(err.contains("no draft"), "{err}");
 
-    // Nouveau draft : la raison de rejet est injectée dans la demande.
+    // New draft: the rejection reason is injected into the request.
     let second_model = FakeModel::new(&[CONTRACT_RESPONSE]);
     let draft_text = draft_start(
         &service,
@@ -318,25 +318,25 @@ fn reject_supprime_le_brouillon_puis_draft_utilise_la_raison() {
         &mission_id,
         "Ajouter un export CSV",
     )
-    .expect("draft après reject");
+    .expect("draft after reject");
     assert!(draft_text.contains("confirm"), "{draft_text}");
     assert!(
         second_model.prompts()[0]
-            .contains("Révision demandée par l'utilisateur : objectif trop vague"),
+            .contains("Revision requested by the user: too vague goal"),
         "prompt: {}",
         second_model.prompts()[0]
     );
-    assert!(draft_file(store.path(), &mission_id).exists(), "nouveau brouillon");
+    assert!(draft_file(store.path(), &mission_id).exists(), "new draft");
     assert!(
         !reject_file(store.path(), &mission_id).exists(),
-        "raison consommée puis supprimée"
+        "reason consumed then removed"
     );
 
-    // reject sans brouillon → erreur.
-    reject_start(store.path(), &mission_id, "déjà rejeté").expect("reject brouillon présent");
+    // reject without draft → error.
+    reject_start(store.path(), &mission_id, "already rejected").expect("reject with present draft");
     let err = reject_start(store.path(), &mission_id, "")
-        .expect_err("reject sans brouillon refusé");
-    assert!(err.contains("aucun brouillon"), "{err}");
+        .expect_err("reject without draft refused");
+    assert!(err.contains("no draft"), "{err}");
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn run_start_bout_en_bout_verifie_la_mission() {
     init_repo(repo.path());
     let service = build_service(store.path(), repo.path(), wt.path()).expect("service AIDV");
 
-    // Un seul fake séquentiel : Ask → contrat → tickets → coder.
+    // A single sequential fake: Ask → contract → tickets → coder.
     let model = FakeModel::new(&[
         ASK_RESPONSE,
         CONTRACT_HELLO_RESPONSE,
@@ -360,36 +360,36 @@ fn run_start_bout_en_bout_verifie_la_mission() {
         "demo/repo",
         "alice",
         repo.path(),
-        "Créer hello.txt",
+        "Create hello.txt",
     )
     .expect("feature_start");
     assert!(text.contains("Q1"), "{text}");
     let mission_id = service.store().list_missions().expect("liste missions")[0].clone();
-    answer_record(&service, &mission_id, "Q1", "Contenu minimal").expect("réponse Q1");
-    answer_record(&service, &mission_id, "Q2", "Un seul fichier").expect("réponse Q2");
+    answer_record(&service, &mission_id, "Q1", "Minimal content").expect("Q1 answer");
+    answer_record(&service, &mission_id, "Q2", "Single file").expect("Q2 answer");
 
-    draft_start(&service, store.path(), &model, &mission_id, "Créer hello.txt")
-        .expect("draft contrat");
-    confirm_start(&service, store.path(), &model, &mission_id, "").expect("confirm contrat");
+    draft_start(&service, store.path(), &model, &mission_id, "Create hello.txt")
+        .expect("contract draft");
+    confirm_start(&service, store.path(), &model, &mission_id, "").expect("confirm contract");
     confirm_start(&service, store.path(), &model, &mission_id, "").expect("confirm plan");
 
-    let record = service.load(&mission_id).expect("record Do");
+    let record = service.load(&mission_id).expect("Do record");
     assert_eq!(record.state, MissionState::Do);
 
     let run_text = run_start(&service, &model, &mission_id, 1).expect("run_start");
     assert!(
-        run_text.contains("Verified") || run_text.contains("vérifiée"),
-        "texte: {run_text}"
+        run_text.contains("Verified") || run_text.contains("verified"),
+        "text: {run_text}"
     );
-    assert!(run_text.contains("vague 1"), "texte: {run_text}");
-    assert!(run_text.contains("SHA final"), "texte: {run_text}");
+    assert!(run_text.contains("wave 1"), "text: {run_text}");
+    assert!(run_text.contains("Final SHA"), "text: {run_text}");
     assert!(
-        run_text.contains("acceptés [T1]"),
-        "texte: {run_text}"
+        run_text.contains("accepted [T1]"),
+        "text: {run_text}"
     );
-    assert_eq!(model.prompts().len(), 4, "seul le prompt coder en plus");
+    assert_eq!(model.prompts().len(), 4, "only the coder prompt extra");
 
-    let record = service.load(&mission_id).expect("record final");
+    let record = service.load(&mission_id).expect("record endal");
     assert_eq!(record.state, MissionState::Verified);
 }
 
@@ -403,9 +403,9 @@ fn run_start_sur_mission_en_ask_renvoie_une_erreur_lisible() {
 
     let mission_id = create_ask_mission(&service, repo.path());
     let err = run_start(&service, &FakeModel::new(&[]), &mission_id, 1)
-        .expect_err("run refusé en Ask");
+        .expect_err("run refused in Ask");
     assert!(err.contains("Do"), "{err}");
     assert!(err.contains("Ask"), "{err}");
-    let record = service.load(&mission_id).expect("record Ask");
+    let record = service.load(&mission_id).expect("Ask record");
     assert_eq!(record.state, MissionState::Ask);
 }

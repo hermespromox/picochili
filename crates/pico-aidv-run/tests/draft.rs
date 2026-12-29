@@ -1,4 +1,4 @@
-//! Tests du protocole draft : prompts et parsers JSON déterministes.
+//! Draft protocol tests: deterministic prompts and JSON parsers.
 
 use pico_aidv::contract::new_contract;
 use pico_aidv::model::{
@@ -26,7 +26,7 @@ fn sample_contract() -> Contract {
             id: "D1".to_string(),
             text: "Sortie sur stdout".to_string(),
         }],
-        vec!["Pas de fichier de configuration".to_string()],
+        vec!["No configuration file".to_string()],
         vec!["Rust stable".to_string()],
         vec![
             Criterion {
@@ -44,7 +44,7 @@ fn sample_contract() -> Contract {
             command: Some("cargo test".to_string()),
         }],
     )
-    .expect("contrat de base valide")
+    .expect("valid base contract")
 }
 
 const SAMPLE_QUESTIONS_JSON: &str = r#"{"questions":[{"id":"Q1","text":"Quel format de sortie ?"},{"id":"Q2","text":"Quelle langue ?"}]}"#;
@@ -52,7 +52,7 @@ const SAMPLE_QUESTIONS_JSON: &str = r#"{"questions":[{"id":"Q1","text":"Quel for
 const SAMPLE_CONTRACT_JSON: &str = r#"{
   "goal": "Ajouter une commande pico hello",
   "decisions": [{"id": "D1", "text": "Sortie sur stdout"}],
-  "exclusions": ["Pas de fichier de configuration"],
+  "exclusions": ["No configuration file"],
   "assumptions": ["Rust stable"],
   "criteria": [
     {"id": "AC-01", "text": "pico hello imprime Bonjour"},
@@ -65,15 +65,15 @@ const SAMPLE_CONTRACT_JSON: &str = r#"{
 }"#;
 
 const SAMPLE_TICKETS_JSON: &str = r#"{"tickets":[
-  {"id":"T1","title":"Implémenter la commande pico hello","depends_on":[],"criteria_ids":["AC-01"]},
-  {"id":"T2","title":"Vérifier le code de sortie de pico hello","depends_on":["T1"],"criteria_ids":["AC-02"]}
+  {"id":"T1","title":"Implement the pico hello command","depends_on":[],"criteria_ids":["AC-01"]},
+  {"id":"T2","title":"Verify the pico hello exit code","depends_on":["T1"],"criteria_ids":["AC-02"]}
 ]}"#;
 
-// (1) JSON pur nominal pour les trois parseurs.
+// (1) Nominal pure JSON for the three parsers.
 
 #[test]
 fn parse_questions_json_pur_nominal() {
-    let questions = parse_questions(SAMPLE_QUESTIONS_JSON).expect("JSON nominal accepté");
+    let questions = parse_questions(SAMPLE_QUESTIONS_JSON).expect("nominal JSON accepted");
     assert_eq!(
         questions,
         vec![
@@ -91,7 +91,7 @@ fn parse_questions_json_pur_nominal() {
 
 #[test]
 fn parse_contract_json_pur_nominal() {
-    let contract = parse_contract(SAMPLE_CONTRACT_JSON, "M-42").expect("contrat nominal accepté");
+    let contract = parse_contract(SAMPLE_CONTRACT_JSON, "M-42").expect("nominal contract accepted");
     assert_eq!(contract.mission_id, "M-42");
     assert_eq!(contract.revision, 1);
     assert_eq!(contract.goal, "Ajouter une commande pico hello");
@@ -104,7 +104,7 @@ fn parse_contract_json_pur_nominal() {
     );
     assert_eq!(
         contract.exclusions,
-        vec!["Pas de fichier de configuration".to_string()]
+        vec!["No configuration file".to_string()]
     );
     assert_eq!(contract.assumptions, vec!["Rust stable".to_string()]);
     assert_eq!(
@@ -135,7 +135,7 @@ fn parse_contract_json_pur_nominal() {
             },
         ]
     );
-    // Le contrat produit est identique à celui construit via le moteur.
+    // The produced contract is identical to the one built via the engine.
     let expected = new_contract(
         "M-42",
         "Ajouter une commande pico hello",
@@ -143,7 +143,7 @@ fn parse_contract_json_pur_nominal() {
             id: "D1".to_string(),
             text: "Sortie sur stdout".to_string(),
         }],
-        vec!["Pas de fichier de configuration".to_string()],
+        vec!["No configuration file".to_string()],
         vec!["Rust stable".to_string()],
         vec![
             Criterion {
@@ -168,7 +168,7 @@ fn parse_contract_json_pur_nominal() {
             },
         ],
     )
-    .expect("contrat attendu valide");
+    .expect("expected valid contract");
     assert_eq!(contract, expected);
 }
 
@@ -182,7 +182,7 @@ fn parse_tickets_json_pur_nominal() {
         Ticket {
             id: "T1".to_string(),
             mission_id: "M-42".to_string(),
-            title: "Implémenter la commande pico hello".to_string(),
+            title: "Implement the pico hello command".to_string(),
             external_ref: None,
             depends_on: Vec::new(),
             criteria_ids: vec!["AC-01".to_string()],
@@ -193,21 +193,21 @@ fn parse_tickets_json_pur_nominal() {
         }
     );
     assert_eq!(tickets[1].id, "T2");
-    assert_eq!(tickets[1].title, "Vérifier le code de sortie de pico hello");
+    assert_eq!(tickets[1].title, "Verify the pico hello exit code");
     assert_eq!(tickets[1].depends_on, vec!["T1".to_string()]);
     assert_eq!(tickets[1].criteria_ids, vec!["AC-02".to_string()]);
     assert_eq!(tickets[1].state, TicketState::Planned);
     assert_eq!(tickets[1].attempt, 0);
 }
 
-// (2) Bloc ```json fencé + texte bavard autour.
+// (2) Fenced ```json block + verbose text around.
 
 #[test]
 fn parse_questions_bloc_fence_et_texte_bavard() {
     let response = format!(
-        "Bien sûr ! Voici les questions demandées :\n\n```json\n{SAMPLE_QUESTIONS_JSON}\n```\n\nN'hésitez pas si vous voulez ajuster."
+        "Sure! Here are the requested questions:\n\n```json\n{SAMPLE_QUESTIONS_JSON}\n```\n\nFeel free to adjust."
     );
-    let questions = parse_questions(&response).expect("bloc ```json accepté");
+    let questions = parse_questions(&response).expect("```json block accepted");
     assert_eq!(questions.len(), 2);
     assert_eq!(questions[0].id, "Q1");
     assert_eq!(questions[1].text, "Quelle langue ?");
@@ -216,9 +216,9 @@ fn parse_questions_bloc_fence_et_texte_bavard() {
 #[test]
 fn parse_contract_bloc_fence_et_texte_bavard() {
     let response = format!(
-        "Voici le contrat proposé.\n```json\n{SAMPLE_CONTRACT_JSON}\n```\nMerci !"
+        "Voici le proposed contract.\n```json\n{SAMPLE_CONTRACT_JSON}\n```\nThanks!"
     );
-    let contract = parse_contract(&response, "M-42").expect("bloc ```json accepté");
+    let contract = parse_contract(&response, "M-42").expect("```json block accepted");
     assert_eq!(contract.revision, 1);
     assert_eq!(contract.goal, "Ajouter une commande pico hello");
     assert_eq!(contract.criteria.len(), 2);
@@ -236,7 +236,7 @@ fn parse_tickets_bloc_fence_et_texte_bavard() {
     let response = format!(
         "Proposition d'itemize :\n```\n{SAMPLE_TICKETS_JSON}\n```\nFin."
     );
-    let tickets = parse_tickets(&response, "M-42", &contract).expect("bloc ``` accepté");
+    let tickets = parse_tickets(&response, "M-42", &contract).expect("``` block accepted");
     assert_eq!(tickets.len(), 2);
     assert_eq!(tickets[0].id, "T1");
     assert_eq!(tickets[1].depends_on, vec!["T1".to_string()]);
@@ -244,16 +244,16 @@ fn parse_tickets_bloc_fence_et_texte_bavard() {
 
 #[test]
 fn parse_questions_texte_brut_avec_accolades_autour() {
-    let response = format!("Réponse: {SAMPLE_QUESTIONS_JSON} merci");
+    let response = format!("Response: {SAMPLE_QUESTIONS_JSON} thanks");
     let questions = parse_questions(&response).expect("extraction premier {{ dernier }}");
     assert_eq!(questions.len(), 2);
     assert_eq!(questions[0].id, "Q1");
 }
 
-// (3) Réponse vide → EmptyResponse.
+// (3) Empty response → EmptyResponse.
 
 #[test]
-fn reponse_vide_ou_blanche_est_empty_response() {
+fn reponse_empty_ou_blanche_est_empty_response() {
     assert_eq!(
         parse_questions("   \n\t  ").unwrap_err(),
         DraftError::EmptyResponse
@@ -268,25 +268,25 @@ fn reponse_vide_ou_blanche_est_empty_response() {
     );
 }
 
-// (4) Pas de JSON → InvalidJson.
+// (4) No JSON → InvalidJson.
 
 #[test]
 fn reponse_sans_json_est_invalid_json() {
-    let err = parse_questions("Bien sûr !").unwrap_err();
+    let err = parse_questions("Sure!").unwrap_err();
     assert!(matches!(err, DraftError::InvalidJson(_)), "got {err:?}");
 
-    let err = parse_contract("bien sûr !", "M-42").unwrap_err();
+    let err = parse_contract("sure!", "M-42").unwrap_err();
     assert!(matches!(err, DraftError::InvalidJson(_)), "got {err:?}");
 
     let err = parse_tickets("pas de json ici", "M-42", &sample_contract()).unwrap_err();
     assert!(matches!(err, DraftError::InvalidJson(_)), "got {err:?}");
 
-    // JSON tronqué/inexploitable → InvalidJson également.
+    // Truncated/unusable JSON → InvalidJson as well.
     let err = parse_questions("{\"questions\": [").unwrap_err();
     assert!(matches!(err, DraftError::InvalidJson(_)), "got {err:?}");
 }
 
-// (5) Questions : 0 → Schema, id dupliqué → Schema, text vide → Schema.
+// (5) Questions: 0 → Schema, duplicate id → Schema, empty text → Schema.
 
 #[test]
 fn questions_zero_element_est_schema() {
@@ -304,7 +304,7 @@ fn questions_id_duplique_est_schema() {
 }
 
 #[test]
-fn questions_text_vide_est_schema() {
+fn questions_text_empty_est_schema() {
     let err = parse_questions(r#"{"questions":[{"id":"Q1","text":"   "}]}"#).unwrap_err();
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
 
@@ -331,7 +331,7 @@ fn questions_sans_cle_questions_est_schema() {
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
 }
 
-// (6) Contrat : sans criteria → Schema, sans required_checks → Schema, goal vide → Schema.
+// (6) Contract: no criteria → Schema, no required_checks → Schema, empty goal → Schema.
 
 #[test]
 fn contrat_sans_criteria_est_schema() {
@@ -356,9 +356,9 @@ fn contrat_sans_required_checks_est_schema() {
 }
 
 #[test]
-fn contrat_goal_vide_est_schema() {
-    let vide = r#"{"goal":"   ","criteria":[{"id":"AC-01","text":"t"}],"required_checks":[{"id":"tests","description":"Tests"}]}"#;
-    let err = parse_contract(vide, "M-42").unwrap_err();
+fn contrat_goal_empty_est_schema() {
+    let empty = r#"{"goal":"   ","criteria":[{"id":"AC-01","text":"t"}],"required_checks":[{"id":"tests","description":"Tests"}]}"#;
+    let err = parse_contract(empty, "M-42").unwrap_err();
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
 
     let absent = r#"{"criteria":[{"id":"AC-01","text":"t"}],"required_checks":[{"id":"tests","description":"Tests"}]}"#;
@@ -378,7 +378,7 @@ fn contrat_champs_optionnels_absents_acceptes() {
     assert_eq!(contract.required_checks[0].command, None);
 }
 
-// (7) Critère dupliqué → Validation (refus du moteur).
+// (7) Duplicate criterion → Validation (engine refusal).
 
 #[test]
 fn contrat_critere_duplique_est_validation() {
@@ -395,10 +395,10 @@ fn contrat_critere_duplique_est_validation() {
         DraftError::Validation(message) => {
             assert!(
                 message.contains("DuplicateCriterionId"),
-                "message inattendu: {message}"
+                "unexpected message: {message}"
             );
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
@@ -414,17 +414,17 @@ fn contrat_critere_id_invalide_est_validation() {
         DraftError::Validation(message) => {
             assert!(
                 message.contains("InvalidCriterionId"),
-                "message inattendu: {message}"
+                "unexpected message: {message}"
             );
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
-// (8) Tickets : vide → Schema ; dépendance inconnue, cycle, critère non couvert → Validation.
+// (8) Tickets: empty → Schema; unknown dependency, cycle, uncovered criterion → Validation.
 
 #[test]
-fn tickets_vide_est_schema() {
+fn tickets_empty_est_schema() {
     let contract = sample_contract();
     let err = parse_tickets(r#"{"tickets":[]}"#, "M-42", &contract).unwrap_err();
     assert!(matches!(err, DraftError::Schema(_)), "got {err:?}");
@@ -445,10 +445,10 @@ fn tickets_dependance_inconnue_est_validation() {
         DraftError::Validation(message) => {
             assert!(
                 message.contains("UnknownDependency"),
-                "message inattendu: {message}"
+                "unexpected message: {message}"
             );
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
@@ -462,9 +462,9 @@ fn tickets_cycle_est_validation() {
     let err = parse_tickets(response, "M-42", &contract).unwrap_err();
     match &err {
         DraftError::Validation(message) => {
-            assert!(message.contains("Cycle"), "message inattendu: {message}");
+            assert!(message.contains("Cycle"), "unexpected message: {message}");
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
@@ -479,14 +479,14 @@ fn tickets_critere_non_couvert_est_validation() {
         DraftError::Validation(message) => {
             assert!(
                 message.contains("UncoveredCriteria"),
-                "message inattendu: {message}"
+                "unexpected message: {message}"
             );
             assert!(
                 message.contains("AC-02"),
-                "critère manquant absent du message: {message}"
+                "missing criterion absent from message: {message}"
             );
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
@@ -501,17 +501,17 @@ fn tickets_critere_inconnu_est_validation() {
         DraftError::Validation(message) => {
             assert!(
                 message.contains("UnknownCriterion"),
-                "message inattendu: {message}"
+                "unexpected message: {message}"
             );
         }
-        other => panic!("attendu Validation, got {other:?}"),
+        other => panic!("expected Validation, got {other:?}"),
     }
 }
 
-// (9) Ticket produit : état initial et métadonnées attendus.
+// (9) Produced ticket: initial state and expected metadata.
 
 #[test]
-fn ticket_produit_etat_initial_et_metadonnees() {
+fn ticket_produces_etat_initial_et_metadonnees() {
     let contract = sample_contract();
     let tickets = parse_tickets(SAMPLE_TICKETS_JSON, "mission-test", &contract).expect("tickets");
     for ticket in &tickets {
@@ -527,7 +527,7 @@ fn ticket_produit_etat_initial_et_metadonnees() {
 // (10) Prompts : contenu requis.
 
 #[test]
-fn prompt_ask_contient_contexte_et_schema() {
+fn prompt_ask_contains_contexte_et_schema() {
     let ctx = sample_context();
     let prompt = ask_questions_prompt(&ctx);
     assert!(prompt.contains("M-42"));
@@ -540,7 +540,7 @@ fn prompt_ask_contient_contexte_et_schema() {
 }
 
 #[test]
-fn prompt_contrat_contient_questions_reponses_et_schema() {
+fn prompt_contrat_contains_questions_reponses_et_schema() {
     let ctx = sample_context();
     let questions = vec![
         AskQuestion {
@@ -555,18 +555,18 @@ fn prompt_contrat_contient_questions_reponses_et_schema() {
     let answers = vec![
         AskAnswer {
             question_id: "Q1".to_string(),
-            answer: "texte brut".to_string(),
+            answer: "raw text".to_string(),
         },
         AskAnswer {
             question_id: "Q2".to_string(),
-            answer: "français".to_string(),
+            answer: "french".to_string(),
         },
     ];
     let prompt = contract_prompt(&ctx, &questions, &answers);
     assert!(prompt.contains(&ctx.request));
     assert!(prompt.contains(&ctx.repo_summary));
-    assert!(prompt.contains("Q1 → texte brut"));
-    assert!(prompt.contains("Q2 → français"));
+    assert!(prompt.contains("Q1 → raw text"));
+    assert!(prompt.contains("Q2 → french"));
     assert!(prompt.contains("AC-01"));
     assert!(prompt.contains("\"goal\""));
     assert!(prompt.contains("\"decisions\""));
@@ -578,7 +578,7 @@ fn prompt_contrat_contient_questions_reponses_et_schema() {
 }
 
 #[test]
-fn prompt_tickets_contient_objectif_criteres_checks_et_schema() {
+fn prompt_tickets_contains_objectif_criteres_checks_et_schema() {
     let ctx = sample_context();
     let contract = sample_contract();
     let prompt = tickets_prompt(&ctx, &contract);

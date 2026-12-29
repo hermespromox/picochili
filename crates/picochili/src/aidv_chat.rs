@@ -1,17 +1,17 @@
-//! Conversation AIDV **naturelle** : après `/AIDV`, chaque message texte de
-//! l'utilisateur fait avancer la mission courante sans commandes techniques.
+//! **Natural** AIDV conversation: after `/AIDV`, each text message from the
+//! user advances the current mission without technical commands.
 //!
-//! Machine à états (dérivée du journal + des brouillons `.draft.json`) :
-//! - pas de mission active → le texte ouvre une mission (Ask, modèle `ask`) et
-//!   les questions sont posées **une par une** ;
-//! - chaque message répond à la question en attente (`record_answer`) ; quand
-//!   toutes sont répondues, le contrat est rédigé (`draft_start`) et présenté ;
-//! - sur un brouillon (contrat ou plan) : intention `Confirm` → `confirm_start`
-//!   (G1 puis G2), `Reject`/`Other` → `reject_start` (raison = texte) puis
-//!   nouveau brouillon ;
-//! - après G2 (état `Do`) : `run_start` (LlmCoder + Do parallèle) puis avis de
-//!   vérification (modèle `verify`, consultatif) et rapport ; la mission est
-//!   terminée (`Verified`) → pointeur de mission active effacé.
+//! State machine (derived from the journal + the `.draft.json` drafts):
+//! - no active mission → the text opens a mission (Ask, model `ask`) and
+//!   the questions are asked **one by one**;
+//! - each message answers the pending question (`record_answer`); when
+//!   all are answered, the contract is written (`draft_start`) and presented;
+//! - on a draft (contract or plan): intent `Confirm` → `confirm_start`
+//!   (G1 then G2), `Reject`/`Other` → `reject_start` (reason = text) then
+//!   new draft;
+//! - after G2 (state `Do`): `run_start` (LlmCoder + parallel Do) then
+//!   verification advisory (model `verify`, consultative) and report; the mission
+//!   is finished (`Verified`) → active mission pointer cleared.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,12 +27,12 @@ use pico_tools::git_ops::{GitWorkspace, GitWriteConfig};
 use crate::aidv_flow::{confirm_start, draft_start, reject_start, run_start};
 use crate::aidv_mode::AidvPhase;
 
-/// Modèle par phase : production = turn runner par phase ; tests = réponses
-/// canées. Permet d'utiliser un modèle différent pour A, I, D, V.
+/// Per-phase model: production = turn runner per phase; tests = canned
+/// responses. Allows using a different model for A, I, D, V.
 ///
-/// `Send + Sync` est requis pour implémenter `pico_aidv_run::auto::ModelClient`
-/// (lui-même `Send + Sync`) via l'adaptateur privé [`Bound`], notamment quand
-/// le Do parallèle partage le Coder entre threads.
+/// `Send + Sync` is required to implement `pico_aidv_run::auto::ModelClient`
+/// (itself `Send + Sync`) via the private adapter [`Bound`], notably when
+/// the parallel Do shares the Coder between threads.
 pub trait PhaseModel: Send + Sync {
     fn complete(&self, phase: AidvPhase, prompt: &str) -> Result<String, String>;
 }
@@ -44,8 +44,8 @@ pub enum ChatIntent {
     Other,
 }
 
-/// Adaptateur privé `PhaseModel` → `ModelClient` : fige la phase courante et
-/// délègue la complétion au modèle par phase.
+/// Private adapter `PhaseModel` → `ModelClient`: freezes the current phase and
+/// delegates the completion to the per-phase model.
 struct Bound<'a> {
     models: &'a dyn PhaseModel,
     phase: AidvPhase,
@@ -57,8 +57,8 @@ impl ModelClient for Bound<'_> {
     }
 }
 
-/// Retire les accents français courants (repli ASCII) pour comparer les
-/// mots-clés sans dépendre des diacritiques saisis.
+/// Removes common French accents (ASCII fallback) to compare the
+/// keywords independently of the typed diacritics.
 fn fold_accents(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -78,9 +78,9 @@ fn fold_accents(text: &str) -> String {
     out
 }
 
-/// Normalise un texte libre : trim, minuscules, apostrophes typographiques
-/// ramenées à `'`, accents repliés, puis ponctuation de tête et de queue
-/// retirée (avec les espaces adjacents).
+/// Normalizes free text: trim, lowercase, typographic apostrophes
+/// mapped to `'`, accents folded, then leading and trailing punctuation
+/// removed (with adjacent spaces).
 fn normalize_text(text: &str) -> String {
     let mut normalized = String::with_capacity(text.len());
     for ch in text.trim().to_lowercase().chars() {
@@ -106,10 +106,10 @@ fn normalize_text(text: &str) -> String {
     trimmed.to_string()
 }
 
-/// Un mot-clé matche si le texte normalisé est exactement ce mot-clé, ou
-/// commence par lui sans aucun mot supplémentaire après (seulement de la
-/// ponctuation résiduelle). Une phrase longue comme « oui mais… » ou
-/// « non, plutôt… » reste `Other` (révision).
+/// A keyword matches if the normalized text is exactly this keyword, or
+/// starts with it without any additional word after (only residual
+/// punctuation). A long sentence like "oui mais..." or
+/// "no, rather..." stays `Other` (revision).
 fn matches_keyword(text: &str, keyword: &str) -> bool {
     if text == keyword {
         return true;
@@ -120,10 +120,11 @@ fn matches_keyword(text: &str, keyword: &str) -> bool {
     }
 }
 
-/// Intention sur texte libre : `oui`, `ok`, `d'accord`, `confirme`, `vas-y`,
-/// `go`, `yes`, `parfait` (texte normalisé, ponctuation/accents ignorés en
-/// début de message) → `Confirm` ; `non`, `no`, `rejette`, `annule`, `stop`,
-/// `attends` → `Reject` ; sinon `Other` (considéré comme une révision).
+/// Intent on free text: `oui`, `ok`, `d'accord`, `confirme`, `vas-y`,
+/// `go`, `yes`, `parfait` (normalized text, punctuation/accents ignored at
+/// message start) → `Confirm`; `non`, `no`, `rejette`, `annule`, `stop`,
+/// `attends` → `Reject`; otherwise `Other` (considered a revision).
+/// Keywords are accepted in both French and English (e.g. `confirm`, `yes`).
 pub fn detect_intent(text: &str) -> ChatIntent {
     const CONFIRM_WORDS: &[&str] = &[
         "oui",
@@ -138,9 +139,18 @@ pub fn detect_intent(text: &str) -> ChatIntent {
         "parfait",
         "c'est bon",
         "on y va",
+        "confirm",
+        "confirmed",
+        "sure",
+        "proceed",
+        "continue",
+        "approve",
+        "approved",
+        "perfect",
     ];
     const REJECT_WORDS: &[&str] = &[
         "non", "no", "rejette", "rejeter", "annule", "stop", "attends", "pas",
+        "reject", "rejected", "cancel", "wait", "abort", "nope", "revise",
     ];
 
     let normalized = normalize_text(text);
@@ -162,41 +172,41 @@ pub fn detect_intent(text: &str) -> ChatIntent {
     ChatIntent::Other
 }
 
-/// Options d'une conversation AIDV (fournies par l'appelant : daemon/CLI).
+/// Options of an AIDV conversation (provided by the caller: daemon/CLI).
 #[derive(Debug, Clone)]
 pub struct ChatOptions {
-    /// Racine du store de missions (ex. `<data_dir>/aidv`).
+    /// Mission store root (e.g. `<data_dir>/aidv`).
     pub store_root: PathBuf,
-    /// Dépôt git de travail.
+    /// Working git repository.
     pub repo_root: PathBuf,
-    /// Racine des worktrees de tickets.
+    /// Ticket worktrees root.
     pub worktree_root: PathBuf,
-    /// Libellé du dépôt (affichage).
+    /// Repository label (display).
     pub repo_label: String,
     pub owner: String,
-    /// Clé de conversation (chat id Telegram ou session).
+    /// Conversation key (Telegram chat id or session).
     pub chat: String,
-    /// Préfixe des ids de mission générés (ex. `M`).
+    /// Prefix of generated mission ids (e.g. `M`).
     pub mission_prefix: String,
     pub max_attempts: u32,
-    /// `false` → enchaîne les gates sans demander de confirmation.
+    /// `false` → chains the gates without asking for confirmation.
     pub require_gates: bool,
-    /// Horodatage (secondes epoch) fourni par l'appelant (pas d'horloge dans les tests).
+    /// Timestamp (epoch seconds) provided by the caller (no clock in tests).
     pub now_epoch_secs: u64,
 }
 
-/// Chemin du pointeur de mission courante (`<store_root>/current.json`).
+/// Path of the current mission pointer (`<store_root>/current.json`).
 fn current_path(store_root: &Path) -> PathBuf {
     store_root.join("current.json")
 }
 
-/// Clé de conversation dans `current.json`.
+/// Conversation key in `current.json`.
 fn current_key(owner: &str, chat: &str) -> String {
     format!("{owner}|{chat}")
 }
 
-/// Lit la table `current.json` ; absent, illisible ou non-objet → table vide
-/// (aucune panique, fail-safe).
+/// Reads the `current.json` table; absent, unreadable or non-object → empty
+/// table (no panic, fail-safe).
 fn read_current_map(store_root: &Path) -> serde_json::Map<String, serde_json::Value> {
     match fs::read_to_string(current_path(store_root)) {
         Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
@@ -207,7 +217,7 @@ fn read_current_map(store_root: &Path) -> serde_json::Map<String, serde_json::Va
     }
 }
 
-/// Écriture atomique de la table `current.json` (crée le dossier parent).
+/// Atomic write of the `current.json` table (creates the parent directory).
 fn write_current_map(
     store_root: &Path,
     map: &serde_json::Map<String, serde_json::Value>,
@@ -216,23 +226,23 @@ fn write_current_map(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
-                "création du répertoire {} impossible: {error}",
+                "cannot create directory {}: {error}",
                 parent.display()
             )
         })?;
     }
     let bytes = serde_json::to_vec_pretty(map)
-        .map_err(|error| format!("encodage de current.json impossible: {error}"))?;
+        .map_err(|error| format!("cannot encode current.json: {error}"))?;
     pico_store::fsutil::atomic_write(&path, &bytes).map_err(|error| {
         format!(
-            "écriture atomique de {} impossible: {error}",
+            "cannot atomically write {}: {error}",
             path.display()
         )
     })
 }
 
-/// Mission active pour `(owner, chat)` : `None` si aucune / mission terminée.
-/// Stockée dans `<store_root>/current.json` (clé `owner|chat` → mission_id).
+/// Active mission for `(owner, chat)`: `None` if none / mission finished.
+/// Stored in `<store_root>/current.json` (key `owner|chat` → mission_id).
 pub fn current_mission(store_root: &Path, owner: &str, chat: &str) -> Option<String> {
     let map = read_current_map(store_root);
     let value = map.get(&current_key(owner, chat))?;
@@ -268,17 +278,17 @@ pub fn clear_current_mission(store_root: &Path, owner: &str, chat: &str) -> Resu
     write_current_map(store_root, &map)
 }
 
-/// Chemin du brouillon d'une mission (`<store_root>/drafts/<id>.json`), même
-/// convention que `aidv_flow`.
+/// Path of a mission draft (`<store_root>/drafts/<id>.json`), same
+/// convention as `aidv_flow`.
 fn draft_file(store_root: &Path, mission_id: &str) -> PathBuf {
     store_root
         .join("drafts")
         .join(format!("{mission_id}.json"))
 }
 
-/// Type du brouillon présent pour une mission : `None` si aucun fichier,
-/// sinon `Some(kind)` (`"contract"` ou `"tickets"`). Fichier illisible ou
-/// JSON invalide → erreur lisible.
+/// Type of the draft present for a mission: `None` if no file,
+/// otherwise `Some(kind)` (`"contract"` or `"tickets"`). Unreadable file or
+/// invalid JSON → readable error.
 fn draft_kind(store_root: &Path, mission_id: &str) -> Result<Option<String>, String> {
     let path = draft_file(store_root, mission_id);
     if !path.is_file() {
@@ -286,12 +296,12 @@ fn draft_kind(store_root: &Path, mission_id: &str) -> Result<Option<String>, Str
     }
     let text = fs::read_to_string(&path).map_err(|error| {
         format!(
-            "lecture du brouillon {} impossible: {error}",
+            "cannot read draft {}: {error}",
             path.display()
         )
     })?;
     let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| format!("brouillon illisible pour {mission_id}: {error}"))?;
+        .map_err(|error| format!("unreadable draft for {mission_id}: {error}"))?;
     let kind = value
         .get("kind")
         .and_then(|kind| kind.as_str())
@@ -300,8 +310,8 @@ fn draft_kind(store_root: &Path, mission_id: &str) -> Result<Option<String>, Str
     Ok(Some(kind))
 }
 
-/// Slug court (a-z, 0-9, tirets, ≤ 24 caractères) tiré de la demande ;
-/// repli `mission` si aucun caractère exploitable.
+/// Short slug (a-z, 0-9, dashes, ≤ 24 characters) drawn from the request;
+/// fallback `mission` if no usable character.
 fn slug_from_request(request: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
@@ -326,17 +336,17 @@ fn slug_from_request(request: &str) -> String {
     slug
 }
 
-/// Identifiant de mission `{prefix}-{slug}-{epoch}` validé `[A-Za-z0-9_-]{1,64}`.
+/// Mission identifier `{prefix}-{slug}-{epoch}` validated `[A-Za-z0-9_-]{1,64}`.
 fn new_mission_id(opts: &ChatOptions, text: &str) -> Result<String, String> {
     let slug = slug_from_request(text);
     let mission_id = format!("{}-{}-{}", opts.mission_prefix, slug, opts.now_epoch_secs);
     validate_mission_id(&mission_id)
-        .map_err(|error| format!("identifiant de mission invalide: {error}"))?;
+        .map_err(|error| format!("invalid mission identifier: {error}"))?;
     Ok(mission_id)
 }
 
-/// Résumé simple du dépôt : entrées de premier niveau (≤ 30, non récursif,
-/// `.git` exclu) + présence de README / Cargo.toml.
+/// Simple repository summary: top-level entries (≤ 30, non-recursive,
+/// `.git` excluded) + presence of README / Cargo.toml.
 fn repo_summary(repo_root: &Path) -> String {
     let mut entries: Vec<String> = Vec::new();
     if let Ok(read_dir) = fs::read_dir(repo_root) {
@@ -351,7 +361,7 @@ fn repo_summary(repo_root: &Path) -> String {
     entries.sort();
     entries.truncate(30);
     let listing = if entries.is_empty() {
-        "(vide)".to_string()
+        "(empty)".to_string()
     } else {
         entries.join(", ")
     };
@@ -360,13 +370,13 @@ fn repo_summary(repo_root: &Path) -> String {
         .any(|name| repo_root.join(name).exists());
     let cargo = repo_root.join("Cargo.toml").exists();
     format!(
-        "Entrées racine (max 30): {listing}\nREADME: {}\nCargo.toml: {}",
-        if readme { "présent" } else { "absent" },
-        if cargo { "présent" } else { "absent" }
+        "Root entries (max 30): {listing}\nREADME: {}\nCargo.toml: {}",
+        if readme { "present" } else { "absent" },
+        if cargo { "present" } else { "absent" }
     )
 }
 
-/// Première question sans réponse dans l'ordre du journal.
+/// First unanswered question in journal order.
 fn first_unanswered<'a>(record: &'a MissionRecord) -> Option<&'a AskQuestion> {
     record.questions.iter().find(|question| {
         !record
@@ -376,8 +386,8 @@ fn first_unanswered<'a>(record: &'a MissionRecord) -> Option<&'a AskQuestion> {
     })
 }
 
-/// Ouvre une nouvelle mission à partir du texte libre, pose les questions Ask
-/// et renvoie la première question seulement.
+/// Opens a new mission from the free text, asks the Ask questions
+/// and returns only the first question.
 fn open_new_mission(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -387,11 +397,11 @@ fn open_new_mission(
     let mission_id = new_mission_id(opts, text)?;
     let base_sha = GitWorkspace::new(&opts.repo_root, GitWriteConfig::default())
         .head_sha()
-        .map_err(|error| format!("AIDV nécessite un dépôt git valide : {error}"))?;
+        .map_err(|error| format!("AIDV requires a valid git repository: {error}"))?;
 
     service
         .open_ask(&mission_id, &opts.repo_label, &opts.owner, &base_sha)
-        .map_err(|error| format!("ouverture de la mission {mission_id} impossible: {error}"))?;
+        .map_err(|error| format!("cannot open mission {mission_id}: {error}"))?;
 
     let ctx = DraftContext {
         mission_id: mission_id.clone(),
@@ -402,16 +412,16 @@ fn open_new_mission(
     let prompt = ask_questions_prompt(&ctx);
     let response = models
         .complete(AidvPhase::Ask, &prompt)
-        .map_err(|error| format!("appel modèle Ask échoué: {error}"))?;
+        .map_err(|error| format!("Ask model call failed: {error}"))?;
     let questions = parse_questions(&response)
-        .map_err(|error| format!("réponse Ask invalide: {error}"))?;
+        .map_err(|error| format!("invalid Ask response: {error}"))?;
 
     for question in &questions {
         service
             .ask_question(&mission_id, question)
             .map_err(|error| {
                 format!(
-                    "enregistrement de la question {} impossible: {error}",
+                    "cannot record question {}: {error}",
                     question.id
                 )
             })?;
@@ -419,10 +429,10 @@ fn open_new_mission(
 
     set_current_mission(&opts.store_root, &opts.owner, &opts.chat, &mission_id)?;
 
-    let mut out = format!("Mission {mission_id} ouverte.");
+    let mut out = format!("Mission {mission_id} opened.");
     if let Some(first) = questions.first() {
         out.push_str(&format!(
-            "\nQuestion 1/{} : {}\nRéponds simplement à cette question.",
+            "\nQuestion 1/{}: {}\nSimply answer this question.",
             questions.len(),
             first.text
         ));
@@ -430,10 +440,10 @@ fn open_new_mission(
     Ok(out)
 }
 
-/// Avis de vérification consultatif après un run réussi (`Verified`).
-/// `None` si aucun SHA candidat exploitable (contrat ou preuves absents).
-/// Une panne / réponse invalide du modèle `verify` ne fait jamais échouer le
-/// flux : elle est mentionnée dans le texte.
+/// Consultative verification advisory after a successful run (`Verified`).
+/// `None` if no usable candidate SHA (contract or evidences absent).
+/// A failure / invalid response of the `verify` model never fails the
+/// flow: it is mentioned in the text.
 fn verify_advisory_text(models: &dyn PhaseModel, record: &MissionRecord) -> Option<String> {
     let contract = record.contract.as_ref()?;
     let sha = record
@@ -444,22 +454,22 @@ fn verify_advisory_text(models: &dyn PhaseModel, record: &MissionRecord) -> Opti
         .find_map(|ticket| ticket.candidate_sha.clone())
         .or_else(|| record.evidences.last().map(|evidence| evidence.sha.clone()))?;
 
-    let prompt = verify_prompt(contract, &record.evidences, "(diff non fourni)", &sha);
+    let prompt = verify_prompt(contract, &record.evidences, "(diff not provided)", &sha);
     match models.complete(AidvPhase::Verify, &prompt) {
         Ok(response) => match parse_verify_advisory(&response) {
             Ok(advisory) => Some(format!(
-                "Avis indépendant (phase Verify) : approve={}, décision moteur=Verified, risques=[{}]",
+                "Independent advisory (phase Verify): approve={}, engine decision=Verified, risks=[{}]",
                 advisory.approve,
                 advisory.risks.join(", ")
             )),
-            Err(error) => Some(format!("(avis Verify indisponible : {error})")),
+            Err(error) => Some(format!("(Verify advisory unavailable: {error})")),
         },
-        Err(error) => Some(format!("(avis Verify indisponible : {error})")),
+        Err(error) => Some(format!("(Verify advisory unavailable: {error})")),
     }
 }
 
-/// Après `run_start` : ajoute l'avis Verify si la mission est `Verified` puis
-/// efface le pointeur de mission active (mission livrée).
+/// After `run_start`: adds the Verify advisory if the mission is `Verified` then
+/// clears the active mission pointer (mission delivered).
 fn finalize_run(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -469,7 +479,7 @@ fn finalize_run(
 ) -> Result<String, String> {
     let record = service
         .load(mission_id)
-        .map_err(|error| format!("relecture de la mission {mission_id} impossible: {error}"))?;
+        .map_err(|error| format!("cannot reload mission {mission_id}: {error}"))?;
     let mut out = run_text;
     if record.state == MissionState::Verified {
         if let Some(advisory) = verify_advisory_text(models, &record) {
@@ -481,8 +491,8 @@ fn finalize_run(
     Ok(out)
 }
 
-/// Enchaîne sans gates après la confirmation du contrat : confirmation des
-/// tickets (phase Do) puis exécution + avis Verify.
+/// Chains without gates after contract confirmation: ticket confirmation
+/// (phase Do) then execution + Verify advisory.
 fn chain_after_contract_confirm(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -515,7 +525,7 @@ fn chain_after_contract_confirm(
     ))
 }
 
-/// Enchaîne plan (`tickets`) confirmé + exécution + avis (mode sans gates).
+/// Chains confirmed plan (`tickets`) + execution + advisory (no-gates mode).
 fn confirm_tickets_and_run(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -546,7 +556,7 @@ fn confirm_tickets_and_run(
     Ok(format!("{prefix}\n\n{confirm_tickets_text}\n\n{run_text}"))
 }
 
-/// Phase Ask : questions une par une, puis brouillon de contrat et gate G1.
+/// Ask phase: questions one by one, then contract draft and gate G1.
 fn handle_ask(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -599,7 +609,7 @@ fn handle_ask(
                         mission_id,
                         "",
                     )?;
-                    Ok(format!("Brouillon rejeté.\n\n{draft}"))
+                    Ok(format!("Draft rejected.\n\n{draft}"))
                 }
                 ChatIntent::Other => {
                     let reason = text.trim();
@@ -614,12 +624,12 @@ fn handle_ask(
                         mission_id,
                         "",
                     )?;
-                    Ok(format!("Révision demandée : {reason}\n\n{draft}"))
+                    Ok(format!("Revision requested: {reason}\n\n{draft}"))
                 }
             }
         }
         Some(other) => Err(format!(
-            "type de brouillon inattendu ({other}) pour la mission {mission_id} en phase Ask"
+            "unexpected draft type ({other}) for mission {mission_id} in phase Ask"
         )),
         None => {
             let pending = first_unanswered(&record).map(|question| question.id.clone());
@@ -632,11 +642,11 @@ fn handle_ask(
                             answer: text.to_string(),
                         },
                     )
-                    .map_err(|error| format!("enregistrement de la réponse impossible: {error}"))?;
+                    .map_err(|error| format!("cannot record answer: {error}"))?;
 
                 let record = service
                     .load(mission_id)
-                    .map_err(|error| format!("relecture de la mission {mission_id} impossible: {error}"))?;
+                    .map_err(|error| format!("cannot reload mission {mission_id}: {error}"))?;
                 let total = record.questions.len();
                 if let Some(next) = first_unanswered(&record) {
                     let position = record
@@ -646,7 +656,7 @@ fn handle_ask(
                         .map(|index| index + 1)
                         .unwrap_or(1);
                     return Ok(format!(
-                        "Réponse notée. Question {position}/{total} : {}",
+                        "Answer noted. Question {position}/{total}: {}",
                         next.text
                     ));
                 }
@@ -661,7 +671,7 @@ fn handle_ask(
                     mission_id,
                     "",
                 )?;
-                let out = format!("Toutes les questions ont une réponse.\n\n{draft}");
+                let out = format!("All questions are answered.\n\n{draft}");
                 if opts.require_gates {
                     return Ok(out);
                 }
@@ -718,7 +728,7 @@ fn handle_ask(
     }
 }
 
-/// Phase Itemize : brouillon de plan confirmé → Do + run, rejeté → nouveau plan.
+/// Itemize phase: confirmed plan draft → Do + run, rejected → new plan.
 fn handle_itemize(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -767,7 +777,7 @@ fn handle_itemize(
                         mission_id,
                         "",
                     )?;
-                    Ok(format!("Brouillon rejeté.\n\n{draft}"))
+                    Ok(format!("Draft rejected.\n\n{draft}"))
                 }
                 ChatIntent::Other => {
                     let reason = text.trim();
@@ -782,12 +792,12 @@ fn handle_itemize(
                         mission_id,
                         "",
                     )?;
-                    Ok(format!("Révision demandée : {reason}\n\n{draft}"))
+                    Ok(format!("Revision requested: {reason}\n\n{draft}"))
                 }
             }
         }
         Some(other) => Err(format!(
-            "type de brouillon inattendu ({other}) pour la mission {mission_id} en phase Itemize"
+            "unexpected draft type ({other}) for mission {mission_id} in phase Itemize"
         )),
         None => {
             let draft = draft_start(
@@ -808,8 +818,8 @@ fn handle_itemize(
     }
 }
 
-/// Phase Do : `Confirm` (ou mode sans gates) lance / relance l'exécution,
-/// sinon message d'aide.
+/// Do phase: `Confirm` (or no-gates mode) launches / relaunches execution,
+/// otherwise help message.
 fn handle_do(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -830,12 +840,12 @@ fn handle_do(
         return finalize_run(service, models, opts, mission_id, run_text);
     }
     Ok(format!(
-        "La mission {mission_id} est en phase Do : réponds « oui » pour lancer (ou relancer) l'exécution ; /aidv show {mission_id} pour l'état."
+        "Mission {mission_id} is in phase Do: reply \"yes\" to launch (or relaunch) execution; /aidv show {mission_id} for the state."
     ))
 }
 
-/// Traite un message texte libre et renvoie la réponse à afficher.
-/// Voir le comportement détaillé dans le doc du module et `docs/aidv-mode-design.md`.
+/// Handles a free-form text message and returns the reply to display.
+/// See the detailed behavior in the module doc and `docs/aidv-mode-design.md`.
 pub fn handle_text(
     service: &MissionService,
     models: &dyn PhaseModel,
@@ -855,7 +865,7 @@ pub fn handle_text(
                 _ => active = Some((mission_id, record)),
             },
             Err(_) => {
-                // Mission introuvable ou illisible : le pointeur est obsolète.
+                // Mission not found or unreadable: the pointer is stale.
                 clear_current_mission(&opts.store_root, &opts.owner, &opts.chat)?;
             }
         }
@@ -870,13 +880,13 @@ pub fn handle_text(
         MissionState::Itemize => handle_itemize(service, models, opts, &mission_id, text),
         MissionState::Do => handle_do(service, models, opts, &mission_id, text),
         MissionState::Verify => Ok(format!(
-            "La mission {mission_id} est en phase Verify : /aidv show {mission_id} pour l'état."
+            "Mission {mission_id} is in phase Verify: /aidv show {mission_id} for the state."
         )),
         MissionState::Paused(_) => Ok(format!(
-            "La mission {mission_id} est en pause : /aidv show {mission_id} pour l'état."
+            "Mission {mission_id} is paused: /aidv show {mission_id} for the state."
         )),
         MissionState::Verified | MissionState::Blocked { .. } | MissionState::Cancelled(_) => {
-            // Traités plus haut (pointeur effacé + nouvelle mission).
+            // Handled above (pointer cleared + new mission).
             open_new_mission(service, models, opts, text)
         }
     }

@@ -1,7 +1,7 @@
-//! Avis de **vérification** (arbitre LLM indépendant) : protocole de prompt et
-//! de parsing déterministes. L'avis est consultatif : la décision finale reste
-//! celle du moteur (`evaluate_mission` + `decide`) — un avis « approve » ne
-//! remplace jamais des preuves valides sur le SHA intégré.
+//! **Verification** advisory (independent LLM arbitrator): deterministic
+//! prompt and parsing protocol. The advisory is consultative: the final
+//! decision remains the engine's (`evaluate_mission` + `decide`) — an "approve"
+//! advisory never replaces valid evidences on the integrated SHA.
 
 use pico_aidv::model::{CheckResult, Contract, Evidence};
 use serde_json::Value;
@@ -10,24 +10,24 @@ use crate::draft::DraftError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyAdvisory {
-    /// L'arbitre approuve-t-il le candidat au regard des critères et preuves ?
+    /// Does the arbitrator approve the candidate with respect to criteria and evidences?
     pub approve: bool,
-    /// Critères revus (ids AC-xx), dans l'ordre de la réponse.
+    /// Reviewed criteria (ids AC-xx), in response order.
     pub reviewed_criteria: Vec<String>,
-    /// Critères jugés non couverts.
+    /// Criteria deemed uncovered.
     pub uncovered_criteria: Vec<String>,
-    /// Risques / réserves.
+    /// Risks / reservations.
     pub risks: Vec<String>,
     pub summary: String,
 }
 
 const VERIFY_SCHEMA: &str = r#"{"approve":true,"reviewed_criteria":["AC-01"],"uncovered_criteria":[],"risks":["…"],"summary":"…"}"#;
 
-/// Prompt de vérification : contrat (objectif, critères, contrôles), preuves
-/// (check_id, sha, résultat), `diff_stat`, SHA candidat ; schéma JSON strict :
+/// Verification prompt: contract (goal, criteria, checks), evidences
+/// (check_id, sha, result), `diff_stat`, candidate SHA; strict JSON schema:
 /// `{"approve":true,"reviewed_criteria":["AC-01"],"uncovered_criteria":[],
-/// "risks":["…"],"summary":"…"}`. Consigne explicite : l'arbitre ne peut
-/// approuver que si toutes les preuves sont `Passed` au SHA candidat.
+/// "risks":["..."],"summary":"..."}`. Explicit instruction: the arbitrator may
+/// approve only if all evidences are `Passed` at the candidate SHA.
 pub fn verify_prompt(
     contract: &Contract,
     evidences: &[Evidence],
@@ -36,42 +36,42 @@ pub fn verify_prompt(
 ) -> String {
     let mut criteria = String::new();
     for criterion in &contract.criteria {
-        criteria.push_str(&format!("- {} : {}\n", criterion.id, criterion.text));
+        criteria.push_str(&format!("- {}: {}\n", criterion.id, criterion.text));
     }
     if criteria.is_empty() {
-        criteria.push_str("(aucun critère)\n");
+        criteria.push_str("(no criterion)\n");
     }
 
     let mut checks = String::new();
     for check in &contract.required_checks {
-        let command = check.command.as_deref().unwrap_or("(aucune commande)");
+        let command = check.command.as_deref().unwrap_or("(no command)");
         checks.push_str(&format!(
-            "- {} : {} (commande : {})\n",
+            "- {}: {} (command: {})\n",
             check.id, check.description, command
         ));
     }
     if checks.is_empty() {
-        checks.push_str("(aucun contrôle obligatoire)\n");
+        checks.push_str("(no mandatory check)\n");
     }
 
     let mut evidences_text = String::new();
     for evidence in evidences {
-        let ticket = evidence.ticket_id.as_deref().unwrap_or("(aucun ticket)");
+        let ticket = evidence.ticket_id.as_deref().unwrap_or("(no ticket)");
         let result = match &evidence.result {
             CheckResult::Passed => "Passed".to_string(),
             CheckResult::Failed {
                 expected,
                 observed,
-            } => format!("Failed (attendu : {expected}, observé : {observed})"),
-            CheckResult::NotRun { reason } => format!("NotRun (raison : {reason})"),
+            } => format!("Failed (expected: {expected}, observed: {observed})"),
+            CheckResult::NotRun { reason } => format!("NotRun (reason: {reason})"),
         };
         let criteria_ids = if evidence.criteria_ids.is_empty() {
-            "(aucun)".to_string()
+            "(none)".to_string()
         } else {
             evidence.criteria_ids.join(", ")
         };
         evidences_text.push_str(&format!(
-            "- preuve {} : check_id={}, sha={}, contract_revision={}, ticket_id={}, résultat={}, critères={}\n",
+            "- evidence {}: check_id={}, sha={}, contract_revision={}, ticket_id={}, result={}, criteria={}\n",
             evidence.id,
             evidence.check_id,
             evidence.sha,
@@ -82,33 +82,33 @@ pub fn verify_prompt(
         ));
     }
     if evidences_text.is_empty() {
-        evidences_text.push_str("(aucune preuve fournie)\n");
+        evidences_text.push_str("(no evidence provided)\n");
     }
 
     format!(
-        "Tu es l'arbitre de vérification du protocole AIDV. Ta mission : donner un avis consultatif \
-         sur le candidat au regard du contrat et des preuves. La décision finale reste celle du moteur.\n\
+        "You are the verification arbitrator of the AIDV protocol. Your task: give a consultative advisory \
+         on the candidate with respect to the contract and the evidences. The final decision remains the engine's.\n\
          \n\
-         Mission : {mission_id} (révision du contrat : {revision})\n\
+         Mission: {mission_id} (contract revision: {revision})\n\
          \n\
-         Objectif du contrat :\n{goal}\n\
+         Contract goal:\n{goal}\n\
          \n\
-         Critères d'acceptation :\n{criteria}\n\
-         Contrôles obligatoires du contrat :\n{checks}\n\
-         SHA candidat : {candidate_sha}\n\
+         Acceptance criteria:\n{criteria}\n\
+         Mandatory contract checks:\n{checks}\n\
+         Candidate SHA: {candidate_sha}\n\
          \n\
-         diff_stat :\n{diff_stat}\n\
+         diff_stat:\n{diff_stat}\n\
          \n\
-         Preuves :\n{evidences}\n\
-         Règles d'approbation :\n\
-         - tu ne peux approuver (\"approve\": true) que si TOUTES les preuves sont Passed ;\n\
-         - toutes les preuves doivent concerner la même mission, la même révision de contrat ({revision}) \
-         et le même SHA égal au SHA candidat ({candidate_sha}) ;\n\
-         - chaque critère d'acceptation doit être couvert par les preuves ; liste dans \
-         « uncovered_criteria » les critères non couverts et dans « reviewed_criteria » les critères revus ;\n\
-         - dans le doute, refuse l'approbation et explique pourquoi dans « risks » et « summary ».\n\
+         Evidences:\n{evidences}\n\
+         Approval rules:\n\
+         - you may approve (\"approve\": true) only if ALL evidences are Passed;\n\
+         - all evidences must concern the same mission, the same contract revision ({revision}) \
+         and the same SHA equal to the candidate SHA ({candidate_sha});\n\
+         - each acceptance criterion must be covered by the evidences; list in \
+         \"uncovered_criteria\" the uncovered criteria and in \"reviewed_criteria\" the reviewed criteria;\n\
+         - when in doubt, refuse approval and explain why in \"risks\" and \"summary\".\n\
          \n\
-         Réponds UNIQUEMENT par un objet JSON strict, sans texte autour ni bloc de code, au format exact :\n\
+         Respond ONLY with a strict JSON object, no surrounding text or code block, in the exact format:\n\
          {schema}\n",
         mission_id = contract.mission_id,
         revision = contract.revision,
@@ -122,7 +122,7 @@ pub fn verify_prompt(
     )
 }
 
-/// Extrait le contenu d'un bloc fencé ``` … ``` (même approche que `draft`).
+/// Extracts the content of a fenced ``` ... ``` block (same approach as `draft`).
 fn fenced_block(text: &str) -> Option<String> {
     let first = text.find("```")?;
     let after = &text[first + 3..];
@@ -139,9 +139,9 @@ fn fenced_block(text: &str) -> Option<String> {
     }
 }
 
-/// Nettoie une réponse modèle et retourne la première valeur JSON exploitable.
-/// Ordre : bloc fencé ``` éventuel, texte brut, puis sous-chaîne du premier
-/// `{` au dernier `}`.
+/// Cleans a model response and returns the first usable JSON value.
+/// Order: eventual fenced ``` block, raw text, then substring from the first
+/// `{` to the last `}`.
 fn extract_json(response: &str) -> Result<Value, DraftError> {
     if response.trim().is_empty() {
         return Err(DraftError::EmptyResponse);
@@ -168,7 +168,7 @@ fn extract_json(response: &str) -> Result<Value, DraftError> {
     Err(DraftError::InvalidJson(last_error))
 }
 
-/// Tableau optionnel de chaînes non vides (absent ou null → vide).
+/// Optional array of non-empty strings (absent or null → empty).
 fn optional_non_empty_string_array(value: &Value, field: &str) -> Result<Vec<String>, DraftError> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -179,45 +179,45 @@ fn optional_non_empty_string_array(value: &Value, field: &str) -> Result<Vec<Str
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         Err(DraftError::Schema(format!(
-                            "« {field} » contient une chaîne vide"
+                            "\"{field}\" contains an empty string"
                         )))
                     } else {
                         Ok(trimmed.to_string())
                     }
                 }
                 _ => Err(DraftError::Schema(format!(
-                    "« {field} » doit être un tableau de chaînes"
+                    "\"{field}\" must be an array of strings"
                 ))),
             })
             .collect(),
         Some(_) => Err(DraftError::Schema(format!(
-            "« {field} » doit être un tableau"
+            "\"{field}\" must be an array"
         ))),
     }
 }
 
-/// Parse la réponse de l'arbitre (tolérante aux fences ```json ```, même
-/// logique que `draft`) : `approve` booléen obligatoire ; `reviewed_criteria`,
-/// `uncovered_criteria`, `risks` : tableaux de chaînes non vides (absents →
-/// vec vide ; `uncovered_criteria` peut contenir des ids) ; `summary` chaîne
-/// non vide obligatoire. Erreurs : vide → `EmptyResponse`, pas de JSON →
-/// `InvalidJson`, forme → `Schema`.
+/// Parses the arbitrator response (tolerant to ```json ``` fences, same
+/// logic as `draft`): `approve` required boolean; `reviewed_criteria`,
+/// `uncovered_criteria`, `risks`: arrays of non-empty strings (absent →
+/// empty vec; `uncovered_criteria` may contain ids); `summary` required
+/// non-empty string. Errors: empty → `EmptyResponse`, no JSON →
+/// `InvalidJson`, shape → `Schema`.
 pub fn parse_verify_advisory(response: &str) -> Result<VerifyAdvisory, DraftError> {
     let root = extract_json(response)?;
     let object = root.as_object().ok_or_else(|| {
-        DraftError::Schema("un objet JSON racine est attendu".to_string())
+        DraftError::Schema("a JSON root object is expected".to_string())
     })?;
 
     let approve = match object.get("approve") {
         Some(Value::Bool(flag)) => *flag,
         Some(_) => {
             return Err(DraftError::Schema(
-                "champ « approve » doit être un booléen".to_string(),
+                "field \"approve\" must be a boolean".to_string(),
             ));
         }
         None => {
             return Err(DraftError::Schema(
-                "champ « approve » manquant".to_string(),
+                "missing field \"approve\"".to_string(),
             ));
         }
     };
@@ -226,18 +226,18 @@ pub fn parse_verify_advisory(response: &str) -> Result<VerifyAdvisory, DraftErro
         Some(Value::String(raw)) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
-                return Err(DraftError::Schema("champ « summary » vide".to_string()));
+                return Err(DraftError::Schema("field \"summary\" is empty".to_string()));
             }
             trimmed.to_string()
         }
         Some(_) => {
             return Err(DraftError::Schema(
-                "champ « summary » doit être une chaîne".to_string(),
+                "field \"summary\" must be a string".to_string(),
             ));
         }
         None => {
             return Err(DraftError::Schema(
-                "champ « summary » manquant".to_string(),
+                "missing field \"summary\"".to_string(),
             ));
         }
     };

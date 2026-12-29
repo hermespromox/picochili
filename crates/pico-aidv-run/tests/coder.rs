@@ -1,6 +1,6 @@
-//! Tests d'intégration de la boucle **Coder** : un faux Coder écrit dans le
-//! worktree, la façade commite, exécute les contrôles sous isolation,
-//! journalise les preuves et renvoie le feedback des contrôles en échec.
+//! Integration tests of the **Coder** loop: a fake Coder writes in the
+//! worktree, the facade commits, executes the checks under isolation,
+//! journals the evidences and returns the failed check feedback.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,8 +48,8 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .status()
-        .expect("lancer git");
-    assert!(status.success(), "git {args:?} a échoué");
+        .expect("launch git");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 fn fixture() -> Fixture {
@@ -60,7 +60,7 @@ fn fixture() -> Fixture {
     git(repo.path(), &["init", "-q", "-b", "main"]);
     git(repo.path(), &["config", "user.email", "test@example.com"]);
     git(repo.path(), &["config", "user.name", "Test"]);
-    fs::write(repo.path().join("README.md"), "# dépôt de test\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# test repository\n").unwrap();
     git(repo.path(), &["add", "README.md"]);
     git(repo.path(), &["commit", "-q", "-m", "commit initial"]);
 
@@ -95,17 +95,17 @@ fn contract_with_checks(mission_id: &str, checks: &[&str]) -> Contract {
         mission_id,
         "Objectif de test",
         vec![],
-        vec!["hors périmètre".into()],
+        vec!["out of scope".into()],
         vec![],
         vec![Criterion {
             id: "AC-01".into(),
-            text: "critère 1".into(),
+            text: "criterion 1".into(),
         }],
         checks
             .iter()
             .map(|id| RequiredCheck {
                 id: (*id).to_string(),
-                description: format!("contrôle {id}"),
+                description: format!("check {id}"),
                 command: None,
             })
             .collect(),
@@ -150,7 +150,7 @@ fn worktree_sha(path: &Path) -> String {
         .expect("head_sha du worktree")
 }
 
-/// Enregistre les appels (numéro de tentative, feedback) pour assertions.
+/// Records the calls (attempt number, feedback) for assertions.
 #[derive(Default)]
 struct Journal {
     calls: Mutex<Vec<(u32, Option<String>)>>,
@@ -169,7 +169,7 @@ impl Journal {
     }
 }
 
-/// Écrit `src/newfile.txt` avec le contenu fourni puis retourne Ok.
+/// Writes `src/newfile.txt` with the proemptyd content then returns Ok.
 struct CoderOk {
     content: &'static str,
     journal: Journal,
@@ -182,12 +182,12 @@ impl TicketCoder for CoderOk {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         fs::write(dir.join("newfile.txt"), self.content).map_err(|e| e.to_string())?;
         Ok(CoderReport {
-            summary: "fichier écrit".into(),
+            summary: "file written".into(),
         })
     }
 }
 
-/// Tente 1 : écrit "bad" ; tentative 2 : écrit "good".
+/// Attempt 1: writes "bad"; attempt 2: writes "good".
 struct CoderRetry {
     journal: Journal,
 }
@@ -205,7 +205,7 @@ impl TicketCoder for CoderRetry {
     }
 }
 
-/// Coder qui échoue toujours.
+/// Coder that always fails.
 struct CoderErr;
 
 impl TicketCoder for CoderErr {
@@ -245,7 +245,7 @@ fn coder_ok_commit_et_accepte() {
     assert_eq!(outcome.evidence_ids.len(), 1);
     assert_eq!(coder.journal.calls(), vec![(1, None)]);
 
-    // Le worktree contient un commit de plus que la base.
+    // The worktree contains one more commit than the base.
     let sha = worktree_sha(&wt);
     assert_ne!(sha, fx.base);
     let rec = svc.load(M).unwrap();
@@ -255,7 +255,7 @@ fn coder_ok_commit_et_accepte() {
     assert_eq!(t.worktree.as_deref(), Some(wt.to_str().unwrap()));
     assert_eq!(t.candidate_sha.as_deref(), Some(sha.as_str()));
 
-    // Une preuve Passed dont le sha est le head du worktree.
+    // A Passed evidence whose sha is the worktree head.
     assert_eq!(rec.evidences.len(), 1);
     let ev = &rec.evidences[0];
     assert_eq!(ev.id, outcome.evidence_ids[0]);
@@ -302,10 +302,10 @@ fn coder_retry_recoit_le_feedback_et_finit_accepte() {
     assert_eq!(calls[0].0, 1);
     assert_eq!(calls[0].1, None);
     assert_eq!(calls[1].0, 2);
-    let feedback = calls[1].1.as_ref().expect("feedback à la tentative 2");
+    let feedback = calls[1].1.as_ref().expect("feedback on attempt 2");
     assert!(
         feedback.contains("tests:"),
-        "feedback attendu avec check_id, trouvé {feedback:?}"
+        "expected feedback with check_id, found {feedback:?}"
     );
 
     let rec = svc.load(M).unwrap();
@@ -388,9 +388,9 @@ fn coder_erreur_bloque_le_ticket_sans_preuve() {
     assert!(outcome.evidence_ids.is_empty());
     match &outcome.ticket_state {
         TicketState::Blocked { reason } => {
-            assert!(reason.contains("boom"), "raison inattendue: {reason:?}")
+            assert!(reason.contains("boom"), "reason unexpected: {reason:?}")
         }
-        other => panic!("état attendu Blocked, trouvé {other:?}"),
+        other => panic!("expected state Blocked, found {other:?}"),
     }
 
     let rec = svc.load(M).unwrap();
@@ -423,13 +423,13 @@ fn max_attempts_zero_est_un_erreur_protocole() {
             &coder,
             0,
         )
-        .expect_err("max_attempts=0 doit échouer");
+        .expect_err("max_attempts=0 must fail");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert!(coder.journal.calls().is_empty());
-    assert!(!wt.exists(), "aucun worktree ne doit être créé");
+    assert!(!wt.exists(), "no worktree must be created");
 }
 
 #[test]
@@ -468,10 +468,10 @@ fn ticket_deja_accepte_refuse_en_protocole() {
             &coder,
             1,
         )
-        .expect_err("ticket Accepted doit être refusé");
+        .expect_err("Accepted ticket must be refused");
     assert!(
         matches!(err, ServiceError::Protocol(_)),
-        "erreur inattendue: {err:?}"
+        "unexpected error: {err:?}"
     );
     assert_eq!(coder.journal.calls().len(), 1);
 }

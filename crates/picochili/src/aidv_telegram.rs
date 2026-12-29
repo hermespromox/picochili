@@ -1,9 +1,9 @@
-//! Passerelle Telegram en lecture seule vers les commandes `picochili aidv`.
+//! Read-only Telegram gateway to the `picochili aidv` commands.
 //!
-//! Ce module transforme le texte brut envoyé après `/aidv` en une
-//! `AidvCommand` puis appelle l'API publique de `aidv_cli::execute_aidv`.
-//! Aucune écriture dans le journal des missions n'est effectuée : seules les
-//! sorties capturées sont renvoyées dans le canal Telegram.
+//! This module transforms the raw text sent after `/aidv` into an
+//! `AidvCommand` then calls the public API of `aidv_cli::execute_aidv`.
+//! No write is made to the mission journal: only the
+//! captured outputs are returned in the Telegram channel.
 
 use std::path::Path;
 
@@ -15,59 +15,58 @@ use crate::aidv_mode::{
 use crate::cli::AidvCommand;
 use crate::config::{normalize_provider_kind, Config};
 
-/// Aide courte renvoyée quand la sous-commande est absente, mal formée ou
-/// inconnue.
-pub const AIDV_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA | answer <mission> <question_id> <réponse> | go <mission>";
+/// Short help returned when the subcommand is absent, malformed or
+/// unknown.
+pub const AIDV_USAGE: &str = "usage: /aidv list | show ID | tickets ID | verify ID SHA | answer <mission> <question_id> <answer> | go <mission>";
 
-/// Usage des sous-commandes d'écriture du flux AIDV (`answer`, `go`, `draft`,
-/// `confirm`, `reject`, `run`), des commandes de lecture et des commandes de
-/// bascule `/aidv`, `/aidv off` et `/aidv model`.
-pub const AIDV_FLOW_USAGE: &str = "usage: /aidv [off] | /aidv model [<phase> <provider/model> | reset <phase>] | /aidv list | show ID | tickets ID | verify ID SHA | report ID | answer <mission> <question_id> <réponse> | go <mission> [demande] | draft <mission> [demande] | confirm <mission> [demande] | reject <mission> [raison] | run <mission>";
+/// Usage of the AIDV flow write subcommands (`answer`, `go`, `draft`,
+/// `confirm`, `reject`, `run`), read commands and toggle commands
+/// `/aidv`, `/aidv off` and `/aidv model`.
+pub const AIDV_FLOW_USAGE: &str = "usage: /aidv [off] | /aidv model [<phase> <provider/model> | reset <phase>] | /aidv list | show ID | tickets ID | verify ID SHA | report ID | answer <mission> <question_id> <answer> | go <mission> [request] | draft <mission> [request] | confirm <mission> [request] | reject <mission> [reason] | run <mission>";
 
-/// Aide de la commande `/aidv model`.
+/// Help of the `/aidv model` command.
 pub const AIDV_MODEL_USAGE: &str = "usage: /aidv model | /aidv model <ask|itemize|do|verify> <provider/model> | /aidv model reset <phase>";
 
-/// Commandes de bascule `/aidv` (sans argument), `/aidv off` et `/aidv model`.
+/// Toggle commands `/aidv` (no argument), `/aidv off` and `/aidv model`.
 ///
-/// Elles sont routées **avant** [`parse_aidv_flow`] et [`aidv_text_command`]
-/// pour ne pas être cannibalisées par le flux ou la lecture seule.
+/// They are routed **before** [`parse_aidv_flow`] and [`aidv_text_command`]
+/// so they are not cannibalized by the flow or the read-only path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AidvControlAction {
-    /// `/aidv` : active le mode AIDV pour la conversation.
+    /// `/aidv`: enables AIDV mode for the conversation.
     On,
-    /// `/aidv off` : retour au travail direct (mode Code).
+    /// `/aidv off`: back to direct work (Code mode).
     Off,
-    /// `/aidv model` : affiche les modèles résolus des quatre phases.
+    /// `/aidv model`: displays the resolved models of the four phases.
     ModelShow,
-    /// `/aidv model <phase> <spec>` : surcharge de modèle par conversation.
+    /// `/aidv model <phase> <spec>`: per-conversation model override.
     ModelSet {
-        /// Phase concernée (`ask`, `itemize`, `do`, `verify`).
+        /// Concerned phase (`ask`, `itemize`, `do`, `verify`).
         phase: AidvPhase,
-        /// Spécification `provider/model` ou simple `model` (sans espace).
+        /// Specification `provider/model` or plain `model` (no space).
         spec: String,
     },
-    /// `/aidv model reset <phase>` : supprime la surcharge de la conversation.
+    /// `/aidv model reset <phase>`: removes the conversation override.
     ModelReset {
-        /// Phase dont la surcharge est supprimée.
+        /// Phase whose override is removed.
         phase: AidvPhase,
     },
-    /// Commande `/aidv model` mal formée, avec le motif lisible.
+    /// Malformed `/aidv model` command, with the readable reason.
     ModelInvalid {
-        /// Motif d'erreur à afficher avant [`AIDV_MODEL_USAGE`].
+        /// Error reason to display before [`AIDV_MODEL_USAGE`].
         reason: String,
     },
 }
 
-/// Motif lisible pour une phase inconnue.
+/// Readable reason for an unknown phase.
 fn unknown_phase_reason(phase_word: &str) -> String {
-    format!("phase inconnue : `{phase_word}` (phases : ask, itemize, do, verify)")
+    format!("unknown phase: `{phase_word}` (phases: ask, itemize, do, verify)")
 }
 
-/// Analyse les arguments bruts de `/aidv` pour les commandes de bascule et de
-/// modèles.
+/// Parses the raw arguments of `/aidv` for toggle and model commands.
 ///
-/// Retourne `None` si les arguments ne relèvent pas de ces commandes (le bras
-/// appelant enchaîne alors sur [`parse_aidv_flow`] puis [`aidv_text_command`]).
+/// Returns `None` if the arguments do not relate to these commands (the caller
+/// branch then continues on [`parse_aidv_flow`] then [`aidv_text_command`]).
 pub fn parse_aidv_control(args: &str) -> Option<AidvControlAction> {
     let trimmed = args.trim();
     if trimmed.is_empty() {
@@ -81,7 +80,7 @@ pub fn parse_aidv_control(args: &str) -> Option<AidvControlAction> {
     }
 }
 
-/// Analyse la partie située après `/aidv model`.
+/// Parses the part located after `/aidv model`.
 fn parse_model_control(rest: &str) -> AidvControlAction {
     let rest = rest.trim();
     if rest.is_empty() {
@@ -89,18 +88,18 @@ fn parse_model_control(rest: &str) -> AidvControlAction {
     }
     let Some((first, remainder)) = take_word(rest) else {
         return AidvControlAction::ModelInvalid {
-            reason: "commande `/aidv model` incomplète".to_string(),
+            reason: "incomplete `/aidv model` command".to_string(),
         };
     };
     if first.eq_ignore_ascii_case("reset") {
         let Some((phase_word, extra)) = take_word(remainder) else {
             return AidvControlAction::ModelInvalid {
-                reason: "phase manquante après `reset`".to_string(),
+                reason: "missing phase after `reset`".to_string(),
             };
         };
         if !extra.trim().is_empty() {
             return AidvControlAction::ModelInvalid {
-                reason: format!("argument superflu après la phase `{phase_word}`"),
+                reason: format!("extra argument after phase `{phase_word}`"),
             };
         }
         return match AidvPhase::parse(phase_word) {
@@ -119,22 +118,22 @@ fn parse_model_control(rest: &str) -> AidvControlAction {
     if spec.is_empty() {
         return AidvControlAction::ModelInvalid {
             reason: format!(
-                "spécification de modèle manquante pour la phase `{}`",
+                "missing model specification for phase `{}`",
                 phase.as_str()
             ),
         };
     }
-    // Une spec tient en un seul mot : `provider/model` ou `model`, sans espace.
+    // A spec fits in a single word: `provider/model` or `model`, without space.
     if spec.split_whitespace().count() != 1 {
         return AidvControlAction::ModelInvalid {
             reason: format!(
-                "spécification de modèle invalide (un seul mot sans espace attendu) : `{spec}`"
+                "invalid model specification (single word without space expected): `{spec}`"
             ),
         };
     }
     if parse_model_spec(spec).is_none() {
         return AidvControlAction::ModelInvalid {
-            reason: format!("spécification de modèle invalide : `{spec}`"),
+            reason: format!("invalid model specification: `{spec}`"),
         };
     }
     AidvControlAction::ModelSet {
@@ -143,9 +142,9 @@ fn parse_model_control(rest: &str) -> AidvControlAction {
     }
 }
 
-/// Ligne lisible d'une phase pour `/aidv model` : modèle résolu
-/// (`provider/model` ou `model`), sinon « défaut » ; signale la provenance
-/// (`override conversation`, override config, ou défaut de `[provider]`).
+/// Readable line of a phase for `/aidv model`: resolved model
+/// (`provider/model` or `model`), otherwise "default"; indicates the origin
+/// (conversation override, config override, or `[provider]` default).
 fn phase_model_line(
     config: &Config,
     data_dir: &Path,
@@ -160,32 +159,32 @@ fn phase_model_line(
     match resolved {
         Some((Some(provider), model)) => {
             let suffix = if conversation_override {
-                " (override conversation)"
+                " (conversation override)"
             } else {
-                " (override config)"
+                " (config override)"
             };
             format!("{provider}/{model}{suffix}")
         }
         Some((None, model)) => {
             let suffix = if conversation_override {
-                " (override conversation)"
+                " (conversation override)"
             } else {
-                " (override config)"
+                " (config override)"
             };
             format!("{model}{suffix}")
         }
         None => format!(
-            "défaut ({}:{})",
+            "default ({}:{})",
             normalize_provider_kind(&config.provider.kind),
             config.provider.model
         ),
     }
 }
 
-/// Texte de réponse pour `/aidv`, `/aidv off` et `/aidv model ...`.
+/// Reply text for `/aidv`, `/aidv off` and `/aidv model ...`.
 ///
-/// `config`, `data_dir`, `owner`, `chat` et `repo` sont exactement les clés du
-/// triplet de mode (`owner|chat|repo`) utilisées par [`crate::aidv_mode::mode_reply`].
+/// `config`, `data_dir`, `owner`, `chat` and `repo` are exactly the mode
+/// triplet keys (`owner|chat|repo`) used by [`crate::aidv_mode::mode_reply`].
 pub fn aidv_control_reply(
     config: &Config,
     data_dir: &Path,
@@ -197,24 +196,24 @@ pub fn aidv_control_reply(
     match action {
         AidvControlAction::On => match get_mode(data_dir, owner, chat, repo) {
             AidvMode::Aidv => format!(
-                "Mode AIDV déjà actif pour cette conversation (dépôt {repo}). Écris simplement ta demande — questions, contrat et plan posés dans la conversation ; réponds « oui » pour confirmer. (/aidv off pour quitter le mode.)"
+                "AIDV mode already active for this conversation (repository {repo}). Simply write your request — questions, contract and plan posed in the conversation; reply \"yes\" to confirm. (/aidv off to leave the mode.)"
             ),
             AidvMode::Code => match set_mode(data_dir, owner, chat, repo, AidvMode::Aidv) {
                 Ok(()) => format!(
-                    "Mode AIDV activé pour cette conversation (dépôt {repo}). Écris simplement ta demande — questions, contrat et plan posés dans la conversation ; réponds « oui » pour confirmer. (/aidv off pour quitter le mode.)"
+                    "AIDV mode enabled for this conversation (repository {repo}). Simply write your request — questions, contract and plan posed in the conversation; reply \"yes\" to confirm. (/aidv off to leave the mode.)"
                 ),
-                Err(error) => format!("erreur AIDV: {error}"),
+                Err(error) => format!("AIDV error: {error}"),
             },
         },
         AidvControlAction::Off => match get_mode(data_dir, owner, chat, repo) {
-            AidvMode::Code => "Mode AIDV déjà désactivé (travail direct).".to_string(),
+            AidvMode::Code => "AIDV mode already disabled (direct work).".to_string(),
             AidvMode::Aidv => match set_mode(data_dir, owner, chat, repo, AidvMode::Code) {
-                Ok(()) => "Mode AIDV désactivé (retour au travail direct).".to_string(),
-                Err(error) => format!("erreur AIDV: {error}"),
+                Ok(()) => "AIDV mode disabled (back to direct work).".to_string(),
+                Err(error) => format!("AIDV error: {error}"),
             },
         },
         AidvControlAction::ModelShow => {
-            let mut out = format!("modèles AIDV pour cette conversation (dépôt {repo}) :");
+            let mut out = format!("AIDV models for this conversation (repository {repo}):");
             for phase in AidvPhase::ALL {
                 out.push_str(&format!(
                     "\n{}: {}",
@@ -227,24 +226,24 @@ pub fn aidv_control_reply(
         AidvControlAction::ModelSet { phase, spec } => {
             match set_phase_override(data_dir, owner, chat, repo, *phase, spec) {
                 Ok(()) => format!(
-                    "Modèle {} de cette conversation défini sur `{spec}` (override conversation).",
+                    "Model {} for this conversation set to `{spec}` (conversation override).",
                     phase.as_str()
                 ),
-                Err(error) => format!("erreur AIDV: {error}"),
+                Err(error) => format!("AIDV error: {error}"),
             }
         }
         AidvControlAction::ModelReset { phase } => {
             match get_phase_override(data_dir, owner, chat, repo, *phase) {
                 None => format!(
-                    "Aucun override de modèle pour la phase {} dans cette conversation.",
+                    "No model override for phase {} in this conversation.",
                     phase.as_str()
                 ),
                 Some(_) => match clear_phase_override(data_dir, owner, chat, repo, *phase) {
                     Ok(()) => format!(
-                        "Override du modèle {} supprimé pour cette conversation (retour au modèle configuré ou par défaut).",
+                        "Override for model {} removed for this conversation (back to configured or default model).",
                         phase.as_str()
                     ),
-                    Err(error) => format!("erreur AIDV: {error}"),
+                    Err(error) => format!("AIDV error: {error}"),
                 },
             }
         }
@@ -254,44 +253,44 @@ pub fn aidv_control_reply(
     }
 }
 
-/// Action d'écriture du flux AIDV reconnue derrière `/aidv`.
+/// AIDV flow write action recognized after `/aidv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AidvFlowAction {
-    /// Enregistre la réponse libre à une question Ask.
+    /// Records the free answer to an Ask question.
     Answer {
         mission_id: String,
         question_id: String,
         answer: String,
     },
-    /// Itemize la mission (contrat + tickets) puis passe en phase Do.
+    /// Itemizes the mission (contract + tickets) then moves to phase Do.
     Go {
         mission_id: String,
         request: String,
     },
-    /// Rédige un brouillon (contrat ou plan) hors journal.
+    /// Writes a draft (contract or plan) outside the journal.
     Draft {
         mission_id: String,
         request: String,
     },
-    /// Confirme le brouillon courant et écrit la gate correspondante.
+    /// Confirms the current draft and writes the corresponding gate.
     Confirm {
         mission_id: String,
         request: String,
     },
-    /// Rejette le brouillon courant avec une raison éventuelle.
+    /// Rejects the current draft with an eventual reason.
     Reject {
         mission_id: String,
         reason: String,
     },
-    /// Exécute les tickets en phase Do (Do parallèle).
+    /// Executes the tickets in phase Do (parallel Do).
     Run {
         mission_id: String,
     },
-    /// Sous-commande du flux mal formée.
+    /// Malformed flow subcommand.
     Invalid,
 }
 
-/// Extrait un premier mot et le reste trimé (gère les espaces multiples).
+/// Extracts a first word and the trimmed rest (handles multiple spaces).
 fn take_word(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start();
     if text.is_empty() {
@@ -303,11 +302,11 @@ fn take_word(text: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Analyse les arguments de `/aidv` pour les sous-commandes du flux.
+/// Parses the arguments of `/aidv` for the flow subcommands.
 ///
-/// Retourne `None` si le premier mot n'est pas une commande du flux (la
-/// commande reste alors traitée en lecture seule par [`aidv_text_command`]).
-/// Une commande du flux mal formée retourne `Some(AidvFlowAction::Invalid)`.
+/// Returns `None` if the first word is not a flow command (the command is
+/// then still handled read-only by [`aidv_text_command`]).
+/// A malformed flow command returns `Some(AidvFlowAction::Invalid)`.
 pub fn parse_aidv_flow(args: &str) -> Option<AidvFlowAction> {
     let (action, rest) = take_word(args)?;
     match action.to_ascii_lowercase().as_str() {
@@ -391,11 +390,11 @@ pub fn parse_aidv_flow(args: &str) -> Option<AidvFlowAction> {
     }
 }
 
-/// Exécute `/aidv <args>` en lecture seule sur le store `store_dir` et renvoie
-/// le texte destiné au canal Telegram.
+/// Executes `/aidv <args>` read-only on the `store_dir` store and returns
+/// the text destined for the Telegram channel.
 ///
-/// Le texte résultant est `stdout` suivi de `stderr` s'il n'est pas vide.
-/// Une sous-commande absente ou invalide renvoie [`AIDV_USAGE`].
+/// The resulting text is `stdout` followed by `stderr` if not empty.
+/// An absent or invalid subcommand returns [`AIDV_USAGE`].
 pub fn aidv_text_command(args: &str, store_dir: &Path) -> String {
     let Some(command) = parse_aidv_args(args) else {
         return AIDV_USAGE.to_string();
@@ -414,9 +413,9 @@ pub fn aidv_text_command(args: &str, store_dir: &Path) -> String {
     text
 }
 
-/// Analyse les arguments bruts de `/aidv` sans jamais paniquer.
+/// Parses the raw arguments of `/aidv` without ever panicking.
 ///
-/// Formes acceptées (nombre de mots strict) :
+/// Accepted forms (strict word count):
 /// - `list`
 /// - `show ID`
 /// - `tickets ID`
@@ -456,18 +455,18 @@ mod tests {
         assert!(matches!(parse_aidv_args("LIST"), Some(AidvCommand::List)));
         match parse_aidv_args("show M17") {
             Some(AidvCommand::Show { mission_id }) => assert_eq!(mission_id, "M17"),
-            other => panic!("show inattendu: {other:?}"),
+            other => panic!("unexpected show: {other:?}"),
         }
         match parse_aidv_args("tickets M17") {
             Some(AidvCommand::Tickets { mission_id }) => assert_eq!(mission_id, "M17"),
-            other => panic!("tickets inattendu: {other:?}"),
+            other => panic!("unexpected tickets: {other:?}"),
         }
         match parse_aidv_args("verify M17 abc123") {
             Some(AidvCommand::Verify { mission_id, sha }) => {
                 assert_eq!(mission_id, "M17");
                 assert_eq!(sha, "abc123");
             }
-            other => panic!("verify inattendu: {other:?}"),
+            other => panic!("unexpected verify: {other:?}"),
         }
     }
 
@@ -483,19 +482,19 @@ mod tests {
         );
         assert_eq!(parse_aidv_flow("go"), Some(AidvFlowAction::Invalid));
         assert_eq!(
-            parse_aidv_flow("answer M1 Q1 format CSV ; UTF-8"),
+            parse_aidv_flow("answer M1 Q1 CSV format; UTF-8"),
             Some(AidvFlowAction::Answer {
                 mission_id: "M1".to_string(),
                 question_id: "Q1".to_string(),
-                answer: "format CSV ; UTF-8".to_string(),
+                answer: "CSV format; UTF-8".to_string(),
             })
         );
         assert_eq!(
-            parse_aidv_flow("  answer   M1   Q2   réponse sur plusieurs mots  "),
+            parse_aidv_flow("  answer   M1   Q2   multi word answer  "),
             Some(AidvFlowAction::Answer {
                 mission_id: "M1".to_string(),
                 question_id: "Q2".to_string(),
-                answer: "réponse sur plusieurs mots".to_string(),
+                answer: "multi word answer".to_string(),
             })
         );
         assert_eq!(
@@ -506,24 +505,24 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_aidv_flow("go M1 demande complète"),
+            parse_aidv_flow("go M1 full request"),
             Some(AidvFlowAction::Go {
                 mission_id: "M1".to_string(),
-                request: "demande complète".to_string(),
+                request: "full request".to_string(),
             })
         );
     }
 
     #[test]
     fn parse_aidv_control_routes_toggle_off_and_model_forms() {
-        // Bascule on / off.
+        // On / off toggle.
         assert_eq!(parse_aidv_control(""), Some(AidvControlAction::On));
         assert_eq!(parse_aidv_control("   "), Some(AidvControlAction::On));
         assert_eq!(parse_aidv_control("off"), Some(AidvControlAction::Off));
         assert_eq!(parse_aidv_control("  OFF  "), Some(AidvControlAction::Off));
         assert_eq!(parse_aidv_control("off extra"), None);
 
-        // /aidv model : affichage, surcharge, reset.
+        // /aidv model: display, override, reset.
         assert_eq!(
             parse_aidv_control("model"),
             Some(AidvControlAction::ModelShow)
@@ -566,13 +565,13 @@ mod tests {
             })
         );
 
-        // Les commandes existantes ne sont pas des commandes de contrôle.
+        // Existing commands are not control commands.
         assert_eq!(parse_aidv_control("list"), None);
         assert_eq!(parse_aidv_control("show M1"), None);
-        assert_eq!(parse_aidv_control("answer M1 Q1 oui"), None);
+        assert_eq!(parse_aidv_control("answer M1 Q1 yes"), None);
         assert_eq!(parse_aidv_control("report M1"), None);
 
-        // Formes invalides → motif lisible, jamais de panique.
+        // Invalid forms → readable reason, never a panic.
         assert!(matches!(
             parse_aidv_control("model bogus x"),
             Some(AidvControlAction::ModelInvalid { .. })
@@ -623,10 +622,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_aidv_flow("draft M1 avec contexte"),
+            parse_aidv_flow("draft M1 with context"),
             Some(AidvFlowAction::Draft {
                 mission_id: "M1".to_string(),
-                request: "avec contexte".to_string(),
+                request: "with context".to_string(),
             })
         );
         assert_eq!(
@@ -637,10 +636,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_aidv_flow("confirm M1 plus de détails"),
+            parse_aidv_flow("confirm M1 more details"),
             Some(AidvFlowAction::Confirm {
                 mission_id: "M1".to_string(),
-                request: "plus de détails".to_string(),
+                request: "more details".to_string(),
             })
         );
         assert_eq!(
@@ -651,10 +650,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_aidv_flow("reject M1 objectif trop vague"),
+            parse_aidv_flow("reject M1 too vague goal"),
             Some(AidvFlowAction::Reject {
                 mission_id: "M1".to_string(),
-                reason: "objectif trop vague".to_string(),
+                reason: "too vague goal".to_string(),
             })
         );
         assert_eq!(

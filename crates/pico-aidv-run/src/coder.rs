@@ -1,7 +1,7 @@
-//! Boucle **Coder** : un sous-agent (ou un faux en test) écrit le code dans le
-//! worktree du ticket ; la façade commite, exécute les contrôles obligatoires,
-//! journalise les preuves et, en cas d'échec, renvoie le retour des contrôles
-//! au Coder pour une tentative suivante. Nombre de tentatives **borné**.
+//! **Coder** loop: a sub-agent (or a fake in tests) writes the code in the
+//! ticket worktree; the facade commits, executes the mandatory checks,
+//! journals the evidences and, on failure, sends the check feedback back
+//! to the Coder for a next attempt. Number of attempts is **bounded**.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -16,20 +16,20 @@ use crate::{
     ServiceError, TicketRunOutcome,
 };
 
-/// Contexte transmis au Coder à chaque tentative.
+/// Context passed to the Coder at each attempt.
 #[derive(Debug, Clone)]
 pub struct CoderContext {
     pub mission_id: String,
     pub ticket_id: String,
-    /// Worktree du ticket (le Coder écrit ici uniquement).
+    /// Ticket worktree (the Coder writes here only).
     pub worktree: PathBuf,
-    /// Snapshot du ticket à la tentative courante.
+    /// Ticket snapshot at the current attempt.
     pub ticket: Ticket,
-    /// Objectif du contrat courant (None si absent).
+    /// Current contract goal (None if absent).
     pub contract_goal: Option<String>,
-    /// Numéro de tentative (1, 2, …).
+    /// Attempt number (1, 2, ...).
     pub attempt: u32,
-    /// Retour des contrôles en échec de la tentative précédente (None au 1er essai).
+    /// Feedback from the failed checks of the previous attempt (None on the 1st try).
     pub feedback: Option<String>,
 }
 
@@ -44,41 +44,41 @@ impl fmt::Display for CoderReport {
     }
 }
 
-/// Le Coder est injecté : un sous-agent LLM en production, un faux en test.
+/// The Coder is injected: an LLM sub-agent in production, a fake in tests.
 pub trait TicketCoder {
     fn implement(&self, ctx: &CoderContext) -> Result<CoderReport, String>;
 }
 
 impl MissionService {
-    /// Exécute un ticket avec la boucle Coder :
-    /// 1. `max_attempts >= 1` (sinon `Protocol`) ;
-    /// 2. mission en phase `Do`, ticket existant, état `Planned`/`Open`/`Ready`
-    ///    (promotion `Planned → Open → Ready` par événements si besoin) ;
-    /// 3. crée le worktree s'il n'existe pas déjà (`git_ops::add_worktree`),
-    ///    sinon réutilise celui de la tentative précédente ;
-    /// 4. pour chaque tentative (compteur global `attempt` du ticket incrémenté) :
-    ///    a. `TicketUpserted(Running, attempt+1, worktree, candidate_sha)` ;
-    ///    b. `coder.implement(&CoderContext{ attempt, feedback, … })` : si `Err(e)`
+    /// Runs a ticket with the Coder loop:
+    /// 1. `max_attempts >= 1` (otherwise `Protocol`);
+    /// 2. mission in phase `Do`, ticket exists, state `Planned`/`Open`/`Ready`
+    ///    (promotion `Planned → Open → Ready` via events if needed);
+    /// 3. creates the worktree if it does not already exist (`git_ops::add_worktree`),
+    ///    otherwise reuses the one from the previous attempt;
+    /// 4. for each attempt (global ticket `attempt` counter incremented):
+    ///    a. `TicketUpserted(Running, attempt+1, worktree, candidate_sha)`;
+    ///    b. `coder.implement(&CoderContext{ attempt, feedback, ... })`: if `Err(e)`
     ///       → `TicketUpserted(Blocked{reason: format!("coder: {e}")})`,
-    ///       retour `TicketRunOutcome { passed: false, blocked: true, … }` ;
-    ///    c. commit de tout le worktree (`GitWorkspace::new(worktree,
-    ///       cfg).commit_all("aidv: <ticket_id> tentative N")`) ; si l'arbre est
-    ///       propre (rien à committer), ne pas échouer : continuer ;
-    ///    d. SHA candidat = `head_sha()` du worktree ; pour chaque `CheckRun`
-    ///       (dans l'ordre) exécute `run_isolated` et journalise une `Evidence`
-    ///       (même schéma que `run_ticket` : `Passed` si exit 0 sans timeout,
-    ///       sinon `Failed{expected:"exit 0", observed}` ; `NotRun` +
-    ///       `Blocked` si l'isolation est indisponible → retour immédiat
-    ///       `blocked: true`) ;
-    ///    e. `TicketUpserted(Checking, candidate_sha = sha)` puis
-    ///       `TicketUpserted(Accepted)` si tous passent → retour
-    ///       `TicketRunOutcome { passed: true, … }` ;
-    ///       sinon `TicketUpserted(Ready)` et :
-    ///       - s'il reste des tentatives : `feedback` = résumé déterministe des
-    ///         échecs (une ligne par contrôle en échec : `"<check_id>: <observed>"`),
-    ///         et tentative suivante ;
-    ///       - sinon retour `TicketRunOutcome { passed: false, blocked: false, … }`.
-    /// `evidence_ids` contient les preuves de TOUTES les tentatives.
+    ///       return `TicketRunOutcome { passed: false, blocked: true, ... }`;
+    ///    c. commits the whole worktree (`GitWorkspace::new(worktree,
+    ///       cfg).commit_all("aidv: <ticket_id> attempt N")`); if the tree is
+    ///       clean (nothing to commit), do not fail: continue;
+    ///    d. candidate SHA = worktree `head_sha()`; for each `CheckRun`
+    ///       (in order) executes `run_isolated` and journals an `Evidence`
+    ///       (same schema as `run_ticket`: `Passed` if exit 0 without timeout,
+    ///       otherwise `Failed{expected:"exit 0", observed}`; `NotRun` +
+    ///       `Blocked` if isolation is unavailable → immediate return
+    ///       `blocked: true`);
+    ///    e. `TicketUpserted(Checking, candidate_sha = sha)` then
+    ///       `TicketUpserted(Accepted)` if all pass → return
+    ///       `TicketRunOutcome { passed: true, ... }`;
+    ///       otherwise `TicketUpserted(Ready)` and:
+    ///       - if attempts remain: `feedback` = deterministic summary of the
+    ///         failures (one line per failed check: `"<check_id>: <observed>"`),
+    ///         and next attempt;
+    ///       - otherwise return `TicketRunOutcome { passed: false, blocked: false, ... }`.
+    /// `evidence_ids` contains the evidences of ALL attempts.
     #[allow(clippy::too_many_arguments)]
     pub fn run_ticket_with_coder(
         &self,
@@ -91,16 +91,16 @@ impl MissionService {
         coder: &dyn TicketCoder,
         max_attempts: u32,
     ) -> Result<TicketRunOutcome, ServiceError> {
-        // (a) Paramètres et préconditions protocolaires.
+        // (a) Parameters and protocol preconditions.
         if max_attempts == 0 {
             return Err(ServiceError::Protocol(
-                "run_ticket_with_coder exige max_attempts >= 1".to_string(),
+                "run_ticket_with_coder requires max_attempts >= 1".to_string(),
             ));
         }
         let record = self.store.replay(mission_id)?;
         if record.state != pico_aidv::model::MissionState::Do {
             return Err(ServiceError::Protocol(format!(
-                "run_ticket_with_coder exige la phase Do, état courant {:?}",
+                "run_ticket_with_coder requires phase Do, current state {:?}",
                 record.state
             )));
         }
@@ -110,7 +110,7 @@ impl MissionService {
             .find(|t| t.id == ticket_id)
             .ok_or_else(|| {
                 ServiceError::Protocol(format!(
-                    "ticket inconnu dans la mission {mission_id}: {ticket_id}"
+                    "unknown ticket in mission {mission_id}: {ticket_id}"
                 ))
             })?;
         if !matches!(
@@ -118,22 +118,22 @@ impl MissionService {
             TicketState::Planned | TicketState::Open | TicketState::Ready
         ) {
             return Err(ServiceError::Protocol(format!(
-                "ticket {ticket_id} non prêt (état {:?}, attendu Planned, Open ou Ready)",
+                "ticket {ticket_id} not ready (state {:?}, expected Planned, Open or Ready)",
                 ticket.state
             )));
         }
         let contract = record.contract.as_ref().ok_or_else(|| {
             ServiceError::Protocol(format!(
-                "mission {mission_id} sans contrat : impossible d'enregistrer des preuves"
+                "mission {mission_id} without contract: cannot record evidences"
             ))
         })?;
         let worktree_str = worktree_path.to_str().ok_or_else(|| {
-            ServiceError::Protocol("chemin de worktree non UTF-8".to_string())
+            ServiceError::Protocol("non-UTF-8 worktree path".to_string())
         })?;
 
         let mut next_seq = record.last_sequence + 1;
 
-        // (b) Promotion éventuelle vers Ready (Planned → Open → Ready).
+        // (b) Possible promotion to Ready (Planned → Open → Ready).
         let mut current = ticket.clone();
         if current.state == TicketState::Planned {
             current.state = TicketState::Open;
@@ -158,14 +158,14 @@ impl MissionService {
             )?;
         }
 
-        // (c) Worktree : créé s'il n'existe pas, réutilisé sinon (retry).
+        // (c) Worktree: created if it does not exist, reused otherwise (retry).
         if !worktree_path.exists() {
             let repo = GitWorkspace::new(&self.config.repo_root, self.config.git.clone());
             repo.add_worktree(worktree_path, branch, Some(base))?;
         }
         let workspace = GitWorkspace::new(worktree_path, self.config.git.clone());
 
-        // (d) Identifiants de preuve uniques dans tout le journal.
+        // (d) Unique evidence identifiers across the whole journal.
         let mut used_ids: BTreeSet<String> =
             record.evidences.iter().map(|ev| ev.id.clone()).collect();
         let mut evidence_ids: Vec<String> = Vec::new();
@@ -173,7 +173,7 @@ impl MissionService {
         let contract_goal = record.contract.as_ref().map(|c| c.goal.clone());
 
         for tentative in 1..=max_attempts {
-            // a. Ticket → Running (tous les champs recopiés, attempt incrémenté).
+            // a. Ticket → Running (all fields copied, attempt incremented).
             let mut running = current.clone();
             running.state = TicketState::Running;
             running.attempt = running.attempt.saturating_add(1);
@@ -198,7 +198,7 @@ impl MissionService {
                 feedback: feedback.clone(),
             };
 
-            // b. Le Coder écrit dans le worktree ; un échec bloque le ticket.
+            // b. The Coder writes in the worktree; a failure blocks the ticket.
             if let Err(e) = coder.implement(&ctx) {
                 let reason = format!("coder: {e}");
                 let mut blocked = running.clone();
@@ -221,21 +221,21 @@ impl MissionService {
                 });
             }
 
-            // c. Commit de tout le worktree, sauf si l'arbre est déjà propre.
+            // c. Commit the whole worktree, unless the tree is already clean.
             if !workspace.is_clean()? {
-                workspace.commit_all(&format!("aidv: {ticket_id} tentative {tentative}"))?;
+                workspace.commit_all(&format!("aidv: {ticket_id} attempt {tentative}"))?;
             }
             let sha = workspace.head_sha()?;
 
-            // d. Contrôles sous isolation, dans l'ordre, preuves journalisées.
+            // d. Checks under isolation, in order, evidences journaled.
             let mut all_passed = true;
             let mut failures: Vec<String> = Vec::new();
 
             for check in checks {
                 let probe = probe_sandbox();
                 if !probe.available {
-                    // Fail-closed : aucune exécution, preuve NotRun puis ticket
-                    // bloqué, retour immédiat.
+                    // Fail-closed: no execution, NotRun evidence then blocked
+                    // ticket, immediate return.
                     let reason = probe.detail.clone();
                     let id = unique_evidence_id(
                         &mut used_ids,
@@ -336,7 +336,7 @@ impl MissionService {
                 evidence_ids.push(id);
             }
 
-            // e. Ticket → Checking (SHA candidat), puis Accepted ou Ready.
+            // e. Ticket → Checking (candidate SHA), then Accepted or Ready.
             let mut checking = running.clone();
             checking.state = TicketState::Checking;
             checking.candidate_sha = Some(sha.clone());
@@ -392,10 +392,10 @@ impl MissionService {
             }
         }
 
-        // Inatteignable : max_attempts >= 1 et la boucle retourne à chaque
-        // tentative (succès, blocage ou épuisement).
+        // Unreachable: max_attempts >= 1 and the loop returns on each
+        // attempt (success, blockage or exhaustion).
         Err(ServiceError::Protocol(
-            "boucle Coder terminée sans issue".to_string(),
+            "Coder loop ended without outcome".to_string(),
         ))
     }
 }
