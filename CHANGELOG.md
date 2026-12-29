@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.1 — 2026-12-29
+
+- **AIDV is now an LLM reasoning mode, not a message interceptor**: free text in
+  AIDV mode always goes through the normal LLM turn (usual tools, memory,
+  subagents, delivery path); the AIDV protocol (Ask → Itemize → Do → Verify,
+  confirmation gates, free-text interpretation) is injected into the turn's
+  system prompt (`TurnExtras.extra_system`, `aidv_prompt.rs`) with a short
+  active-mission status block.
+- **AIDV tools for the main agent**: `aidv_status`, `aidv_start`,
+  `aidv_contract`, `aidv_tickets`, `aidv_run`, `aidv_verify`, `aidv_report`
+  let the LLM drive the deterministic AIDV engine (journal, contract, gates,
+  tickets, parallel Do, verify) from its normal turn; mutating tools are
+  disabled in write-denied turns.
+- Fixes the silent-reply failure when the intercepting flow hit the repository
+  requirement (`AIDV: ...` errors never delivered).
+- Docs: `docs/aidv-mode-design.md` rewritten for the reasoning-mode design.
+
 ## 0.4.0 — 2026-12-29
 
 - **AIDV pivot — autonomous software-development mode** (Ask → Itemize → Do →
