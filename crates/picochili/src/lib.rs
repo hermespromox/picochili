@@ -17,6 +17,7 @@ pub mod aidv_mode;
 pub mod aidv_phase_model;
 pub mod aidv_prompt;
 pub mod aidv_telegram;
+pub mod aidv_tools;
 pub mod approvals;
 pub mod attachments_cli;
 pub mod auth;

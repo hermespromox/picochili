@@ -425,6 +425,14 @@ impl AgentTools {
         if let Some(reason) = self.disabled_reason(name) {
             return ToolOutcome::Denied(format!("tool `{name}` is disabled: {reason}"));
         }
+        if crate::aidv_tools::is_tool(name) {
+            return match (&self.config, &self.paths) {
+                (Some(config), Some(paths)) => {
+                    crate::aidv_tools::execute(name, arguments_json, config, paths)
+                }
+                _ => ToolOutcome::Err("AIDV tools are unavailable".to_string()),
+            };
+        }
         if name == "pipeline" {
             if self.pipelines.is_empty() {
                 return ToolOutcome::Denied(
@@ -794,6 +802,7 @@ impl ToolExecutor for AgentTools {
         }
         if self.config.is_some() && self.paths.is_some() {
             specs.push(schedule_manage_spec());
+            specs.extend(crate::aidv_tools::specs());
         }
         if !self.pipelines.is_empty() {
             let names: Vec<&str> = self.pipelines.keys().map(String::as_str).collect();
@@ -1088,6 +1097,18 @@ fn build_agent_tools_inner(
     }
     if !config.memory.semantic.enabled {
         tools.ensure_disabled("memory_search", "memory.semantic.enabled = false");
+    }
+    // AIDV mutating tools write the mission journal and drive LLM Coders in
+    // git worktrees: they must not be available when the turn is write-denied
+    // (read-only turns such as retries or scheduled runs). Read-only
+    // `aidv_status` / `aidv_report` stay available.
+    if matches!(gate, WriteGate::Denied) {
+        for name in crate::aidv_tools::MUTATING_TOOLS {
+            tools.ensure_disabled(
+                name,
+                "AIDV mutating tools require write access (read-only turn)",
+            );
+        }
     }
     if !config.tools.git.enabled {
         tools.ensure_disabled("git_status", "tools.git.enabled = false");
