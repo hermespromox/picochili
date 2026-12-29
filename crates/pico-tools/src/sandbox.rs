@@ -184,6 +184,7 @@ fn probe_internal() -> (SandboxProbe, Option<PathBuf>) {
 /// - `--chdir <workdir>` then `-- <argv...>`; no shell;
 /// - hard timeout (kill bwrap; its children die with it) and stdout /
 ///   stderr bounded to `max_output_bytes`.
+///
 /// If the probe fails: `SandboxError::Unavailable`.
 pub fn run_isolated(
     workdir: &Path,
@@ -220,7 +221,7 @@ pub fn run_isolated(
     if !probe.available {
         return Err(SandboxError::Unavailable(probe.detail));
     }
-    let bwrap = bwrap_path.ok_or_else(|| SandboxError::Unavailable(probe.detail))?;
+    let bwrap = bwrap_path.ok_or(SandboxError::Unavailable(probe.detail))?;
 
     // (d) bubblewrap argv construction (no shell, literal args).
     let workdir_os = workdir.as_os_str().to_os_string();
