@@ -1,18 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-29
 
-- **AIDV pivot (waves 1–3)**: deterministic AIDV engine (`pico-aidv`:
-  contract, graph, mission/ticket state machine, evidence verification,
-  journal replay), persistent JSONL mission store (`pico-store::missions`,
-  torn-tail recovery), typed git operations with worktrees and fail-closed
-  `bwrap` isolated check runner (`pico-tools::git_ops`, `sandbox`),
-  orchestration facade `MissionService` (`pico-aidv-run`) and read-only
-  `picochili aidv list|show|tickets|verify [--store DIR]` CLI. Still pending:
-  interactive Ask flow, Coder/Verifier sub-agents, budgets, GitHub Issues/PRs,
-  Telegram/Hermes channel, benchmarks; `report.rs` is a stub.
-  See [`docs/aidv-status.md`](docs/aidv-status.md) and
-  [`docs/picochili-aidv-v1.md`](docs/picochili-aidv-v1.md).
+- **AIDV pivot — autonomous software-development mode** (Ask → Itemize → Do →
+  Verify). Deterministic engine `pico-aidv` (versioned contract, ticket DAG,
+  mission/ticket state machine, evidence verification bound to contract
+  revision + candidate SHA, replayable JSONL journal), persistent mission store
+  with torn-tail recovery, typed git ops with per-ticket worktrees, fail-closed
+  `bwrap` sandbox check runner, and the `pico-aidv-run` orchestration facade
+  (`MissionService`: `start_mission`, `run_ticket`, `run_ticket_with_coder`,
+  `verify_mission`, `auto_ask`, `auto_itemize`, `auto_run_tickets`,
+  `auto_run_tickets_parallel`, `report`, gates `record_contract`/`record_tickets`).
+- **LLM protocol (deterministic prompts + tolerant JSON parsers)**: Ask
+  questions, contract, ticket itemization, Coder "files" protocol (`LlmCoder`),
+  and a consultative independent Verify advisory (`advisor`). The final
+  decision always stays with the engine.
+- **Telegram mode AIDV**: `/aidv` toggles the persistent mode, then a natural
+  conversation drives the mission (questions asked one by one, "oui/yes" to
+  confirm gates, any other text = revision request). `/aidv off`, `/aidv model`
+  (per-phase model overrides per conversation stored in `models.json`,
+  precedence conversation → `[aidv.models]` config → default), `/feature`,
+  `/aidv answer|draft|confirm|reject|run`, and the read-only
+  `/aidv list|show|tickets|verify|report`.
+- **Per-phase models**: `[aidv.models]` (`ask`, `itemize`, `do`, `verify`) and
+  per-conversation overrides; each phase runs through its own runner.
+- **Parallel Do**: ready tickets run in parallel waves (one thread + worktree +
+  branch per ticket), serialized journal writes, chained bases on accepted
+  dependency SHAs, mission-level evidence on the integrated SHA, then verify.
+- **CLI**: `picochili aidv chat <text>` (natural conversation without
+  Telegram), `picochili aidv report <id> [--sha]`, plus the existing read-only
+  inspection commands.
+- **English AIDV layer**: prompts sent to LLMs, bot messages, CLI replies,
+  docs and code comments are now in English (intent keywords accept FR + EN).
+- **PC-A01 (partial)**: default agent identity/prompts recast as a software
+  development agent, and `document_read` is no longer exposed outside the
+  `workstation` preset.
+- Docs: `docs/picochili-aidv-v1.md` (RFC), `docs/aidv-mode-design.md`,
+  `docs/aidv-status.md`, `docs/aidv-a01-tool-inventory.md`.
 
 ## 0.3.6 — 2026-12-24
 
